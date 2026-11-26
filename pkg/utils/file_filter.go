@@ -414,6 +414,9 @@ type ruleMatcher struct {
 	negations *gitignore.GitIgnore // nil when no rule is negated
 }
 
+// matchEveryPath compiles to "^(|.*/)|(|/.*)$" and matches every path; "*" misses some paths with newlines.
+const matchEveryPath = "|"
+
 // compileRuleMatcher returns a ruleMatcher containing rules - all globs compiled; and negations - the "!" globs
 // compiled plus matchEveryPath, so that negations.MatchesPath(f) is false iff a "!" glob matches f. negations is
 // nil if there are no "!" globs. Negated globs are detected as go-gitignore does.

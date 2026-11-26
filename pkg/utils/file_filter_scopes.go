@@ -40,9 +40,6 @@ type scopedGlob struct {
 // glob that has one in its first folder gets no scope and is checked against every path.
 const literalPrefixTerminators = `*?[\+()}$^` + "\uFFFD"
 
-// matchEveryPath compiles to "^(|.*/)|(|/.*)$" and matches every path; "*" misses some paths with newlines.
-const matchEveryPath = "|"
-
 func newScopedMatcher(globs []string) *scopedMatcher {
 	m := &scopedMatcher{globs: make([]scopedGlob, len(globs))}
 
