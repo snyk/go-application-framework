@@ -29,10 +29,10 @@ type folderExclusions struct {
 	reported   sync.Map // skipped symlinks this run has reported
 }
 
-func (fw *FileFilter) newFolderExclusions(rules []string) *folderExclusions {
+func (fw *FileFilter) newFolderExclusions(root string, rules []string) *folderExclusions {
 	return &folderExclusions{
-		predicate:  fw.newExclusionPredicate(rules),
-		rootPrefix: folderRootPrefix(fw.path),
+		predicate:  fw.newExclusionPredicate(root, rules),
+		rootPrefix: folderRootPrefix(root),
 		filter:     fw,
 		folders:    map[string]func() excludedFolder{},
 	}
