@@ -84,10 +84,13 @@ func remoteRepoUrlDefaultFunc(existingValue interface{}, config configuration.Co
 		return existingValue, nil
 	}
 
+	isInteractive := config.GetBool(InteractiveKey)
+
 	repoUrl, err := git.RepoUrlFromDir(config.GetString(configuration.INPUT_DIRECTORY))
-	if err != nil {
-		//nolint:nilerr // an undetected URL stays empty, so the workflow prompts for it or reports the missing --remote-repo-url
+	if err != nil && isInteractive {
 		return "", nil
+	} else if err != nil {
+		return "", err
 	}
 
 	return repoUrl, nil
@@ -159,15 +162,6 @@ func isValidFindingsId(input string) error {
 func isOpenSourceIssueId(id string) bool {
 	lowerId := strings.ToLower(id)
 	return strings.HasPrefix(lowerId, "snyk-") || strings.HasPrefix(lowerId, "snyk:lic:") || strings.HasPrefix(lowerId, "npm:")
-}
-
-// normalizeOpenSourceRepoUrl returns the canonical form of the repository URL of an Open Source ignore: without
-// surrounding whitespace, then without one trailing "/", then without a trailing ".git" (case-sensitive). It neither
-// strips credentials nor rewrites the scheme, host or SCP-style form.
-func normalizeOpenSourceRepoUrl(repoUrl string) string {
-	normalized := strings.TrimSpace(repoUrl)
-	normalized = strings.TrimSuffix(normalized, "/")
-	return strings.TrimSuffix(normalized, ".git")
 }
 
 func isValidReason(input string) error {

@@ -3,9 +3,7 @@ package ignore_workflow
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -16,7 +14,6 @@ import (
 
 	"github.com/snyk/code-client-go/sarif"
 	"github.com/snyk/error-catalog-golang-public/cli"
-	"github.com/snyk/error-catalog-golang-public/snyk_errors"
 
 	policyApi "github.com/snyk/go-application-framework/internal/api/policy/2024-10-15"
 	"github.com/snyk/go-application-framework/pkg/configuration"
@@ -62,9 +59,6 @@ const (
 
 	interactiveEnsureVersionControlMessage    = "👉🏼 Ensure the code containing the issue is committed and pushed to remote origin, so approvers can review it."
 	interactiveIgnoreRequestSubmissionMessage = "✅ Your ignore request has been submitted."
-	openSourceIgnoreScopeMessage              = "👉🏼 This ignore applies to every branch and every project of the repository."
-	openSourceIgnoreCreatedMessage            = "✅ Ignore created for %s in %s."
-	openSourceIgnorePendingMessage            = "Your ignore request has been submitted. It applies after an approver accepts it."
 
 	ConfigIgnoreApprovalEnabled = "internal_iaw_enabled"
 )
@@ -110,6 +104,18 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	interactive := config.GetBool(InteractiveKey)
 	addCreateIgnoreDefaultConfigurationValues(invocationCtx)
 
+	if interactive {
+		uiErr := userInterface.Output("\n" + interactiveEnsureVersionControlMessage)
+		if uiErr != nil {
+			logger.Warn().Err(uiErr).Send()
+		}
+	}
+
+	userName, err := getUser(invocationCtx)
+	if err != nil {
+		return nil, err
+	}
+
 	findingsId, err := config.GetStringWithError(FindingsIdKey)
 	if err != nil {
 		return nil, err
@@ -135,19 +141,15 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		return nil, err
 	}
 
+	orgUuid, err := uuid.Parse(config.GetString(configuration.ORGANIZATION))
+	if err != nil {
+		return nil, err
+	}
+
 	if interactive {
 		findingsId, err = promptIfEmpty(findingsId, userInterface, findingsIdPromptHelp, findingsIdDescription, isValidFindingsId)
 		if err != nil {
 			return nil, err
-		}
-
-		scopeMessage := interactiveEnsureVersionControlMessage
-		if isOpenSourceIssueId(findingsId) {
-			scopeMessage = openSourceIgnoreScopeMessage
-		}
-		uiErr := userInterface.Output("\n" + scopeMessage)
-		if uiErr != nil {
-			logger.Warn().Err(uiErr).Send()
 		}
 
 		ignoreType, err = promptIfEmpty(ignoreType, userInterface, ignoreTypePromptHelp, ignoreTypeDescription, isValidIgnoreType)
@@ -200,35 +202,18 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	}
 
 	openSource := isOpenSourceIssueId(findingsId)
-	repoUrl = git.StripGitCredentials(repoUrl)
 	if openSource {
-		// a Snyk Code ignore keeps sending the URL as spelled, in its meta
-		repoUrl = normalizeOpenSourceRepoUrl(repoUrl)
-		// a value such as ".git" or " / " passes the checks above but is empty once normalized
+		repoUrl = git.NormalizeGitURL(repoUrl)
+		// a URL can pass the checks above and still be empty once normalized
 		if repoUrl == "" {
 			return nil, cli.NewEmptyFlagOptionError("The remote repository URL could not be automatically detected. Provide it using the --remote-repo-url flag.")
 		}
 	}
 
-	// the first requests are sent only once all input is valid
-	orgUuid, err := uuid.Parse(config.GetString(configuration.ORGANIZATION))
-	if err != nil {
-		return nil, err
-	}
-
-	userName, err := getUser(invocationCtx)
-	if err != nil {
-		return nil, err
-	}
-
 	if interactive {
 		orgName := config.GetString(configuration.ORGANIZATION_SLUG)
-		details := getIgnoreRequestDetailsStructure(expireStr, userName, orgName, ignoreType, reason)
-		if openSource {
-			details = getOpenSourceIgnoreRequestDetailsStructure(expireStr, userName, orgName, findingsId, repoUrl, ignoreType, reason)
-		}
 
-		uiErr := userInterface.Output(details)
+		uiErr := userInterface.Output(getIgnoreRequestDetailsStructure(expireStr, userName, orgName, findingsId, repoUrl, ignoreType, reason))
 		if uiErr != nil {
 			logger.Warn().Err(uiErr).Send()
 		}
@@ -256,20 +241,7 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		return nil, err
 	}
 
-	if openSource {
-		if !interactive {
-			// without prompts, the scope has not been stated yet
-			uiErr := userInterface.Output("\n" + openSourceIgnoreScopeMessage)
-			if uiErr != nil {
-				logger.Warn().Err(uiErr).Send()
-			}
-		}
-
-		uiErr := userInterface.Output("\n  " + getOpenSourceIgnoreResultMessage(response.Attributes.Review, findingsId, repoUrl) + "\n")
-		if uiErr != nil {
-			logger.Warn().Err(uiErr).Send()
-		}
-	} else if interactive {
+	if interactive {
 		uiErr := userInterface.Output("\n  " + interactiveIgnoreRequestSubmissionMessage + "\n")
 		if uiErr != nil {
 			logger.Warn().Err(uiErr).Send()
@@ -291,23 +263,9 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	return output, err
 }
 
-func getIgnoreRequestDetailsStructure(expire, userName, orgName, ignoreType, reason string) string {
+func getIgnoreRequestDetailsStructure(expire, userName, orgName, findingsId, repoUrl, ignoreType, reason string) string {
 	requestedOn := time.Now().Format(time.DateOnly)
-	return fmt.Sprintf("\n  Organization:  %s\n  Requested on:  %s\n  Requested by:  %s\n  Expiration:    %s\n  Ignore type:   %s\n  Reason:        %s", orgName, requestedOn, userName, expire, ignoreType, reason)
-}
-
-func getOpenSourceIgnoreRequestDetailsStructure(expire, userName, orgName, snykId, repoUrl, ignoreType, reason string) string {
-	requestedOn := time.Now().Format(time.DateOnly)
-	return fmt.Sprintf("\n  Organization:  %s\n  Requested on:  %s\n  Requested by:  %s\n  Snyk ID:       %s\n  Repository:    %s\n  Expiration:    %s\n  Ignore type:   %s\n  Reason:        %s", orgName, requestedOn, userName, snykId, repoUrl, expire, ignoreType, reason)
-}
-
-// getOpenSourceIgnoreResultMessage tells whether the created ignore applies now. Any review other than approved or
-// not-required means that it does not apply yet.
-func getOpenSourceIgnoreResultMessage(review policyApi.PolicyReview, snykId, repoUrl string) string {
-	if review == policyApi.PolicyReviewApproved || review == policyApi.PolicyReviewNotRequired {
-		return fmt.Sprintf(openSourceIgnoreCreatedMessage, snykId, repoUrl)
-	}
-	return openSourceIgnorePendingMessage
+	return fmt.Sprintf("\n  Organization:  %s\n  Requested on:  %s\n  Requested by:  %s\n  Finding ID:    %s\n  Repository:    %s\n  Expiration:    %s\n  Ignore type:   %s\n  Reason:        %s", orgName, requestedOn, userName, findingsId, repoUrl, expire, ignoreType, reason)
 }
 
 func getExpireValue(expiryString string) (*time.Time, error) {
@@ -441,7 +399,7 @@ func sendCreateIgnore(invocationCtx workflow.InvocationContext, input policyApi.
 	}()
 
 	if resp.StatusCode != http.StatusCreated {
-		return nil, errorFromResponse(resp)
+		return nil, fmt.Errorf("error sending request: Status %s StatusCode %d", resp.Status, resp.StatusCode)
 	}
 
 	parsedResponse, err := policyApi.ParseCreateOrgPolicyResponse(resp)
@@ -453,32 +411,4 @@ func sendCreateIgnore(invocationCtx workflow.InvocationContext, input policyApi.
 		return nil, fmt.Errorf("error unmarshalling CreateOrgPolicyResponse response")
 	}
 	return &parsedResponse.ApplicationvndApiJSON201.Data, err
-}
-
-// errorFromResponse returns the JSON:API errors in the body of a failed response, with the title and detail the server
-// sent, or a generic error if the body has none. A network error handler, when the application registers one, reports
-// such errors before the response gets here.
-func errorFromResponse(resp *http.Response) error {
-	genericErr := fmt.Errorf("error sending request: Status %s StatusCode %d", resp.Status, resp.StatusCode)
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return genericErr
-	}
-
-	errorList, err := snyk_errors.FromJSONAPIErrorBytes(body)
-	if err != nil {
-		return genericErr
-	}
-
-	var serverErrs []error
-	for i := range errorList {
-		if errorList[i].Title != "" {
-			serverErrs = append(serverErrs, errorList[i])
-		}
-	}
-	if len(serverErrs) == 0 {
-		return genericErr
-	}
-	return errors.Join(serverErrs...)
 }
