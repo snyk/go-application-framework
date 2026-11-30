@@ -1222,6 +1222,7 @@ func Test_ignoreCreateWorkflowEntryPoint_openSourceRepoUrlNormalized(t *testing.
 	}{
 		{name: "HTTPS origin ending in .git is unchanged", originUrl: "https://github.com/org/repo.git", expectedRepoUrl: testNormalizedRepoUrl},
 		{name: "HTTPS origin without .git gets the suffix", originUrl: "https://github.com/org/repo", expectedRepoUrl: testNormalizedRepoUrl},
+		{name: "origin ending in a slash loses the slash", originUrl: "https://github.com/org/repo/", expectedRepoUrl: testNormalizedRepoUrl},
 		{name: "SCP-style origin becomes an HTTPS URL", originUrl: "git@github.com:org/repo.git", expectedRepoUrl: testNormalizedRepoUrl},
 		{name: "SSH origin becomes an HTTPS URL", originUrl: "ssh://git@github.com:22/org/repo.git", expectedRepoUrl: testNormalizedRepoUrl},
 		{
