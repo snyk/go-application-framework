@@ -14,7 +14,7 @@ require (
 	github.com/pkg/browser v0.0.0-20210911075715-681adbf594b8
 	github.com/pkg/errors v0.9.1
 	github.com/rs/zerolog v1.34.0
-	github.com/sabhiram/go-gitignore v0.0.0-20210923224102-525f6e181f06 // pkg/utils/file_filter_regexp.go ports this version; bumping it means re-porting
+	github.com/sabhiram/go-gitignore v0.0.0-20210923224102-525f6e181f06 // pkg/utils/file_filter_regexp.go and file_filter_scopes.go mirror this version; bumping it means re-porting
 	github.com/snyk/code-client-go v1.31.1
 	github.com/snyk/go-httpauth v0.0.0-20260810142636-0f6182aaccbc
 	github.com/spf13/cobra v1.9.1
