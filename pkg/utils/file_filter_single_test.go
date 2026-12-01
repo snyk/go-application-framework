@@ -44,24 +44,24 @@ func TestIsFileAllowed(t *testing.T) {
 	}{
 		{"gitignored file at root", map[string]string{".gitignore": ".env\n", ".env": "x"}, ".env", false},
 		{"non-ignored file at root", map[string]string{".gitignore": ".env\n", "main.go": "x"}, "main.go", true},
-		{"gitignored file in subdirectory", map[string]string{".gitignore": ".env\n", "sub/.env": "x"}, "sub/.env", false},
-		{"non-ignored file in subdirectory", map[string]string{".gitignore": ".env\n", "sub/config.go": "x"}, "sub/config.go", true},
+		{"gitignored file in subdirectory", map[string]string{".git/HEAD": "x", ".gitignore": ".env\n", "sub/.env": "x"}, "sub/.env", false},
+		{"non-ignored file in subdirectory", map[string]string{".git/HEAD": "x", ".gitignore": ".env\n", "sub/config.go": "x"}, "sub/config.go", true},
 		{"wildcard pattern", map[string]string{".gitignore": "*.key\n", "server.key": "x"}, "server.key", false},
-		{"root rule applies through an empty nested gitignore", map[string]string{".gitignore": ".env\n", "sub/.gitignore": "", "sub/.env": "x"}, "sub/.env", false},
-		{"nested negation overrides the parent rule", map[string]string{".gitignore": "*.env\n", "sub/.gitignore": "!keep.env\n", "sub/keep.env": "x"}, "sub/keep.env", true},
+		{"root rule applies through an empty nested gitignore", map[string]string{".git/HEAD": "x", ".gitignore": ".env\n", "sub/.gitignore": "", "sub/.env": "x"}, "sub/.env", false},
+		{"nested negation overrides the parent rule", map[string]string{".git/HEAD": "x", ".gitignore": "*.env\n", "sub/.gitignore": "!keep.env\n", "sub/keep.env": "x"}, "sub/keep.env", true},
 		{"rule of a sibling directory does not apply", map[string]string{"other/.gitignore": "main.go\n", "sub/main.go": "x"}, "sub/main.go", true},
-		{"rule anchored in a nested directory does not escape it", map[string]string{"sub/.gitignore": "/main.go\n", "sub/deeper/main.go": "x"}, "sub/deeper/main.go", true},
+		{"rule anchored in a nested directory does not escape it", map[string]string{".git/HEAD": "x", "sub/.gitignore": "/main.go\n", "sub/deeper/main.go": "x"}, "sub/deeper/main.go", true},
 		{"ignore files above the repository root do not apply", map[string]string{".gitignore": "main.go\n", "repo/.git/HEAD": "x", "repo/.gitignore": "*.log\n", "repo/sub/main.go": "x"}, "repo/sub/main.go", true},
 		{"rule file that is a directory is skipped", map[string]string{".snyk/x": "x", "a.txt": "x"}, "a.txt", true},
 		{"files under .git", map[string]string{".git/config": "x"}, ".git/config", false},
-		{"without a git repository every ancestor applies", map[string]string{".gitignore": "*.log\n", "a/b/.gitignore": "", "a/b/c/debug.log": "x"}, "a/b/c/debug.log", false},
-		{"root dotsnyk applies through a nested gitignore", map[string]string{".snyk": excludeAnywhere, "a/b/.gitignore": "*.log\n", "a/b/secret.txt": "x"}, "a/b/secret.txt", false},
+		{"without a git repository rule files above the file's folder do not apply", map[string]string{".gitignore": "*.log\n", "a/b/c/debug.log": "x"}, "a/b/c/debug.log", true},
+		{"root dotsnyk applies through a nested gitignore", map[string]string{".git/HEAD": "x", ".snyk": excludeAnywhere, "a/b/.gitignore": "*.log\n", "a/b/secret.txt": "x"}, "a/b/secret.txt", false},
 		{"nested dotsnyk is relative to its directory", map[string]string{"sub/.snyk": excludeSecret, "sub/secret.txt": "x"}, "sub/secret.txt", false},
 		{"nested dotsnyk does not apply outside its directory", map[string]string{"sub/.snyk": excludeSecret, "secret.txt": "x"}, "secret.txt", true},
-		{"root dotsnyk applies without other ignore files", map[string]string{".snyk": excludeAnywhere, "a/b/c/secret.txt": "x"}, "a/b/c/secret.txt", false},
+		{"root dotsnyk applies without other ignore files", map[string]string{".git/HEAD": "x", ".snyk": excludeAnywhere, "a/b/c/secret.txt": "x"}, "a/b/c/secret.txt", false},
 		{"dotsnyk global exclude", map[string]string{".snyk": excludeSecret, "secret.txt": "x"}, "secret.txt", false},
 		{"file in no ignore list", map[string]string{".gitignore": ".env\n", ".snyk": excludeSecret, "ok.txt": "x"}, "ok.txt", true},
-		{"dotsnyk secrets section", map[string]string{".snyk": "exclude:\n  secrets:\n    - 'fixtures/**'\n", "fixtures/key.txt": "x"}, "fixtures/key.txt", false},
+		{"dotsnyk secrets section", map[string]string{".git/HEAD": "x", ".snyk": "exclude:\n  secrets:\n    - 'fixtures/**'\n", "fixtures/key.txt": "x"}, "fixtures/key.txt", false},
 		{"dotsnyk code section is not requested", map[string]string{".snyk": "exclude:\n  code:\n    - 'c.txt'\n", "c.txt": "x"}, "c.txt", true},
 		{"expired dotsnyk exclude", map[string]string{".snyk": "exclude:\n  global:\n    - old.txt:\n        expires: 2000-01-01\n", "old.txt": "x"}, "old.txt", true},
 		{"unexpired dotsnyk exclude", map[string]string{".snyk": "exclude:\n  global:\n    - new.txt:\n        expires: 2999-01-01\n", "new.txt": "x"}, "new.txt", false},
@@ -100,26 +100,26 @@ func TestIsFileAllowed_GlobsRelativeAndErrors(t *testing.T) {
 }
 
 func TestIsFileAllowed_NegationInExcludedFolder(t *testing.T) {
-	for _, marker := range []string{"not-git", ".git/HEAD"} {
-		for _, gitSemantics := range []bool{true, false} {
-			root := singleFileTree(t, map[string]string{marker: "x", ".gitignore": "sub/\n!sub/keep.go\n", "sub/keep.go": "x"})
-			requireAllowed(t, marker == "not-git" || !gitSemantics, filepath.Join(root, "sub", "keep.go"), WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: gitSemantics})))
-		}
+	for _, gitSemantics := range []bool{true, false} {
+		root := singleFileTree(t, map[string]string{".git/HEAD": "x", ".gitignore": "sub/\n!sub/keep.go\n", "sub/keep.go": "x"})
+		requireAllowed(t, !gitSemantics, filepath.Join(root, "sub", "keep.go"), WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: gitSemantics})))
 	}
 }
 
 func TestIsFileAllowed_ThroughDirectorySymlink(t *testing.T) {
 	for name, option := range gitSemanticsStates() {
 		t.Run(name, func(t *testing.T) {
-			for _, marker := range []string{"not-git", ".git/HEAD"} {
+			for _, marker := range []string{"not-git", ".git/HEAD", "real/.git/HEAD"} {
 				root := singleFileTree(t, map[string]string{marker: "x", "real/.gitignore": "*.log\n", "real/main.go": "x", "real/debug.log": "x", "real/sub/y.go": "x", "x.go": "x"})
 				alias := filepath.Join(root, "alias")
 				symlinkOrSkip(t, "real", alias)
 				symlinkOrSkip(t, filepath.Join("real", "sub"), filepath.Join(root, "ln"))
 				requireAllowed(t, true, root+"/ln/../x.go", option)
 				if marker != ".git/HEAD" {
-					requireAllowed(t, true, filepath.Join(alias, "main.go"), option)
-					requireAllowed(t, false, filepath.Join(alias, "debug.log"), option)
+					skipped := &skippedRecorder{}
+					requireAllowed(t, true, filepath.Join(alias, "main.go"), option, WithSkippedPathHandler(skipped.handle))
+					requireAllowed(t, false, filepath.Join(alias, "debug.log"), option, WithSkippedPathHandler(skipped.handle))
+					skipped.requireReportedOnce(t)
 					continue
 				}
 				// The rule file behind a symlinked folder below the boundary must not even be opened.
