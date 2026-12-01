@@ -150,15 +150,15 @@ func WithMetrics(recorder metrics.Recorder) FileFilterOption {
 
 // WithSkippedPathHandler registers handler to be told about every path the FileFilter leaves out of its results
 // because Snyk does not follow symbolic links. Each path is reported once per FileFilter, however many times
-// GetAllFiles and GetFilteredFiles run, and reason is a *SymlinkError carrying the path. The reported path is
-// cleaned with filepath.Clean, so it is relative if the FileFilter's path is relative.
+// GetAllFiles and GetFilteredFiles run, and reason is a *SymlinkError carrying the path. Reported paths are
+// cleaned with filepath.Clean, so they are relative if the FileFilter's path is relative. A symlinked root is
+// reported as passed, like the *SymlinkError that GetRules returns.
 // GetAllFiles reports every symlink it meets, whatever the rules say, and a symlinked root. For paths a caller
 // passes to GetFilteredFiles, the symlink itself is reported unless the rules already exclude it; for a file below
 // a symlinked folder, the topmost symlinked folder below the FileFilter's path is reported.
 // handler runs synchronously on the walk goroutine or a filter worker, so it must be safe for concurrent use and
 // return quickly. With FF_FILE_FILTER_GIT_SEMANTICS the walk does not enter .git folders, so symlinks inside
-// them are not reported. For a symlinked root the reported path is cleaned, while the *SymlinkError that GetRules
-// returns keeps the path as passed. A nil handler is ignored.
+// them are not reported. A nil handler is ignored.
 func WithSkippedPathHandler(handler func(path string, reason error)) FileFilterOption {
 	return func(filter *FileFilter) error {
 		if handler != nil {
@@ -215,16 +215,15 @@ func (fw *FileFilter) recordBool(variant, key string, getMetric func() bool) {
 }
 
 func (fw *FileFilter) reportSkippedSymlink(path string) {
-	fw.reportSkipped(path, zerolog.DebugLevel, "skipping symbolic link")
+	fw.reportSkipped(filepath.Clean(path), zerolog.DebugLevel, "skipping symbolic link")
 }
 
 func (fw *FileFilter) reportSkippedRoot() {
 	fw.reportSkipped(fw.path, zerolog.WarnLevel, "skipping files of symlinked root")
 }
 
-// reportSkipped cleans path only for the report, never for accessing the file. The handler is called without holding a lock, as it may block.
+// reportSkipped calls the handler without holding a lock, as it may block.
 func (fw *FileFilter) reportSkipped(path string, level zerolog.Level, msg string) {
-	path = filepath.Clean(path)
 	if _, reported := fw.skippedPaths.LoadOrStore(path, struct{}{}); reported {
 		return
 	}
