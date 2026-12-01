@@ -234,7 +234,8 @@ func NewFileFilterFromConfig(path string, logger *zerolog.Logger, config configu
 
 // GetAllFiles traverses a given dir path and fetches all filesToFilter in the directory.
 // Symlinks are never followed or returned, because the file they point to may be outside the directory.
-// If the root itself is a symlink, nothing is returned and a warning is logged once per FileFilter.
+// If the root itself is a symlink, nothing is returned and a warning is logged once per FileFilter. To tell that
+// apart from an empty folder, call GetRules or CheckNotSymlink first: both return the *SymlinkError.
 // With FF_FILE_FILTER_GIT_SEMANTICS, folders named .git are not entered.
 func (fw *FileFilter) GetAllFiles() chan string {
 	var filesCh = make(chan string)
