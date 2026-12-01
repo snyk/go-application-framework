@@ -12,12 +12,10 @@ import (
 // file may change after the call, and safe for concurrent use.
 //
 // The rule files named in ruleFiles apply from the file's folder and every folder above it, up to and including
-// the folder that contains .git, the boundary; without a .git, up to the filesystem root. Rules nearer to the file
+// the folder that contains .git, the boundary; without a .git, only the file's folder. Rules nearer to the file
 // take precedence; globs come first, as with GetFilteredFiles. WithConfig flags, WithDotSnykSections and the
 // default rules apply as in GetRules. FF_GITIGNORE_RESPECT_TRACKED_FILES makes a call with .gitignore rules open
-// the repository and read the git index. Without a .git, folders between a rule file and the file are not
-// examined, so unlike a directory scan with FF_FILE_FILTER_GIT_SEMANTICS, a negation can re-include a file in a
-// folder an outer rule excludes.
+// the repository and read the git index.
 //
 // Symlinks are never followed. A path that is itself a symlink, also a broken one, returns a *SymlinkError with
 // its absolute path. Rule files that are symlinks or not regular files are skipped. The boundary folder, or the
@@ -73,7 +71,7 @@ func (fw *FileFilter) IsFileAllowed(ruleFiles []string, globs []string) (bool, e
 }
 
 // ruleFolders returns the folder that bounds the rules of dir, which is the folder containing .git or dir if there
-// is none, and the folders from the outermost one that applies to dir.
+// is none, and the folders from the outermost one that applies to dir. Without a .git that is dir only.
 func ruleFolders(dir string) (root string, dirs []string) {
 	root = dir
 	for current := dir; ; current = filepath.Dir(current) {
@@ -83,6 +81,7 @@ func ruleFolders(dir string) (root string, dirs []string) {
 			break
 		}
 		if filepath.Dir(current) == current {
+			dirs = []string{dir}
 			break
 		}
 	}
