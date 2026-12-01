@@ -25,12 +25,7 @@ type folderExclusions struct {
 	rootPrefix string
 	filter     *FileFilter
 	mu         sync.Mutex
-	folders    map[string]*folderExclusion
-}
-
-type folderExclusion struct {
-	once   sync.Once
-	folder excludedFolder
+	folders    map[string]func() excludedFolder
 }
 
 func (fw *FileFilter) newFolderExclusions(root string, rules []string) *folderExclusions {
@@ -38,7 +33,7 @@ func (fw *FileFilter) newFolderExclusions(root string, rules []string) *folderEx
 		predicate:  fw.newExclusionPredicate(root, rules),
 		rootPrefix: folderRootPrefix(root),
 		filter:     fw,
-		folders:    map[string]*folderExclusion{},
+		folders:    map[string]func() excludedFolder{},
 	}
 }
 
@@ -79,6 +74,9 @@ func (e *folderExclusions) parentFolder(slashPath string) (string, bool) {
 	return slashPath[:len(e.rootPrefix)+i], true
 }
 
+// excludedByFolder is a shortcut: true means file is guaranteed excluded, so the full match can be skipped. That is
+// when a folder above it is excluded by the rules that apply to it (tracked files ignore .gitignore rules). When
+// FF_FILE_FILTER_GIT_SEMANTICS is false, a negation could still re-include the file, so it must also match none.
 func (e *folderExclusions) excludedByFolder(file string) bool {
 	dir, ok := e.parentFolder(filepath.ToSlash(file))
 	if !ok {
@@ -125,25 +123,25 @@ func isSymlink(file string) bool {
 
 func (e *folderExclusions) of(slashDir string) excludedFolder {
 	e.mu.Lock()
-	exclusion, ok := e.folders[slashDir]
+	folder, ok := e.folders[slashDir]
 	if !ok {
-		exclusion = &folderExclusion{}
-		e.folders[slashDir] = exclusion
+		folder = sync.OnceValue(func() excludedFolder {
+			var parent excludedFolder
+			if parentDir, ok := e.parentFolder(slashDir); ok {
+				parent = e.of(parentDir)
+			}
+			state := e.predicate.folderState(slashDir, parent)
+			state.linked = parent.linked
+			if parent.linked == "" && isSymlink(filepath.FromSlash(slashDir)) {
+				state.linked = slashDir
+			}
+			return state
+		})
+		e.folders[slashDir] = folder
 	}
 	e.mu.Unlock()
 
-	exclusion.once.Do(func() {
-		var parent excludedFolder
-		if parentDir, ok := e.parentFolder(slashDir); ok {
-			parent = e.of(parentDir)
-		}
-		exclusion.folder = e.predicate.folderState(slashDir, parent)
-		exclusion.folder.linked = parent.linked
-		if parent.linked == "" && isSymlink(filepath.FromSlash(slashDir)) {
-			exclusion.folder.linked = slashDir
-		}
-	})
-	return exclusion.folder
+	return folder()
 }
 
 const folderLookahead = 1024
@@ -157,17 +155,13 @@ func (e *folderExclusions) matchAhead(files <-chan string, workers int64, matchi
 	ahead := make(chan string, folderLookahead)
 	dirs := make(chan string, folderLookahead)
 	for range workers {
-		matching.Add(1)
-		go func() {
-			defer matching.Done()
+		matching.Go(func() {
 			for dir := range dirs {
 				e.of(dir)
 			}
-		}()
+		})
 	}
-	matching.Add(1)
-	go func() {
-		defer matching.Done()
+	matching.Go(func() {
 		defer close(ahead)
 		defer close(dirs)
 		seen := map[string]struct{}{}
@@ -183,6 +177,6 @@ func (e *folderExclusions) matchAhead(files <-chan string, workers int64, matchi
 			}
 			ahead <- file
 		}
-	}()
+	})
 	return ahead
 }
