@@ -12,10 +12,11 @@ import (
 // file may change after the call, and safe for concurrent use.
 //
 // The rule files named in ruleFiles apply from the file's folder and every folder above it, up to and including
-// the folder that contains .git, the boundary; without a .git, only the file's folder. Rules nearer to the file
-// take precedence; globs come first, as with GetFilteredFiles. WithConfig flags, WithDotSnykSections and the
-// default rules apply as in GetRules. FF_GITIGNORE_RESPECT_TRACKED_FILES makes a call with .gitignore rules open
-// the repository and read the git index.
+// the folder that contains .git, the boundary. Without a .git, only the file's folder applies. The FileFilter cannot
+// tell where such a project starts, so a rule file in a folder above, such as the project's root .snyk, is not applied.
+// Rules nearer to the file take precedence; globs come first, as with GetFilteredFiles. WithConfig flags,
+// WithDotSnykSections and the default rules apply as in GetRules. FF_GITIGNORE_RESPECT_TRACKED_FILES makes a call
+// with .gitignore rules open the repository and read the git index.
 //
 // Symlinks are never followed. A path that is itself a symlink, also a broken one, returns a *SymlinkError with
 // its absolute path. Rule files that are symlinks or not regular files are skipped. The boundary folder, or the
@@ -70,21 +71,17 @@ func (fw *FileFilter) IsFileAllowed(ruleFiles []string, globs []string) (bool, e
 	return !fw.newFolderExclusions(root, slices.Concat(globs, fw.defaultRules, fileRules)).isExcluded(file), nil
 }
 
-// ruleFolders returns the folder that bounds the rules of dir, which is the folder containing .git or dir if there
-// is none, and the folders from the outermost one that applies to dir. Without a .git that is dir only.
+// ruleFolders returns the folder that bounds the rules of dir, which is the folder containing .git, and the folders
+// from the outermost one that applies to dir. Without a .git, both are dir.
 func ruleFolders(dir string) (root string, dirs []string) {
-	root = dir
 	for current := dir; ; current = filepath.Dir(current) {
 		dirs = append(dirs, current)
 		if _, err := os.Lstat(filepath.Join(current, gitFolderName)); err == nil {
-			root = current
-			break
+			slices.Reverse(dirs)
+			return current, dirs
 		}
 		if filepath.Dir(current) == current {
-			dirs = []string{dir}
-			break
+			return dir, []string{dir}
 		}
 	}
-	slices.Reverse(dirs)
-	return root, dirs
 }

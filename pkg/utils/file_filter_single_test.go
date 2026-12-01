@@ -55,6 +55,7 @@ func TestIsFileAllowed(t *testing.T) {
 		{"rule file that is a directory is skipped", map[string]string{".snyk/x": "x", "a.txt": "x"}, "a.txt", true},
 		{"files under .git", map[string]string{".git/config": "x"}, ".git/config", false},
 		{"without a git repository rule files above the file's folder do not apply", map[string]string{".gitignore": "*.log\n", "a/b/c/debug.log": "x"}, "a/b/c/debug.log", true},
+		{"root dotsnyk does not apply without a git repository", map[string]string{".snyk": excludeAnywhere, "a/b/c/secret.txt": "x"}, "a/b/c/secret.txt", true},
 		{"root dotsnyk applies through a nested gitignore", map[string]string{".git/HEAD": "x", ".snyk": excludeAnywhere, "a/b/.gitignore": "*.log\n", "a/b/secret.txt": "x"}, "a/b/secret.txt", false},
 		{"nested dotsnyk is relative to its directory", map[string]string{"sub/.snyk": excludeSecret, "sub/secret.txt": "x"}, "sub/secret.txt", false},
 		{"nested dotsnyk does not apply outside its directory", map[string]string{"sub/.snyk": excludeSecret, "secret.txt": "x"}, "secret.txt", true},
@@ -110,7 +111,7 @@ func TestIsFileAllowed_ThroughDirectorySymlink(t *testing.T) {
 	for name, option := range gitSemanticsStates() {
 		t.Run(name, func(t *testing.T) {
 			for _, marker := range []string{"not-git", ".git/HEAD", "real/.git/HEAD"} {
-				root := singleFileTree(t, map[string]string{marker: "x", "real/.gitignore": "*.log\n", "real/main.go": "x", "real/debug.log": "x", "real/sub/y.go": "x", "x.go": "x"})
+				root := singleFileTree(t, map[string]string{marker: "x", "real/.gitignore": "*.log\n", "real/main.go": "x", "real/debug.log": "x", "real/sub/y.go": "x", "real/sub/debug.log": "x", "x.go": "x"})
 				alias := filepath.Join(root, "alias")
 				symlinkOrSkip(t, "real", alias)
 				symlinkOrSkip(t, filepath.Join("real", "sub"), filepath.Join(root, "ln"))
@@ -119,6 +120,7 @@ func TestIsFileAllowed_ThroughDirectorySymlink(t *testing.T) {
 					skipped := &skippedRecorder{}
 					requireAllowed(t, true, filepath.Join(alias, "main.go"), option, WithSkippedPathHandler(skipped.handle))
 					requireAllowed(t, false, filepath.Join(alias, "debug.log"), option, WithSkippedPathHandler(skipped.handle))
+					requireAllowed(t, marker == "not-git", filepath.Join(alias, "sub", "debug.log"), option, WithSkippedPathHandler(skipped.handle))
 					skipped.requireReportedOnce(t)
 					continue
 				}
