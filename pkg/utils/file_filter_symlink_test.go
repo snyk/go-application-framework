@@ -238,9 +238,9 @@ func TestGetRules_SymlinkedRoot(t *testing.T) {
 
 					requireSymlinkCatalogError(t, err, tc.root)
 					assert.Nil(t, globs)
-					skipped.requireReportedOnce(t, filepath.Clean(tc.root))
+					skipped.requireReportedOnce(t, symlinkErr.Path)
 					drainFilteredFiles(t, fileFilter.GetAllFiles())
-					skipped.requireReportedOnce(t, filepath.Clean(tc.root))
+					skipped.requireReportedOnce(t, symlinkErr.Path)
 				})
 			}
 		})
@@ -254,13 +254,12 @@ func TestGetAllFiles_SymlinkedRoot(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					var logs bytes.Buffer
 					logger := zerolog.New(&logs)
-					root := filepath.Clean(tc.root)
 					skipped := &skippedRecorder{}
 					fileFilter := NewFileFilter(tc.root, &logger, option, WithSkippedPathHandler(skipped.handle))
 
 					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetAllFiles()))
 					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetAllFiles()))
-					skipped.requireReportedOnce(t, root)
+					skipped.requireReportedOnce(t, tc.root)
 
 					lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
 					require.Len(t, lines, 1, logs.String())
@@ -269,7 +268,7 @@ func TestGetAllFiles_SymlinkedRoot(t *testing.T) {
 					assert.Equal(t, "warn", entry["level"])
 					assert.Equal(t, root, entry["path"])
 					assert.Equal(t, "skipping files of symlinked root", entry["message"])
-					assert.Equal(t, root+" is a symbolic link. Snyk does not follow symbolic links; pass the real path instead.", entry["error"])
+					assert.Equal(t, tc.root+" is a symbolic link. Snyk does not follow symbolic links; pass the real path instead.", entry["error"])
 				})
 			}
 		})
@@ -288,7 +287,7 @@ func TestGetFilteredFiles_SymlinkedRoot(t *testing.T) {
 					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), nil)))
 					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), nil)))
 
-					skipped.requireReportedOnce(t, filepath.Clean(tc.root))
+					skipped.requireReportedOnce(t, tc.root)
 				})
 			}
 		})
