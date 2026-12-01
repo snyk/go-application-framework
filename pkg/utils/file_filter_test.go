@@ -1619,6 +1619,33 @@ func TestParseIgnoreRuleToGlobs_WithoutGitSemantics(t *testing.T) {
 	}
 }
 
+func TestParseIgnoreRuleToGlobs_TrailingWhitespaceLikeGit(t *testing.T) {
+	for _, enableMetacharacterFix := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enableMetacharacterFix=%v", enableMetacharacterFix), func(t *testing.T) {
+			for _, rule := range []string{"vendor/**\r", "vendor/**  ", "vendor/**  \r"} {
+				t.Run(fmt.Sprintf("%q", rule), func(t *testing.T) {
+					expected := parseIgnoreRuleToGlobs("vendor/**", "/base", []string{}, enableMetacharacterFix, true)
+					assert.Equal(t, expected, parseIgnoreRuleToGlobs(rule, "/base", []string{}, enableMetacharacterFix, true))
+				})
+			}
+		})
+	}
+
+	t.Run("an escaped trailing space is kept", func(t *testing.T) {
+		globs := parseIgnoreRuleToGlobs(`trail\  `, "/base", []string{}, true, true)
+		assert.Equal(t, []string{`/base/**/trail\ /**`, `/base/**/trail\ `}, globs)
+	})
+
+	t.Run("a negation of only whitespace has no globs", func(t *testing.T) {
+		assert.Empty(t, parseIgnoreRuleToGlobs("!  ", "/base", []string{}, true, true))
+	})
+
+	t.Run("trailing whitespace stays with git semantics off", func(t *testing.T) {
+		globs := parseIgnoreRuleToGlobs("vendor/**\r", "/base", []string{}, true, false)
+		assert.Equal(t, []string{"/base/**/vendor/**\r/**", "/base/**/vendor/**\r"}, globs)
+	})
+}
+
 // CLI-1648: .gitignore filtering on paths with regex metacharacters follows the metacharacter-fix feature flag.
 func TestFileFilter_MetacharacterFixToggle(t *testing.T) {
 	setup := func(t *testing.T) (base, nodeModulesFile, appFile string) {

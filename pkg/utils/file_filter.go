@@ -173,7 +173,9 @@ func (fw *FileFilter) metricVariant() string {
 	return variant
 }
 
-// gitSemantics reports FF_FILE_FILTER_GIT_SEMANTICS, which is on unless the configuration sets it.
+// gitSemantics reports FF_FILE_FILTER_GIT_SEMANTICS, which is on unless the configuration sets it. A configuration
+// that skipped the default functions, like the one NewFileFilter creates, has no value and does not read environment
+// variables, so there the flag can only be turned off by setting the key explicitly.
 func (fw *FileFilter) gitSemantics() bool {
 	if fw.config.Get(FF_FILE_FILTER_GIT_SEMANTICS) == nil {
 		return true
@@ -201,7 +203,8 @@ func buildMetricKey(variant, key string) string {
 	return fmt.Sprintf("%s.%s.%s", metricPrefix, variant, key)
 }
 
-// NewFileFilter creates a FileFilter rooted at path. Without WithConfig, feature flags default to disabled (legacy).
+// NewFileFilter creates a FileFilter rooted at path. Without WithConfig, FF_FILE_FILTER_METACHARACTER_FIX and
+// FF_GITIGNORE_RESPECT_TRACKED_FILES default to disabled (legacy) and FF_FILE_FILTER_GIT_SEMANTICS to enabled.
 func NewFileFilter(path string, logger *zerolog.Logger, options ...FileFilterOption) *FileFilter {
 	filter := &FileFilter{
 		path:            path,
@@ -244,6 +247,8 @@ func (fw *FileFilter) GetAllFiles() chan string {
 			}
 
 			if d.Type()&fs.ModeSymlink != 0 {
+				// WalkDir does not enter symlinks and treats them differently: SkipDir on a symlink would skip
+				// the rest of its parent folder, so return nil.
 				return nil
 			}
 
@@ -409,7 +414,9 @@ type ruleMatcher struct {
 	negations *gitignore.GitIgnore // nil when no rule is negated
 }
 
-// compileRuleMatcher detects negated rules as go-gitignore does. negations.MatchesPath(f) is false iff a negated rule matches f.
+// compileRuleMatcher returns a ruleMatcher containing rules - all globs compiled; and negations - the "!" globs
+// compiled plus matchEveryPath, so that negations.MatchesPath(f) is false iff a "!" glob matches f. negations is
+// nil if there are no "!" globs. Negated globs are detected as go-gitignore does.
 func compileRuleMatcher(globs []string) ruleMatcher {
 	rules := newScopedMatcher(globs)
 
@@ -428,18 +435,21 @@ func compileRuleMatcher(globs []string) ruleMatcher {
 	return ruleMatcher{rules: rules, negations: negations}
 }
 
-// excludesBelowExcludedFolder reports whether file, below a folder that rules match, is excluded.
-// Every pattern go-gitignore compiles ends in "(|/.*)$" or "/(|.*)$", so a non-negated pattern that
-// matches a folder matches every path below it, and only a negated pattern can re-include the file.
-// "." does not match a newline, so such paths go to the full rule list.
-func (m ruleMatcher) excludesBelowExcludedFolder(file string) bool {
+// potentiallyReincluded reports whether file, inside an excluded folder, may be re-included by a negation rule.
+// Only needed when FF_FILE_FILTER_GIT_SEMANTICS is false; otherwise nothing can re-include it.
+//
+// go-gitignore compiled patterns always end in "(|/.*)$" or "/(|.*)$", so a non-negated pattern that
+// matches a folder also matches every path below it, and only a negation can re-include the file.
+func (m ruleMatcher) potentiallyReincluded(file string) bool {
 	if strings.ContainsRune(file, '\n') {
-		return false
-	}
-	if m.negations == nil {
+		// "." in the compiled patterns does not match a newline, so we can't confidently say nothing re-includes it.
+		// Leave it to the full matcher.
 		return true
 	}
-	return m.negations.MatchesPath(filepath.ToSlash(file))
+	if m.negations == nil {
+		return false
+	}
+	return !m.negations.MatchesPath(filepath.ToSlash(file))
 }
 
 // exclusionPredicate decides whether a file is excluded. Tracked files are matched against other,
@@ -476,13 +486,13 @@ func (fw *FileFilter) newExclusionPredicate(globs []string) *exclusionPredicate 
 		return p
 	}
 
-	trackedFiles := fw.readTrackedFiles()
-	if trackedFiles == nil {
+	tracked := fw.readTrackedFiles()
+	if tracked == nil {
 		return p
 	}
 
 	p.other = compileRuleMatcher(globs)
-	p.tracked = trackedFiles
+	p.tracked = tracked
 	return p
 }
 
@@ -504,6 +514,10 @@ func (p *exclusionPredicate) matcherFor(file string) ruleMatcher {
 	return p.all
 }
 
+func (p *exclusionPredicate) isExcluded(file string) bool {
+	return p.matcherFor(file).rules.MatchesPath(filepath.ToSlash(file))
+}
+
 func (p *exclusionPredicate) folderState(dir string, parent excludedFolder) excludedFolder {
 	slashDir := filepath.ToSlash(dir)
 	return excludedFolder{
@@ -512,8 +526,6 @@ func (p *exclusionPredicate) folderState(dir string, parent excludedFolder) excl
 	}
 }
 
-// excludedByFolder reports whether file is excluded because a folder above it is. With
-// FF_FILE_FILTER_GIT_SEMANTICS it always is, as in git; otherwise a negation can still re-include it.
 func (p *exclusionPredicate) excludedByFolder(file string, folder excludedFolder) bool {
 	if !folder.byAll && !folder.byOther {
 		return false
@@ -522,11 +534,7 @@ func (p *exclusionPredicate) excludedByFolder(file string, folder excludedFolder
 	if p.isTracked(file) {
 		matcher, excluded = p.other, folder.byOther
 	}
-	return excluded && (p.gitSemantics || matcher.excludesBelowExcludedFolder(file))
-}
-
-func (p *exclusionPredicate) isExcluded(file string) bool {
-	return p.matcherFor(file).rules.MatchesPath(filepath.ToSlash(file))
+	return excluded && (p.gitSemantics || !matcher.potentiallyReincluded(file))
 }
 
 func (fw *FileFilter) readTrackedFiles() *trackedFiles {
@@ -826,6 +834,14 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 	// `foo/**` => `**/foo/*/**`, `**/foo/**` without FF_FILE_FILTER_GIT_SEMANTICS (meaning: Ignore the paths underneath (root/sub) foo dirs.)
 	// `foo` => `**/foo/**`, `foo` (meaning: Ignore (root/sub) foo filesToFilter and dirs and their paths underneath.)
 
+	if gitSemantics {
+		rule = trimTrailingWhitespace(rule)
+		// A negation of nothing would otherwise match everything.
+		if rule == "!" {
+			return globs
+		}
+	}
+
 	// If a rule is invalid, we skip it
 	if slices.Contains(invalidRules, strings.TrimSpace(rule)) {
 		return globs
@@ -872,8 +888,10 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 		}
 		// case `/foo` => `{baseDir}/foo`
 		// case `**/foo` => `{baseDir}/**/foo`
-		// case `/foo/**` => `{baseDir}/foo/*/**` (`{baseDir}/foo/**` without FF_FILE_FILTER_GIT_SEMANTICS)
-		// case `**/foo/**` => `{baseDir}/**/foo/*/**` (`{baseDir}/**/foo/**` without FF_FILE_FILTER_GIT_SEMANTICS)
+		// case `/foo/**` => `{baseDir}/foo/**` (git semantics off)
+		// case `/foo/*/**` => `{baseDir}/foo/*/**` (git semantics on, rewritten prior)
+		// case `**/foo/**` => `{baseDir}/**/foo/**` (git semantics off)
+		// case `**/foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := prefix + joinGlob(baseDir, escapeIgnoreRuleMetaChars(rule))
 			globs = append(globs, glob)
@@ -885,7 +903,8 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 			globs = append(globs, glob)
 		}
 		// case `foo` => `{baseDir}/**/foo`
-		// case `foo/**` => `{baseDir}/**/foo/*/**` (`{baseDir}/**/foo/**` without FF_FILE_FILTER_GIT_SEMANTICS)
+		// case `foo/**` => `{baseDir}/**/foo/**` (git semantics off)
+		// case `foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := prefix + joinGlob(baseDir, all, escapeIgnoreRuleMetaChars(rule))
 			globs = append(globs, glob)
@@ -894,8 +913,20 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 	return globs
 }
 
-// gitSemanticsGlobstar rewrites a rule ending in /** to match what is inside a folder, not the folder itself, so
-// that a later negation can still re-include files of an excluded folder.
+// trimTrailingWhitespace removes what git ignores at the end of a rule: one "\r", then trailing spaces unless
+// the last one is escaped with a backslash. It has to run before the rule is classified by its suffix.
+func trimTrailingWhitespace(rule string) string {
+	rule = strings.TrimSuffix(rule, "\r")
+	trimmed := strings.TrimRight(rule, " ")
+	trailingBackslashes := len(trimmed) - len(strings.TrimRight(trimmed, `\`))
+	if trimmed != rule && trailingBackslashes%2 == 1 {
+		return trimmed + " "
+	}
+	return trimmed
+}
+
+// gitSemanticsGlobstar rewrites a rule ending in /** to match only what is inside a folder, not the folder itself.
+// That keeps the folder from being pruned, so a later negation can re-include a file inside it.
 func gitSemanticsGlobstar(rule string, gitSemantics bool) string {
 	const all = "**"
 	const slash = "/"
@@ -939,8 +970,10 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics boo
 		}
 		// case `/foo` => `{baseDir}/foo`
 		// case `**/foo` => `{baseDir}/**/foo`
-		// case `/foo/**` => `{baseDir}/foo/*/**` (`{baseDir}/foo/**` without FF_FILE_FILTER_GIT_SEMANTICS)
-		// case `**/foo/**` => `{baseDir}/**/foo/*/**` (`{baseDir}/**/foo/**` without FF_FILE_FILTER_GIT_SEMANTICS)
+		// case `/foo/**` => `{baseDir}/foo/**` (git semantics off)
+		// case `/foo/*/**` => `{baseDir}/foo/*/**` (git semantics on, rewritten prior)
+		// case `**/foo/**` => `{baseDir}/**/foo/**` (git semantics off)
+		// case `**/foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := filepath.ToSlash(prefix + filepath.Join(baseDir, rule))
 			globs = append(globs, escapeSpecialGlobCharsLegacy(glob))
@@ -952,7 +985,8 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics boo
 			globs = append(globs, escapeSpecialGlobCharsLegacy(glob))
 		}
 		// case `foo` => `{baseDir}/**/foo`
-		// case `foo/**` => `{baseDir}/**/foo/*/**` (`{baseDir}/**/foo/**` without FF_FILE_FILTER_GIT_SEMANTICS)
+		// case `foo/**` => `{baseDir}/**/foo/**` (git semantics off)
+		// case `foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := filepath.ToSlash(prefix + filepath.Join(baseDir, all, rule))
 			globs = append(globs, escapeSpecialGlobCharsLegacy(glob))
