@@ -2005,3 +2005,28 @@ func Test_Engine_Invoke_ConcurrentRootsKeepTheirLocalNetworkAccessesIndependent(
 	assert.Equal(t, probeSeenWithLocal(""), probes.get("/nested-a"))
 	assert.Equal(t, probeSeenWithLocal(""), probes.get("/nested-b"))
 }
+
+// Test_Engine_Invoke_NestedWorkflowKeepsTheLoggerOfItsRootStart checks the accepted snapshot semantics: a logger that the
+// engine is given during a root run does not reach the network access of the nested workflows, which keep the logger that
+// the root had when it started.
+func Test_Engine_Invoke_NestedWorkflowKeepsTheLoggerOfItsRootStart(t *testing.T) {
+	var engine Engine
+	var nestedLogger *zerolog.Logger
+	engine = setupErrorAttributionEngine(t, map[string]Callback{
+		"root": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			later := zerolog.Nop()
+			engine.SetLogger(&later)
+			return ictx.GetEngine().Invoke(NewWorkflowIdentifier("nested"))
+		},
+		"nested": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			nestedLogger = ictx.GetNetworkAccess().GetLogger()
+			return nil, nil
+		},
+	})
+	start := engine.GetLogger()
+
+	_, err := engine.Invoke(NewWorkflowIdentifier("root"))
+
+	require.NoError(t, err)
+	assert.Same(t, start, nestedLogger)
+}

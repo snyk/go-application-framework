@@ -73,6 +73,9 @@ type engineRuntimeConfig struct {
 	// invocationProfile is the configuration and network access of the profile the invocation runs on, nil for the
 	// engine's own.
 	invocationProfile *engineWrapper
+	// invocationBase is the base network stack of the invocation tree: the root creates it, and every workflow of the tree
+	// derives its own network access from it.
+	invocationBase networking.NetworkAccess
 }
 
 type EngineInvokeOption func(*engineRuntimeConfig)
@@ -106,6 +109,12 @@ func WithContext(ctx context.Context) EngineInvokeOption {
 func withInvocationProfile(invocationProfile *engineWrapper) EngineInvokeOption {
 	return func(e *engineRuntimeConfig) {
 		e.invocationProfile = invocationProfile
+	}
+}
+
+func withInvocationBase(invocationBase networking.NetworkAccess) EngineInvokeOption {
+	return func(e *engineRuntimeConfig) {
+		e.invocationBase = invocationBase
 	}
 }
 
@@ -398,6 +407,15 @@ func (e *EngineImpl) Invoke(
 		}
 	}
 
+	// A root resolves its configuration and creates the base network stack here, under the lock; hooks run later without it.
+	// runWorkflow's applyInvocationDefaults is then a no-op for roots.
+	if !options.nested {
+		e.mu.Lock()
+		e.applyInvocationDefaults(&options)
+		options.invocationBase = CreateNetworkAccess(e.networkAccess, options.config)
+		e.mu.Unlock()
+	}
+
 	var output []Data
 	var err error
 	var panicked *callbackPanic
@@ -445,7 +463,7 @@ func (e *EngineImpl) runWorkflow(id Identifier, workflow Entry, options *engineR
 
 	localUi := e.ui
 	localAnalytics := e.invocationAnalytics(id, options.ic)
-	localNetworkAccess := e.invocationNetworkAccess(id, options.config)
+	localNetworkAccess := invocationNetworkAccess(id, options.invocationBase, options.config)
 	localEngine := e.invocationEngine(options)
 	e.mu.Unlock()
 
@@ -503,10 +521,10 @@ func (e *EngineImpl) invocationAnalytics(id Identifier, ic analytics.Instrumenta
 	return NewAnalyticsWrapper(tmpAnalytics, id.Host)
 }
 
-// invocationNetworkAccess returns a clone of the engine's network access for an invocation, bound to its configuration.
-// The invocation mutates it, so it is never shared. The caller holds the engine lock.
-func (e *EngineImpl) invocationNetworkAccess(id Identifier, config configuration.Configuration) networking.NetworkAccess {
-	localNetworkAccess := CreateNetworkAccess(e.networkAccess, config)
+// invocationNetworkAccess returns a clone of the base network stack of an invocation, bound to its configuration. The
+// invocation mutates it, so it is never shared. The base is never nil: engineWrapper.Invoke checks it first.
+func invocationNetworkAccess(id Identifier, base networking.NetworkAccess, config configuration.Configuration) networking.NetworkAccess {
+	localNetworkAccess := CreateNetworkAccess(base, config)
 	if hostErrorHandler := localNetworkAccess.GetErrorHandler(); hostErrorHandler != nil {
 		// Installed once per invocation: a later AddErrorHandler on this network access replaces it and drops extension-name.
 		localNetworkAccess.AddErrorHandler(func(err error, ctx context.Context) error {
@@ -523,6 +541,7 @@ func (e *EngineImpl) invocationEngine(options *engineRuntimeConfig) *engineWrapp
 		WrappedEngine:                   e,
 		defaultInstrumentationCollector: options.ic,
 		defaultCtxFunc:                  options.ctxFunc,
+		invocationBase:                  options.invocationBase,
 	}
 	if options.invocationProfile != nil {
 		localEngine.config, localEngine.networkAccess = options.invocationProfile.config, options.invocationProfile.networkAccess
@@ -583,7 +602,12 @@ func (e *EngineImpl) firePostInvokeHooks(
 	defer cancel()
 
 	// Nested invocations made through hookEngine must be bound by the same timeout.
-	hookEngine := &engineWrapper{WrappedEngine: e, defaultCtxFunc: func() context.Context { return boundedHookCtx }, defaultInstrumentationCollector: options.ic}
+	hookEngine := &engineWrapper{
+		WrappedEngine:                   e,
+		defaultCtxFunc:                  func() context.Context { return boundedHookCtx },
+		defaultInstrumentationCollector: options.ic,
+		invocationBase:                  options.invocationBase,
+	}
 	if options.invocationProfile != nil {
 		hookEngine.config, hookEngine.networkAccess = options.invocationProfile.config, options.invocationProfile.networkAccess
 	}
