@@ -401,3 +401,101 @@ func Test_Sandbox_ConfigurationWrittenThroughEngineIsSeenByItsNetworkAccess(t *t
 		})
 	}
 }
+
+// sandboxConfigPanic is the panic of SetConfiguration through the engine of an invocation.
+const sandboxConfigPanic = "configuration cannot be replaced during an invocation"
+
+// Test_Sandbox_SetConfigurationThroughEngineOfInvocationPanics checks that a root which calls SetConfiguration on the engine of
+// its invocation panics, and that the engine, the root and a nested workflow keep the configuration they had. Each view is read
+// before the call and again after it, and a nested workflow is run before and after the call, so every comparison is between
+// the same view of the same kind of invocation.
+func Test_Sandbox_SetConfigurationThroughEngineOfInvocationPanics(t *testing.T) {
+	for _, kind := range rootKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			env := newReplicaEnv(t, kind)
+			env.engine.GetConfiguration().Set(probeConfigKey, "engine-base")
+			replacement := configuration.NewInMemory()
+			replacement.Set(probeConfigKey, "replacement")
+			engineConfig := env.engine.GetConfiguration()
+			var nestedSeen string
+			var panicValue any
+			var rootBefore, rootAfter, engineBefore, engineAfter, nestedBefore, nestedAfter string
+			env.register("nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				nestedSeen = ictx.GetConfiguration().GetString(probeConfigKey)
+				return nil, nil
+			})
+			env.register("root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				rootBefore = ictx.GetConfiguration().GetString(probeConfigKey)
+				engineBefore = ictx.GetEngine().GetConfiguration().GetString(probeConfigKey)
+				engineConfigBefore := ictx.GetEngine().GetConfiguration()
+				if _, err := ictx.GetEngine().Invoke(NewWorkflowIdentifier("nested")); err != nil {
+					return nil, err
+				}
+				nestedBefore = nestedSeen
+
+				func() {
+					defer func() { panicValue = recover() }()
+					ictx.GetEngine().SetConfiguration(replacement)
+				}()
+
+				rootAfter = ictx.GetConfiguration().GetString(probeConfigKey)
+				engineAfter = ictx.GetEngine().GetConfiguration().GetString(probeConfigKey)
+				assert.Same(t, engineConfigBefore, ictx.GetEngine().GetConfiguration(), "engine configuration of the invocation")
+				if _, err := ictx.GetEngine().Invoke(NewWorkflowIdentifier("nested")); err != nil {
+					return nil, err
+				}
+				nestedAfter = nestedSeen
+				return nil, nil
+			})
+
+			_, err := kind.invoke(env, "root")
+
+			require.NoError(t, err)
+			assert.Equal(t, sandboxConfigPanic, panicValue)
+			assert.Equal(t, rootBefore, rootAfter, "root configuration")
+			assert.Equal(t, engineBefore, engineAfter, "engine configuration seen by the root")
+			assert.Equal(t, nestedBefore, nestedAfter, "nested configuration")
+			for _, seen := range []string{rootAfter, engineAfter, nestedAfter} {
+				assert.NotEqual(t, "replacement", seen)
+			}
+			assert.Same(t, engineConfig, env.engine.GetConfiguration(), "engine configuration")
+			assert.Equal(t, "engine-base", env.engine.GetConfiguration().GetString(probeConfigKey))
+		})
+	}
+}
+
+// assertInvokePanicsWithConfigPanic asserts that the invocation of the root fails with the panic of SetConfiguration.
+func assertInvokePanicsWithConfigPanic(t *testing.T, kind rootKind, env *profileEnv, root string) {
+	t.Helper()
+	assert.PanicsWithValue(t, sandboxConfigPanic, func() {
+		_, err := kind.invoke(env, root)
+		assert.NoError(t, err) // not reached: the panic propagates first
+	})
+}
+
+// Test_Sandbox_SetConfigurationThroughEngineOfInvocationPanicsOutOfRoot checks that a panic of SetConfiguration that no workflow
+// recovers fails the Invoke that called the root, whether the root calls it itself or a nested workflow does, and that the
+// engine keeps its configuration.
+func Test_Sandbox_SetConfigurationThroughEngineOfInvocationPanicsOutOfRoot(t *testing.T) {
+	for _, kind := range rootKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			env := newReplicaEnv(t, kind)
+			engineConfig := env.engine.GetConfiguration()
+			env.register("direct", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				ictx.GetEngine().SetConfiguration(configuration.NewInMemory())
+				return nil, nil
+			})
+			env.register("set-nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				ictx.GetEngine().SetConfiguration(configuration.NewInMemory())
+				return nil, nil
+			})
+			env.register("via-nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				return ictx.GetEngine().Invoke(NewWorkflowIdentifier("set-nested"))
+			})
+
+			assertInvokePanicsWithConfigPanic(t, kind, env, "direct")
+			assertInvokePanicsWithConfigPanic(t, kind, env, "via-nested")
+			assert.Same(t, engineConfig, env.engine.GetConfiguration(), "engine configuration")
+		})
+	}
+}

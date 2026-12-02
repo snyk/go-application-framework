@@ -42,7 +42,9 @@ type NetworkAccess interface {
 	AddDynamicHeaderField(key string, f DynamicHeaderFunc)
 	// RemoveHeaderField removes a static header field value from requests.
 	RemoveHeaderField(key string)
-	// AddRootCAs adds the root CAs from the given PEM file.
+	// AddRootCAs adds the root CAs from the given PEM file. Call it before building clients. Calling it during an invocation is
+	// not supported: it does not signal the call with an error, clients built before the call keep their trust pool, and on the
+	// network access of an invocation tree the CAs also reach invocations started later.
 	AddRootCAs(pemFileLocation string) error
 	// AddErrorHandler registers an error handler for the underlying http.RoundTripper.
 	AddErrorHandler(networktypes.ErrorHandlerFunc)
