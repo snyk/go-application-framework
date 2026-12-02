@@ -83,14 +83,15 @@ func TestFileFilter_ExcludedDirectoriesAreNotFiltered(t *testing.T) {
 	}
 }
 
-// TestFileFilter_ReIncludeBelowExcludedFolder checks the results against git ls-files with
-// FF_FILE_FILTER_GIT_SEMANTICS (on by default) and against main without it.
+// TestFileFilter_ReIncludeBelowExcludedFolder expects git's behavior with FF_FILE_FILTER_GIT_SEMANTICS
+// (on by default), except in the "foo/ with a trailing space" case, and the previous behavior without it.
 func TestFileFilter_ReIncludeBelowExcludedFolder(t *testing.T) {
 	cases := []struct {
-		name     string
-		rules    string
-		wantGit  []string
-		wantMain []string
+		name       string
+		rules      string
+		extraFiles map[string]string
+		wantGit    []string
+		wantMain   []string
 	}{
 		{
 			name:     "node_modules/* then !node_modules/keep.js",
@@ -117,6 +118,32 @@ func TestFileFilter_ReIncludeBelowExcludedFolder(t *testing.T) {
 			wantMain: []string{".gitignore", "keep.txt", "node_modules/.pnpm/pkg-0/file-0.js", "sub/keep.txt"},
 		},
 		{
+			name:  "node_modules/ then !keep.js in node_modules/pkg/.gitignore",
+			rules: "node_modules/\n",
+			extraFiles: map[string]string{
+				"node_modules/pkg/.gitignore": "!keep.js\n",
+				"node_modules/pkg/keep.js":    "x",
+			},
+			wantGit:  []string{".gitignore", "keep.txt", "sub/keep.txt"},
+			wantMain: []string{".gitignore", "keep.txt", "node_modules/pkg/keep.js", "sub/keep.txt"},
+		},
+		{
+			name:       "foo/** with a file named foo",
+			rules:      "foo/**\n",
+			extraFiles: map[string]string{"foo": "x"},
+			wantGit:    []string{".gitignore", "foo", "keep.txt", "node_modules/.pnpm/pkg-0/file-0.js", "node_modules/keep.js", "sub/keep.txt"},
+			wantMain:   []string{".gitignore", "keep.txt", "node_modules/.pnpm/pkg-0/file-0.js", "node_modules/keep.js", "sub/keep.txt"},
+		},
+		{
+			// git keeps foo because foo/ matches folders only. With git semantics on, wantGit drops it: the trimmed rule
+			// foo/ also matches the file, as it does without the trailing space.
+			name:       "foo/ with a trailing space and a file named foo",
+			rules:      "foo/ \n",
+			extraFiles: map[string]string{"foo": "x", "sub/foo/x": "x"},
+			wantGit:    []string{".gitignore", "keep.txt", "node_modules/.pnpm/pkg-0/file-0.js", "node_modules/keep.js", "sub/keep.txt"},
+			wantMain:   []string{".gitignore", "foo", "keep.txt", "node_modules/.pnpm/pkg-0/file-0.js", "node_modules/keep.js", "sub/keep.txt"},
+		},
+		{
 			name:     "everything then keep.txt",
 			rules:    "**\n!keep.txt\n",
 			wantGit:  []string{"keep.txt"},
@@ -140,6 +167,9 @@ func TestFileFilter_ReIncludeBelowExcludedFolder(t *testing.T) {
 					createFileInPath(t, filepath.Join(root, "keep.txt"), []byte("x"))
 					createFileInPath(t, filepath.Join(root, "sub", "keep.txt"), []byte("x"))
 					createFileInPath(t, filepath.Join(root, ".gitignore"), []byte(tc.rules))
+					for p, content := range tc.extraFiles {
+						createFileInPath(t, filepath.Join(root, filepath.FromSlash(p)), []byte(content))
+					}
 
 					flags := map[string]bool{FF_FILE_FILTER_METACHARACTER_FIX: metachar}
 					want := tc.wantGit
