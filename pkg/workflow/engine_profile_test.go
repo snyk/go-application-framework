@@ -963,3 +963,61 @@ func Test_Engine_Profile_NestedWorkflowOfNamedRootDoesNotSeeHeaderAddedThroughTh
 	assert.Equal(t, probeSeen{Engine: "engine-value", Late: "late-value", Middleware: "yes"}, probes.get("/root"), "positive control")
 	assert.Equal(t, probeSeenWithoutLocal(), probes.get("/nested"))
 }
+
+// Test_Engine_Profile_NestedWorkflowUsesTheRootBaseStack checks, for each kind of root, that the nested workflows derive
+// their network access from the base stack that the root took at its start: a header that the root adds to the engine
+// network access while it runs does not reach them.
+func Test_Engine_Profile_NestedWorkflowUsesTheRootBaseStack(t *testing.T) {
+	tests := []struct {
+		name    string
+		profile string
+		opts    []EngineInvokeOption
+		// failed is set for a selection that fails: the root runs no workflow, and a post-invoke hook invokes the nested one.
+		failed bool
+	}{
+		{name: "default profile"},
+		{name: "named profile", profile: "machine"},
+		{name: "WithConfig root", opts: []EngineInvokeOption{WithConfig(configuration.NewInMemory())}},
+		{name: "failed selection", profile: "../escape", failed: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newProfileEnv(t)
+			env.writeProfile("machine", "machine-value")
+			env.selectProfile(tc.profile)
+			server, probes := newProbeServer(t)
+			addNetworkProbes(env.engine)
+			env.register("probe-nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				return nil, probeFetch(ictx, server.URL, "/nested")
+			})
+			addLateHeader := func() {
+				env.engine.GetNetworkAccess().AddHeaderField(probeLateHeader, "late-value")
+			}
+
+			var nestedErr error
+			root := "probe-root"
+			if tc.failed {
+				root = "leaf"
+				env.failureHook = func(e Engine) {
+					addLateHeader()
+					_, nestedErr = e.Invoke(NewWorkflowIdentifier("probe-nested"))
+				}
+			} else {
+				env.register("probe-root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+					addLateHeader()
+					return ictx.GetEngine().Invoke(NewWorkflowIdentifier("probe-nested"))
+				})
+			}
+
+			_, err := env.engine.Invoke(NewWorkflowIdentifier(root), tc.opts...)
+
+			if tc.failed {
+				assertCatalogCode(t, err, codeInvalidName)
+				require.NoError(t, nestedErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, probeSeenWithoutLocal(), probes.get("/nested"))
+		})
+	}
+}
