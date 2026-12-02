@@ -1929,7 +1929,7 @@ func Test_PreInvokeHook_ConcurrentRootsKeepTheirBaseStacksIndependent(t *testing
 	engine := NewWorkFlowEngine(configuration.NewInMemory())
 	registerWorkflows(t, engine, callbacks)
 	addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) {
-		setup.AddHeaderField(probeSetupHeader, strings.TrimPrefix(setup.GetWorkflowIdentifier().Host, "base-root-"))
+		setup.GetNetworkAccess().AddHeaderField(probeSetupHeader, strings.TrimPrefix(setup.GetWorkflowIdentifier().Host, "base-root-"))
 		if arrived.Add(1) == 2 {
 			close(bothAdded)
 		}
