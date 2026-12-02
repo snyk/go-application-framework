@@ -59,6 +59,8 @@ type profileEnv struct {
 
 	// failureHook, when set before an invocation, runs in the post-invoke hook of a failed invocation.
 	failureHook func(e Engine)
+	// preInvokeHook, when set before an invocation, runs in the pre-invoke hook of every root invocation.
+	preInvokeHook PreInvokeHook
 
 	hookMu    sync.Mutex
 	hookErr   error
@@ -149,6 +151,11 @@ func newProfileEnvWithBase(t *testing.T, dir string, base configuration.Configur
 		return ictx.GetEngine().Invoke(NewWorkflowIdentifier("leaf"))
 	})
 
+	require.NoError(t, AddPreInvokeHook(env.engine, func(ctx context.Context, e Engine, setup InvokeSetup) {
+		if env.preInvokeHook != nil {
+			env.preInvokeHook(ctx, e, setup)
+		}
+	}))
 	require.NoError(t, AddPostInvokeHook(env.engine, func(_ context.Context, e Engine, result InvokeOutput) {
 		if env.failureHook != nil && result.GetError() != nil {
 			env.failureHook(e)
@@ -1018,6 +1025,49 @@ func Test_Engine_Profile_NestedWorkflowUsesTheRootBaseStack(t *testing.T) {
 				require.NoError(t, err)
 			}
 			assert.Equal(t, probeSeenWithoutLocal(), probes.get("/nested"))
+		})
+	}
+}
+
+// Test_PreInvokeHook_SetupMutationsReachTheRootAndItsNestedWorkflows checks that a header and a middleware that a pre-invoke
+// hook adds through its setup are carried by the requests of the root workflow and of its nested workflow, for the default
+// profile, a named profile and a root with WithConfig.
+func Test_PreInvokeHook_SetupMutationsReachTheRootAndItsNestedWorkflows(t *testing.T) {
+	tests := []struct {
+		name    string
+		profile string
+		opts    []EngineInvokeOption
+	}{
+		{name: "default profile"},
+		{name: "named profile", profile: "machine"},
+		{name: "WithConfig root", opts: []EngineInvokeOption{WithConfig(configuration.NewInMemory())}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newProfileEnv(t)
+			env.writeProfile("machine", "machine-value")
+			env.selectProfile(tc.profile)
+			server, probes := newProbeServer(t)
+			addNetworkProbes(env.engine)
+			env.preInvokeHook = func(_ context.Context, _ Engine, setup InvokeSetup) {
+				setup.AddHeaderField(probeSetupHeader, "setup-value")
+				setup.AddMiddleware(probeSetupMiddleware)
+			}
+			env.register("probe-root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				assert.NoError(t, probeFetch(ictx, server.URL, "/root"))
+				return ictx.GetEngine().Invoke(NewWorkflowIdentifier("probe-nested"))
+			})
+			env.register("probe-nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				return nil, probeFetch(ictx, server.URL, "/nested")
+			})
+
+			_, err := env.engine.Invoke(NewWorkflowIdentifier("probe-root"), tc.opts...)
+
+			require.NoError(t, err)
+			want := probeSeenWithSetup("setup-value")
+			want.SetupMiddleware = "yes"
+			assert.Equal(t, want, probes.get("/root"))
+			assert.Equal(t, want, probes.get("/nested"))
 		})
 	}
 }
