@@ -20,16 +20,17 @@ import (
 // folder that contains .git, or the file's own folder if there is none, and the rule files in a folder above, such as
 // the project's root .snyk, are not applied. Rules nearer to the file take precedence; globs come first, as with
 // GetFilteredFiles. WithConfig flags, WithDotSnykSections and the default rules apply as in GetRules.
-// FF_GITIGNORE_RESPECT_TRACKED_FILES makes a call with .gitignore rules open the repository and read the git index.
+// FF_GITIGNORE_RESPECT_TRACKED_FILES makes a call with .gitignore rules open the repository, also one above
+// projectRoot as a folder scan does, and read the git index.
 //
 // Symlinks are never followed. A path that is itself a symlink, also a broken one, returns a catalog validation error
 // wrapping a *SymlinkError with its absolute path. Rule files that are symlinks or not regular files are skipped. The
-// boundary folder, or the file's own folder without projectRoot or .git, and the folders above it may be symlinks,
-// although GetFilteredFiles would reject such a root; a symlinked project root that contains .git is a boundary
-// itself, so its files are judged by its rules. A file below a symlinked folder below the boundary is not allowed.
-// Skipped symlinks are logged and counted by WithMetrics on every call. The path is made absolute first,
-// resolving ".." lexically, as is projectRoot. It returns an error if the path cannot be stat'ed, is a directory or is
-// not inside projectRoot, or if a rule file cannot be read.
+// boundary folder and the folders above it may be symlinks, although GetFilteredFiles would reject such a root; a
+// symlinked folder that contains .git, without projectRoot, is a boundary itself, so its files are judged by its
+// rules. A file below a symlinked folder below the boundary is not allowed. Skipped symlinks are logged and counted
+// by WithMetrics on every call. The path is made absolute first, resolving ".." lexically, as is projectRoot. It
+// returns an error if the path cannot be stat'ed, is a directory or is not inside projectRoot, or if a rule file
+// cannot be read.
 func (fw *FileFilter) IsFileAllowed(projectRoot string, ruleFiles []string, globs []string) (bool, error) {
 	defer fw.flushSkippedSymlinkCount()
 	file, err := filepath.Abs(fw.path)
@@ -90,7 +91,7 @@ func absProjectRoot(projectRoot, dir string) (string, error) {
 		return "", err
 	}
 	if rel, err := filepath.Rel(projectRoot, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("%s is not inside the project root %s", dir, projectRoot)
+		return "", fmt.Errorf("the folder %s is not inside the project root %s", dir, projectRoot)
 	}
 	return projectRoot, nil
 }
