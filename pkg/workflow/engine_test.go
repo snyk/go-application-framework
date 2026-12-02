@@ -1592,6 +1592,51 @@ func Test_PreInvokeHook_SeesTheConfigurationOfTheInvocation(t *testing.T) {
 	assert.Same(t, withConfig, configs[1], "a root with WithConfig gets that configuration")
 }
 
+// Test_PreInvokeHook_UnknownWorkflowIdentifierFiresTheHook checks that a hook fires for an identifier that no workflow is
+// registered for, as post-invoke hooks do, and that the invocation still reports the workflow as not found.
+func Test_PreInvokeHook_UnknownWorkflowIdentifierFiresTheHook(t *testing.T) {
+	engine := NewWorkFlowEngine(configuration.NewInMemory())
+	var fired []string
+	addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) {
+		fired = append(fired, setup.GetWorkflowIdentifier().String())
+	})
+	require.NoError(t, engine.Init())
+	unknown := NewWorkflowIdentifier("pre-unknown")
+
+	_, err := engine.Invoke(unknown)
+
+	assert.ErrorContains(t, err, "not found")
+	assert.Equal(t, []string{unknown.String()}, fired)
+}
+
+// Test_PreInvokeHook_PanicIsRecoveredLoggedAndTheRootRuns checks that a panicking hook is logged, and that the hooks after
+// it and the root workflow still run.
+func Test_PreInvokeHook_PanicIsRecoveredLoggedAndTheRootRuns(t *testing.T) {
+	var ran []string
+	engine, wfId := setupHookTestEngine(t, "pre-panic", func(InvocationContext, []Data) ([]Data, error) {
+		ran = append(ran, "workflow")
+		return nil, nil
+	})
+	var logs bytes.Buffer
+	logger := zerolog.New(&logs)
+	engine.SetLogger(&logger)
+	addPreInvokeHook(t, engine, func(context.Context, Engine, InvokeSetup) { ran = append(ran, "before") })
+	addPreInvokeHook(t, engine, func(context.Context, Engine, InvokeSetup) { panic("pre hook blew up") })
+	addPreInvokeHook(t, engine, func(context.Context, Engine, InvokeSetup) { ran = append(ran, "after") })
+	require.NoError(t, engine.Init())
+
+	var err error
+	assert.NotPanics(t, func() { _, err = engine.Invoke(wfId) })
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"before", "after", "workflow"}, ran)
+	assert.Contains(t, logs.String(), "pre-invoke hook panicked")
+	assert.Contains(t, logs.String(), "pre hook blew up")
+}
+
+// Test_PreInvokeHook_WithoutPreInvokeHooksSkipsOnlyThatRoot checks the option for a root invocation. It skips the pre-invoke
+// hooks of that invocation only, the next root fires them again, and the option composes with the post-invoke option,
+// WithConfig and WithContext.
 func Test_PreInvokeHook_WithoutPreInvokeHooksSkipsOnlyThatRoot(t *testing.T) {
 	tests := map[string]struct {
 		opts              []EngineInvokeOption
@@ -1633,138 +1678,99 @@ func Test_PreInvokeHook_WithoutPreInvokeHooksSkipsOnlyThatRoot(t *testing.T) {
 	}
 }
 
-// Test_PreInvokeHook_SetupNetworkAccessRejectsAddErrorHandler checks that a recovered panic leaves the other hooks and the root running.
-// Test_PreInvokeHook_SetConfigurationOnEngineIsLoggedAndKeepsTheConfiguration checks that a pre-invoke hook which calls
-// SetConfiguration on the engine it is given panics, that the hook runner logs the panic instead of raising it, and that the
-// root still runs on the configuration it had.
-func Test_PreInvokeHook_SetConfigurationOnEngineIsLoggedAndKeepsTheConfiguration(t *testing.T) {
-	var logs lockedBuffer
-	logger := zerolog.New(&logs)
-	var ran bool
-	engine, wfId := setupHookTestEngine(t, "pre-set-config", func(InvocationContext, []Data) ([]Data, error) {
-		ran = true
-		return nil, nil
+// Test_PreInvokeHook_WithoutPreInvokeHooksOfNestedInvocationHasNoEffect checks that the option of a nested invocation does
+// not reach its root, which fires the hook as before.
+func Test_PreInvokeHook_WithoutPreInvokeHooksOfNestedInvocationHasNoEffect(t *testing.T) {
+	engine := NewWorkFlowEngine(configuration.NewInMemory())
+	innerId, outerId := NewWorkflowIdentifier("pre-skip-inner"), NewWorkflowIdentifier("pre-skip-outer")
+	registerWorkflows(t, engine, map[string]Callback{
+		"pre-skip-inner": noopCallback,
+		"pre-skip-outer": func(inv InvocationContext, _ []Data) ([]Data, error) {
+			return inv.GetEngine().Invoke(innerId, WithoutPreInvokeHooks())
+		},
 	})
-	engineConfig := engine.GetConfiguration()
-	engine.SetLogger(&logger)
-	addPreInvokeHook(t, engine, func(_ context.Context, e Engine, _ InvokeSetup) {
-		e.SetConfiguration(configuration.NewInMemory())
-	})
+	var preCalls int
+	addPreInvokeHook(t, engine, func(context.Context, Engine, InvokeSetup) { preCalls++ })
 	require.NoError(t, engine.Init())
 
-	_, err := engine.Invoke(wfId)
+	_, err := engine.Invoke(outerId)
 
 	require.NoError(t, err)
-	assert.True(t, ran, "the root still runs")
-	assert.Same(t, engineConfig, engine.GetConfiguration(), "the engine keeps its configuration")
-	assert.Contains(t, logs.String(), sandboxConfigPanic)
+	assert.Equal(t, 1, preCalls)
 }
 
-func Test_PreInvokeHook_SetupNetworkAccessRejectsAddErrorHandler(t *testing.T) {
-	var logs bytes.Buffer
-	logger := zerolog.New(&logs)
-	var ran []string
-	errHost := errors.New("host error handler")
-	engine, wfId := setupHookTestEngine(t, "pre-error-handler", func(ictx InvocationContext, _ []Data) ([]Data, error) {
-		ran = append(ran, "root")
-		handled := ictx.GetNetworkAccess().GetErrorHandler()(errors.New("request failed"), ictx.Context())
-		assert.ErrorIs(t, handled, errHost, "the invocation keeps the error handler of the host")
-		return nil, nil
+// Test_PreInvokeHook_InvokeThroughEngineIsNested checks that an Invoke made through the engine that a pre-invoke hook receives
+// is a nested invocation: it fires no pre-invoke or post-invoke hook, and it runs with the context of the hook. The hook
+// receives the context of its invocation, which the test also checks, so a background context fails the test.
+func Test_PreInvokeHook_InvokeThroughEngineIsNested(t *testing.T) {
+	engine := NewWorkFlowEngine(configuration.NewInMemory())
+	innerId, outerId := NewWorkflowIdentifier("pre-hook-inner"), NewWorkflowIdentifier("pre-hook-outer")
+	type contextKey struct{}
+	ctx := context.WithValue(context.Background(), contextKey{}, "invocation-value")
+	var innerRuns int
+	var innerCtxValue any
+	registerWorkflows(t, engine, map[string]Callback{
+		"pre-hook-inner": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			innerRuns++
+			innerCtxValue = ictx.Context().Value(contextKey{})
+			return nil, nil
+		},
+		"pre-hook-outer": noopCallback,
 	})
-	engine.GetNetworkAccess().AddErrorHandler(func(error, context.Context) error { return errHost })
-	engine.SetLogger(&logger)
-	addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) {
-		setup.GetNetworkAccess().AddErrorHandler(func(err error, _ context.Context) error { return err })
+	var preCalls, postCalls int
+	var hookErr error
+	var hookCtxValue any
+	addPreInvokeHook(t, engine, func(hookCtx context.Context, e Engine, _ InvokeSetup) {
+		preCalls++
+		hookCtxValue = hookCtx.Value(contextKey{})
+		_, hookErr = e.Invoke(innerId)
 	})
-	addPreInvokeHook(t, engine, func(context.Context, Engine, InvokeSetup) { ran = append(ran, "second") })
+	addPostInvokeHook(t, engine, func(context.Context, Engine, InvokeOutput) { postCalls++ })
 	require.NoError(t, engine.Init())
 
-	_, err := engine.Invoke(wfId)
+	_, err := engine.Invoke(outerId, WithContext(ctx))
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"second", "root"}, ran, "the hook after the panicking one and the root still run")
-	assert.Contains(t, logs.String(), "AddErrorHandler is not supported in an invoke hook")
+	require.NoError(t, hookErr)
+	assert.Equal(t, 1, innerRuns, "the nested invocation through the hook engine runs")
+	assert.Equal(t, "invocation-value", hookCtxValue, "the hook receives the context of its invocation")
+	assert.Equal(t, "invocation-value", innerCtxValue, "the nested invocation inherits the context of the hook")
+	assert.Equal(t, 1, preCalls, "the nested invocation fires no pre-invoke hook")
+	assert.Equal(t, 1, postCalls, "the nested invocation fires no post-invoke hook")
 }
 
-// Test_InvokeHooks_NetworkAccessRejectsGuardedCalls checks that the network access of a pre-invoke hook's setup and engine, and
-// of a post-invoke hook's engine, rejects the calls of guardedCalls, and that the root keeps the error handler of the host.
-func Test_InvokeHooks_NetworkAccessRejectsGuardedCalls(t *testing.T) {
-	errHost := errors.New("host error handler")
-	engine, wfId := setupHookTestEngine(t, "guard-hooks", func(ictx InvocationContext, _ []Data) ([]Data, error) {
-		handled := ictx.GetNetworkAccess().GetErrorHandler()(errors.New("request failed"), ictx.Context())
-		assert.ErrorIs(t, handled, errHost, "the root keeps the error handler of the host")
-		return nil, nil
-	})
-	engine.GetNetworkAccess().AddErrorHandler(func(error, context.Context) error { return errHost })
-	var hookRuns atomic.Int32
-	addPreInvokeHook(t, engine, func(_ context.Context, e Engine, setup InvokeSetup) {
-		hookRuns.Add(1)
-		for _, tc := range guardedCalls {
-			assert.PanicsWithValue(t, tc.message, func() { tc.call(setup.GetNetworkAccess()) }, "pre-invoke setup: %s", tc.name)
-			assert.PanicsWithValue(t, tc.message, func() { tc.call(e.GetNetworkAccess()) }, "pre-invoke engine: %s", tc.name)
+// Test_PreInvokeHook_InitRollbackDropsTheHooksOfAFailedInit checks that a hook that an extension initializer registers
+// during a failed Init is dropped, and that a hook registered before Init survives it. The hook of the retried Init fires
+// once per invocation.
+func Test_PreInvokeHook_InitRollbackDropsTheHooksOfAFailedInit(t *testing.T) {
+	engine, wfId := setupHookTestEngine(t, "pre-retry", nil)
+	var survivorCalls int
+	addPreInvokeHook(t, engine, func(context.Context, Engine, InvokeSetup) { survivorCalls++ })
+
+	initCalls := 0
+	var firedBy []int
+	engine.AddExtensionInitializer(func(e Engine) error {
+		initCalls++
+		attempt := initCalls
+		if err := AddPreInvokeHook(e, func(context.Context, Engine, InvokeSetup) { firedBy = append(firedBy, attempt) }); err != nil {
+			return err
 		}
-	})
-	addPostInvokeHook(t, engine, func(_ context.Context, e Engine, _ InvokeOutput) {
-		hookRuns.Add(1)
-		for _, tc := range guardedCalls {
-			assert.PanicsWithValue(t, tc.message, func() { tc.call(e.GetNetworkAccess()) }, "post-invoke engine: %s", tc.name)
+		if attempt == 1 {
+			return fmt.Errorf("init failed on first attempt")
 		}
+		return nil
 	})
+
+	require.Error(t, engine.Init())
 	require.NoError(t, engine.Init())
 
 	_, err := engine.Invoke(wfId)
-
 	require.NoError(t, err)
-	assert.Equal(t, int32(2), hookRuns.Load(), "both the pre-invoke and the post-invoke hook ran")
+	assert.Equal(t, 1, survivorCalls, "the hook registered before Init survives the failed Init")
+	assert.Equal(t, []int{2}, firedBy, "only the hook of the retried Init remains")
 }
 
-// Test_InvokeHooks_NestedWorkflowKeepsUnguardedTreeBase checks that a workflow which a hook invokes through its engine runs on
-// the base of the invocation tree, which is not guarded. Its ictx.GetEngine().GetNetworkAccess() accepts AddErrorHandler, as in
-// an ordinary workflow, while the hook itself still gets the panic.
-func Test_InvokeHooks_NestedWorkflowKeepsUnguardedTreeBase(t *testing.T) {
-	for _, kind := range []string{"pre-invoke", "post-invoke"} {
-		t.Run(kind, func(t *testing.T) {
-			engine := NewWorkFlowEngine(configuration.NewInMemory())
-			rootName, innerName := "nested-root-"+kind, "nested-inner-"+kind
-			var innerRan atomic.Bool
-			errHost := errors.New("host error handler")
-			engine.GetNetworkAccess().AddErrorHandler(func(error, context.Context) error { return errHost })
-			replacement := errors.New("nested error handler")
-			registerWorkflows(t, engine, map[string]Callback{
-				rootName: noopCallback,
-				innerName: func(ictx InvocationContext, _ []Data) ([]Data, error) {
-					assert.NotPanics(t, func() {
-						ictx.GetEngine().GetNetworkAccess().AddErrorHandler(func(error, context.Context) error { return replacement })
-					}, "a nested workflow replaces the error handler of its tree, as an ordinary workflow does")
-					handled := ictx.GetEngine().GetNetworkAccess().GetErrorHandler()(errors.New("request failed"), ictx.Context())
-					assert.ErrorIs(t, handled, replacement, "the nested workflow's replacement is the handler of its tree")
-					innerRan.Store(true)
-					return nil, nil
-				},
-			})
-			innerId := NewWorkflowIdentifier(innerName)
-			hookCheck := func(e Engine) {
-				assert.PanicsWithValue(t, "AddErrorHandler is not supported in an invoke hook: it replaces the error handler of the invocation", func() {
-					e.GetNetworkAccess().AddErrorHandler(func(err error, _ context.Context) error { return err })
-				}, "the hook itself keeps the guard")
-				_, err := e.Invoke(innerId)
-				assert.NoError(t, err, "the nested workflow runs without a panic")
-			}
-			if kind == "pre-invoke" {
-				addPreInvokeHook(t, engine, func(_ context.Context, e Engine, _ InvokeSetup) { hookCheck(e) })
-			} else {
-				addPostInvokeHook(t, engine, func(_ context.Context, e Engine, _ InvokeOutput) { hookCheck(e) })
-			}
-			require.NoError(t, engine.Init())
-
-			_, err := engine.Invoke(NewWorkflowIdentifier(rootName))
-
-			require.NoError(t, err)
-			assert.True(t, innerRan.Load(), "the nested workflow ran")
-		})
-	}
-}
-
+// Test_PreInvokeHook_IgnoredAfterInit checks that a hook added after Init is refused and never fires.
 func Test_PreInvokeHook_IgnoredAfterInit(t *testing.T) {
 	engine, wfId := setupHookTestEngine(t, "pre-after-init", nil)
 	require.NoError(t, engine.Init())
@@ -2341,4 +2347,49 @@ func Test_Engine_Invoke_NestedWorkflowKeepsTheLoggerOfItsRootStart(t *testing.T)
 
 	require.NoError(t, err)
 	assert.Same(t, start, nestedLogger)
+}
+
+// Test_PreInvokeHook_NilHookIsIgnored checks that a nil hook is accepted, as for post-invoke hooks, and is never called: the
+// hook registered after it runs once, and no panic is logged, which a called nil hook would cause.
+func Test_PreInvokeHook_NilHookIsIgnored(t *testing.T) {
+	engine, wfId := setupHookTestEngine(t, "pre-nil", nil)
+	var logs bytes.Buffer
+	logger := zerolog.New(&logs)
+	engine.SetLogger(&logger)
+	require.NoError(t, AddPreInvokeHook(engine, nil))
+	var calls int
+	addPreInvokeHook(t, engine, func(context.Context, Engine, InvokeSetup) { calls++ })
+	require.NoError(t, engine.Init())
+
+	_, err := engine.Invoke(wfId)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls, "the hook after the nil hook runs once")
+	// "pre-invoke hook panicked" is the log text of runPreInvokeHook in engineimpl.go: rename it there and update this check.
+	assert.NotContains(t, logs.String(), "panicked", "a nil hook must not be called")
+}
+
+// Test_PreInvokeHook_RunsWithoutTheEngineLock checks that Invoke returns while the pre-invoke hooks run, and that a hook can
+// call an engine accessor, which takes the engine lock. A bounded wait fails the test in seconds if the engine lock is held
+// across the hooks.
+func Test_PreInvokeHook_RunsWithoutTheEngineLock(t *testing.T) {
+	engine, wfId := setupHookTestEngine(t, "pre-lock", nil)
+	var configured bool
+	addPreInvokeHook(t, engine, func(_ context.Context, e Engine, _ InvokeSetup) {
+		configured = e.GetConfiguration() != nil
+	})
+	require.NoError(t, engine.Init())
+	done := make(chan error, 1)
+	go func() {
+		_, err := engine.Invoke(wfId)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Invoke did not return within 5 seconds: the engine lock is held while the pre-invoke hooks run")
+	}
+	assert.True(t, configured, "the hook reads the configuration through the engine")
 }

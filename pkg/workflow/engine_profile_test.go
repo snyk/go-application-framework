@@ -1038,6 +1038,47 @@ func Test_Engine_Profile_NestedWorkflowUsesTheRootBaseStack(t *testing.T) {
 	}
 }
 
+// Test_PreInvokeHook_NotFiredWhenProfileSelectionFails checks that a root whose profile selection fails runs no pre-invoke
+// hook, while the invocation fails as before.
+func Test_PreInvokeHook_NotFiredWhenProfileSelectionFails(t *testing.T) {
+	env := newProfileEnv(t)
+	require.NoError(t, os.WriteFile(filepath.Join(env.dir, "broken.json"), []byte("{not json"), 0o600))
+	env.selectProfile("broken")
+	var preCalls int
+	env.preInvokeHook = func(context.Context, Engine, InvokeSetup) { preCalls++ }
+
+	output, err := env.engine.Invoke(NewWorkflowIdentifier("leaf"))
+
+	assertFailedInvocation(t, env, output, err)
+	assertCatalogCode(t, err, codeUnreadable)
+	assert.Zero(t, preCalls, "the pre-invoke hooks must not run when the profile selection fails")
+}
+
+// Test_PreInvokeHook_SeesTheConfigurationOfTheSelectedProfile checks that the setup and the engine of a pre-invoke hook carry
+// the configuration of the selected profile, which lacks the key that only the default configuration has.
+func Test_PreInvokeHook_SeesTheConfigurationOfTheSelectedProfile(t *testing.T) {
+	env := newProfileEnv(t)
+	env.writeProfile("machine", "machine-value")
+	env.selectProfile("machine")
+	var seen []string
+	env.preInvokeHook = func(_ context.Context, e Engine, setup InvokeSetup) {
+		seen = append(seen,
+			setup.GetConfiguration().GetString(profileTestKey),
+			setup.GetConfiguration().GetString(profileTestOnlyKey),
+			e.GetConfiguration().GetString(profileTestKey),
+			e.GetNetworkAccess().GetConfiguration().GetString(profileTestKey),
+		)
+	}
+
+	_, err := env.engine.Invoke(NewWorkflowIdentifier("leaf"))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"machine-value", "", "machine-value", "machine-value"}, seen)
+}
+
+// Test_PreInvokeHook_SetupMutationsReachTheRootAndItsNestedWorkflows checks that a header and a middleware that a pre-invoke
+// hook adds through its setup are carried by the requests of the root workflow and of its nested workflow, for the default
+// profile, a named profile and a root with WithConfig.
 func Test_PreInvokeHook_SetupMutationsReachTheRootAndItsNestedWorkflows(t *testing.T) {
 	tests := []struct {
 		name    string
