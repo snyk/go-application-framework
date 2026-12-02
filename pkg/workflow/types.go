@@ -11,7 +11,6 @@ import (
 	"github.com/snyk/go-application-framework/pkg/analytics"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/networking"
-	networktypes "github.com/snyk/go-application-framework/pkg/networking/network_types"
 	"github.com/snyk/go-application-framework/pkg/runtimeinfo"
 	"github.com/snyk/go-application-framework/pkg/ui"
 	"github.com/snyk/go-application-framework/pkg/utils"
@@ -64,25 +63,23 @@ type PostInvokeHook func(ctx context.Context, engine Engine, output InvokeOutput
 // without a timeout: Invoke waits for each hook, so a hook MUST honor ctx.Done() and return promptly. A hook that panics is
 // recovered and logged, and the remaining hooks and the root workflow still run.
 //
-// Use the setup to prepare the network access of the invocation: its changes reach the root workflow and its nested
-// workflows. The setup is valid only during the call of the hook; a hook must not keep it or use it from another
-// goroutine. The engine is scoped to the invocation as the engine of PostInvokeHook is: Invoke calls through it are nested
-// and fire no hooks. A hook that calls Invoke on the original engine bypasses that guard and, because there is no timeout,
+// Use setup.GetNetworkAccess().AddMiddleware or AddHeaderField to prepare the network access of the invocation: the changes
+// reach the root workflow and its nested workflows. AddErrorHandler panics there, and Engine.GetNetworkAccess on the engine
+// that a hook receives is not the network access of the invocation. The setup is valid only during the call of the hook; a
+// hook must not keep it or use it from another goroutine. The engine is scoped to the invocation as the engine of
+// PostInvokeHook is: Invoke calls through it are nested and fire no hooks. A hook that calls Invoke on the original engine bypasses that guard and, because there is no timeout,
 // can recurse without end.
 type PreInvokeHook func(ctx context.Context, engine Engine, setup InvokeSetup)
 
-// InvokeSetup gives a pre-invoke hook the invocation it prepares. It is valid only during the call of the hook.
-// AddMiddleware and AddHeaderField act on the base network stack of the invocation; GetConfiguration is read-only by
-// convention.
+// InvokeSetup gives a pre-invoke hook the invocation it prepares. It is valid only during the call of the hook;
+// GetNetworkAccess is the network access of the invocation, to use instead of the engine's.
 type InvokeSetup interface {
 	// GetWorkflowIdentifier returns the identifier of the root workflow.
 	GetWorkflowIdentifier() Identifier
-	// GetConfiguration returns the configuration of the invocation.
+	// GetConfiguration returns the configuration of the invocation, read-only by convention.
 	GetConfiguration() configuration.Configuration
-	// AddMiddleware adds a middleware to the base network stack of the invocation.
-	AddMiddleware(networktypes.MiddlewareFunc)
-	// AddHeaderField adds a header field to the base network stack of the invocation.
-	AddHeaderField(key, value string)
+	// GetNetworkAccess returns the network access of the invocation. Its changes reach the root workflow and its nested workflows.
+	GetNetworkAccess() networking.NetworkAccess
 }
 
 // interfaces

@@ -1557,11 +1557,11 @@ func Test_PreInvokeHook_RunsBeforeTheRootWorkflowInRegistrationOrder(t *testing.
 	})
 	addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) {
 		order = append(order, "first")
-		setup.AddHeaderField(probeSetupHeader, "first")
+		setup.GetNetworkAccess().AddHeaderField(probeSetupHeader, "first")
 	})
 	addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) {
 		order = append(order, "second")
-		setup.AddHeaderField(probeSetupHeader, "second")
+		setup.GetNetworkAccess().AddHeaderField(probeSetupHeader, "second")
 	})
 	require.NoError(t, engine.Init())
 	addNetworkProbes(engine)
@@ -1641,6 +1641,35 @@ func Test_PreInvokeHook_WithoutPreInvokeHooksSkipsOnlyThatRoot(t *testing.T) {
 			assert.Equal(t, tc.wantPost+1, postCalls, "the next root fires the post-invoke hooks")
 		})
 	}
+}
+
+// Test_PreInvokeHook_SetupNetworkAccessRejectsAddErrorHandler checks that a hook which calls AddErrorHandler on the network
+// access of its setup panics, and that the panic is logged. The hook after it and the root still run, and the root keeps the
+// error handler of the host.
+func Test_PreInvokeHook_SetupNetworkAccessRejectsAddErrorHandler(t *testing.T) {
+	var logs bytes.Buffer
+	logger := zerolog.New(&logs)
+	var ran []string
+	errHost := errors.New("host error handler")
+	engine, wfId := setupHookTestEngine(t, "pre-error-handler", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+		ran = append(ran, "root")
+		handled := ictx.GetNetworkAccess().GetErrorHandler()(errors.New("request failed"), ictx.Context())
+		assert.ErrorIs(t, handled, errHost, "the invocation keeps the error handler of the host")
+		return nil, nil
+	})
+	engine.GetNetworkAccess().AddErrorHandler(func(error, context.Context) error { return errHost })
+	engine.SetLogger(&logger)
+	addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) {
+		setup.GetNetworkAccess().AddErrorHandler(func(err error, _ context.Context) error { return err })
+	})
+	addPreInvokeHook(t, engine, func(context.Context, Engine, InvokeSetup) { ran = append(ran, "second") })
+	require.NoError(t, engine.Init())
+
+	_, err := engine.Invoke(wfId)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"second", "root"}, ran, "the hook after the panicking one and the root still run")
+	assert.Contains(t, logs.String(), "AddErrorHandler is not supported in a pre-invoke hook")
 }
 
 // Test_PreInvokeHook_IgnoredAfterInit checks that a hook added after Init is refused and never fires.
