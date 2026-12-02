@@ -1038,8 +1038,6 @@ func Test_Engine_Profile_NestedWorkflowUsesTheRootBaseStack(t *testing.T) {
 	}
 }
 
-// Test_PreInvokeHook_NotFiredWhenProfileSelectionFails checks that a root whose profile selection fails runs no pre-invoke
-// hook, while the invocation fails as before.
 func Test_PreInvokeHook_NotFiredWhenProfileSelectionFails(t *testing.T) {
 	env := newProfileEnv(t)
 	require.NoError(t, os.WriteFile(filepath.Join(env.dir, "broken.json"), []byte("{not json"), 0o600))
@@ -1054,8 +1052,6 @@ func Test_PreInvokeHook_NotFiredWhenProfileSelectionFails(t *testing.T) {
 	assert.Zero(t, preCalls, "the pre-invoke hooks must not run when the profile selection fails")
 }
 
-// Test_PreInvokeHook_SeesTheConfigurationOfTheSelectedProfile checks that the setup and the engine of a pre-invoke hook carry
-// the configuration of the selected profile, which lacks the key that only the default configuration has.
 func Test_PreInvokeHook_SeesTheConfigurationOfTheSelectedProfile(t *testing.T) {
 	env := newProfileEnv(t)
 	env.writeProfile("machine", "machine-value")
