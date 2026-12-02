@@ -118,7 +118,6 @@ func Test_EngineWrapper_Accessors(t *testing.T) {
 	assert.NoError(t, err)
 
 	wrapper.SetRuntimeInfo(runtimeinfo.New(runtimeinfo.WithName("myapp")))
-	wrapper.SetConfiguration(configuration.NewWithOpts())
 	wrapper.SetLogger(&logger)
 	wrapper.SetUserInterface(nil)
 
@@ -134,6 +133,44 @@ func Test_EngineWrapper_Accessors(t *testing.T) {
 	b, bOk := engine.GetWorkflow(test1Id)
 	assert.Equal(t, aOk, bOk)
 	assert.Equal(t, a, b)
+}
+
+// Test_EngineWrapper_SetConfigurationPanics checks that the wrapper never replaces the configuration of the engine.
+func Test_EngineWrapper_SetConfigurationPanics(t *testing.T) {
+	engine := NewWorkFlowEngine(configuration.NewWithOpts())
+	wrapper := engineWrapper{WrappedEngine: engine}
+	before := engine.GetConfiguration()
+
+	assert.PanicsWithValue(t, sandboxConfigPanic, func() {
+		wrapper.SetConfiguration(configuration.NewWithOpts())
+	})
+	assert.Same(t, before, engine.GetConfiguration())
+}
+
+// Test_EngineWrapper_SetConfigurationInPostInvokeHookIsLogged checks that a post-invoke hook which calls SetConfiguration on the
+// engine it is given does not replace the configuration, and that the engine logs the panic instead of raising it.
+func Test_EngineWrapper_SetConfigurationInPostInvokeHookIsLogged(t *testing.T) {
+	engine := NewWorkFlowEngine(configuration.NewWithOpts())
+	var logs lockedBuffer
+	logger := zerolog.New(&logs)
+	engine.SetLogger(&logger)
+	replacement := configuration.NewInMemory()
+	replacement.Set(probeConfigKey, "replacement")
+	engineConfig := engine.GetConfiguration()
+	rootID := NewWorkflowIdentifier("root")
+	noOpWorkflowOptions := ConfigurationOptionsFromFlagset(pflag.NewFlagSet("", pflag.ContinueOnError))
+	_, err := engine.Register(rootID, noOpWorkflowOptions, func(InvocationContext, []Data) ([]Data, error) { return nil, nil })
+	assert.NoError(t, err)
+	assert.NoError(t, AddPostInvokeHook(engine, func(_ context.Context, eng Engine, _ InvokeOutput) {
+		eng.SetConfiguration(replacement)
+	}))
+	assert.NoError(t, engine.Init())
+
+	_, err = engine.Invoke(rootID)
+
+	assert.NoError(t, err)
+	assert.Same(t, engineConfig, engine.GetConfiguration())
+	assert.Contains(t, logs.String(), sandboxConfigPanic)
 }
 
 // Test_EngineWrapper_InvokeWithoutInvocationBasePanics checks that a nested invocation through a wrapper that has no base

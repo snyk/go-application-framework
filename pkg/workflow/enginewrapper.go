@@ -20,7 +20,8 @@ import (
 // Its network access is the invocationBase of the tree, not the network access of the engine. Headers that a workflow adds
 // through it reach the nested workflows of its own tree only: not the engine network access, and not other trees. A logger
 // set through it is set on the engine too, as EngineImpl.SetLogger does, so later roots log to it; it is also set on the
-// tree. Its configuration is the one of the profile of the invocation, or else the engine's.
+// tree. Its configuration is the one of the profile of the invocation, or else the engine's. SetConfiguration through it
+// panics.
 type engineWrapper struct {
 	WrappedEngine                   Engine
 	defaultInstrumentationCollector analytics.InstrumentationCollector
@@ -149,8 +150,10 @@ func (e *engineWrapper) SetLogger(logger *zerolog.Logger) {
 	}
 }
 
-func (e *engineWrapper) SetConfiguration(config configuration.Configuration) {
-	e.WrappedEngine.SetConfiguration(config)
+// SetConfiguration always panics: the configuration of an invocation is fixed, so a workflow cannot replace it through the
+// engine it reaches. EngineImpl.SetConfiguration is unchanged.
+func (e *engineWrapper) SetConfiguration(_ configuration.Configuration) {
+	panic("configuration cannot be replaced during an invocation")
 }
 
 func (e *engineWrapper) GetLogger() *zerolog.Logger {
