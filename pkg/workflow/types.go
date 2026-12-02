@@ -11,6 +11,7 @@ import (
 	"github.com/snyk/go-application-framework/pkg/analytics"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/networking"
+	networktypes "github.com/snyk/go-application-framework/pkg/networking/network_types"
 	"github.com/snyk/go-application-framework/pkg/runtimeinfo"
 	"github.com/snyk/go-application-framework/pkg/ui"
 	"github.com/snyk/go-application-framework/pkg/utils"
@@ -53,6 +54,50 @@ type InvokeOutput interface {
 // engine parameter for invocations. A hook that captures and calls the original *EngineImpl directly
 // will bypass the guard. A SetConfiguration call on the engine parameter panics, and the hook logs that panic instead of raising it.
 type PostInvokeHook func(ctx context.Context, engine Engine, output InvokeOutput)
+
+// PreInvokeHook is called once per top-level Invoke call, after the profile of the invocation is selected and its base
+// network stack is created, and before the root workflow runs. It is skipped for nested invocations (sub-workflow calls
+// within an invocation chain), when the profile selection fails, and by WithoutPreInvokeHooks. Otherwise it fires for every
+// root invocation, including one whose workflow identifier is unknown, so a hook that applies to some workflows only must
+// filter on setup.GetWorkflowIdentifier().
+//
+// The hooks of an invocation run one after the other, in registration order, on the goroutine that invokes the workflow.
+// Unlike post-invoke hooks they have no timeout and are never abandoned: Invoke waits for each hook before it runs the next
+// one. A hook that panics is recovered and logged, and the remaining hooks and the root workflow still run. A hook that exits
+// through runtime.Goexit ends the invoking goroutine, so the remaining hooks and the root workflow do not run. Hooks MUST
+// honor ctx.Done() and return promptly, because the invocation waits for them.
+//
+// Changes made through the setup go to the base network stack of the invocation, from which the root workflow and its nested
+// workflows derive their network access. When the last hook of the invocation has returned, the setup is frozen, and later
+// changes are ignored and logged as warnings. This also holds when a hook exits through runtime.Goexit. The setup and the
+// engine are valid only during the call of the hook, on the goroutine that runs it. A hook must not keep them or use them
+// from another goroutine (changes are not synchronized with workflows that clone the base).
+//
+// A workflow that a hook invokes through the engine derives its network access from the base at that moment, so changes made
+// by later hooks do not reach it; hooks should not invoke workflows.
+//
+// The engine is scoped to the invocation, as the engine of PostInvokeHook is: Invoke calls through it are nested, fire no
+// hooks and derive their network access from the base of this invocation. This recursion guard is convention-based. A hook that captures the original engine and calls Invoke on it bypasses
+// the guard, and because pre-invoke hooks have no timeout, such a call can recurse without end. The configuration of this
+// engine is that of the profile or of the engine, while setup.GetConfiguration is the configuration of the invocation.
+//
+// Engine.GetNetworkAccess is not the base stack: use the setup.
+//
+// setup.GetConfiguration is read-only by convention.
+type PreInvokeHook func(ctx context.Context, engine Engine, setup InvokeSetup)
+
+// InvokeSetup gives a pre-invoke hook access to the invocation it prepares. It is valid only during the call of the hook.
+type InvokeSetup interface {
+	// GetWorkflowIdentifier returns the identifier of the root workflow of the invocation.
+	GetWorkflowIdentifier() Identifier
+	// GetConfiguration returns the configuration of the invocation. It is read-only by convention.
+	GetConfiguration() configuration.Configuration
+	// AddMiddleware adds a middleware to the base network stack of the invocation, see networking.NetworkAccess.AddMiddleware.
+	AddMiddleware(networktypes.MiddlewareFunc)
+	// AddHeaderField adds a static header field to the base network stack of the invocation, see
+	// networking.NetworkAccess.AddHeaderField.
+	AddHeaderField(key, value string)
+}
 
 // interfaces
 
@@ -169,4 +214,10 @@ type Engine interface {
 // Use the package-level AddPostInvokeHook helper instead of type-asserting manually.
 type PostInvokeHookRegistrar interface {
 	AddPostInvokeHook(hook PostInvokeHook) error
+}
+
+// PreInvokeHookRegistrar is implemented by engines that support pre-invoke hooks.
+// Use the package-level AddPreInvokeHook helper instead of type-asserting manually.
+type PreInvokeHookRegistrar interface {
+	AddPreInvokeHook(hook PreInvokeHook) error
 }
