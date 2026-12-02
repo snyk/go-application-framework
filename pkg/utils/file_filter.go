@@ -841,8 +841,8 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 
 	if gitSemantics {
 		rule = trimTrailingWhitespace(rule)
-		// A negation of nothing would otherwise match everything.
-		if rule == "!" {
+		// An empty rule or a negation of nothing would otherwise match everything.
+		if rule == "" || rule == "!" {
 			return globs
 		}
 	}
