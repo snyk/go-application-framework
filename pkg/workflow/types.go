@@ -54,31 +54,26 @@ type InvokeOutput interface {
 // will bypass the guard. A SetConfiguration call on the engine parameter panics, and the hook logs that panic instead of raising it.
 type PostInvokeHook func(ctx context.Context, engine Engine, output InvokeOutput)
 
-// PreInvokeHook is called once per top-level Invoke call, after the profile of the invocation is selected and before the
-// root workflow runs. It is skipped for nested invocations, when the profile selection fails and by WithoutPreInvokeHooks.
-// It fires for every root invocation, including one whose workflow identifier is unknown, so a hook that applies to some
-// workflows only must filter on setup.GetWorkflowIdentifier().
+// PreInvokeHook is called once per top-level Invoke, after profile selection and before the root workflow runs. It is
+// skipped for nested invocations, failed profile selections and WithoutPreInvokeHooks. It fires for every other root,
+// including an unknown workflow identifier, so filter on setup.GetWorkflowIdentifier().
 //
-// Unlike post-invoke hooks, pre-invoke hooks run one after the other, in registration order, on the invoking goroutine and
-// without a timeout: Invoke waits for each hook, so a hook MUST honor ctx.Done() and return promptly. A hook that panics is
-// recovered and logged, and the remaining hooks and the root workflow still run.
+// Hooks run one after the other, in registration order, on the invoking goroutine, without a timeout: honor ctx.Done().
+// A panicking hook is recovered and logged; the remaining hooks and the root still run.
 //
-// Use setup.GetNetworkAccess().AddMiddleware or AddHeaderField to prepare the network access of the invocation: the changes
-// reach the root workflow and its nested workflows. AddErrorHandler panics there, and Engine.GetNetworkAccess on the engine
-// that a hook receives is not the network access of the invocation. The setup is valid only during the call of the hook; a
-// hook must not keep it or use it from another goroutine. The engine is scoped to the invocation as the engine of
-// PostInvokeHook is: Invoke calls through it are nested and fire no hooks. A hook that calls Invoke on the original engine bypasses that guard and, because there is no timeout,
-// can recurse without end.
+// Configure the invocation through setup.GetNetworkAccess(): AddErrorHandler panics there. The setup is valid only
+// during the call; do not keep it or use it from another goroutine. The engine is scoped to the invocation: Invoke
+// calls through it are nested and fire no hooks, and its GetNetworkAccess is not the invocation's. A hook that calls
+// Invoke on the original engine can recurse without end, as there is no timeout.
 type PreInvokeHook func(ctx context.Context, engine Engine, setup InvokeSetup)
 
-// InvokeSetup gives a pre-invoke hook the invocation it prepares. It is valid only during the call of the hook;
-// GetNetworkAccess is the network access of the invocation, to use instead of the engine's.
+// InvokeSetup gives a pre-invoke hook the invocation it prepares. It is valid only during the hook call.
 type InvokeSetup interface {
-	// GetWorkflowIdentifier returns the identifier of the root workflow.
+	// The identifier of the root workflow.
 	GetWorkflowIdentifier() Identifier
-	// GetConfiguration returns the configuration of the invocation, read-only by convention.
+	// The configuration of the invocation, read-only by convention.
 	GetConfiguration() configuration.Configuration
-	// GetNetworkAccess returns the network access of the invocation. Its changes reach the root workflow and its nested workflows.
+	// The network access of the invocation; changes reach its workflows.
 	GetNetworkAccess() networking.NetworkAccess
 }
 
@@ -199,8 +194,7 @@ type PostInvokeHookRegistrar interface {
 	AddPostInvokeHook(hook PostInvokeHook) error
 }
 
-// PreInvokeHookRegistrar is implemented by engines that support pre-invoke hooks.
-// Use the package-level AddPreInvokeHook helper instead of type-asserting manually.
+// PreInvokeHookRegistrar is implemented by engines that support pre-invoke hooks. Use AddPreInvokeHook.
 type PreInvokeHookRegistrar interface {
 	AddPreInvokeHook(hook PreInvokeHook) error
 }
