@@ -1634,6 +1634,32 @@ func Test_PreInvokeHook_WithoutPreInvokeHooksSkipsOnlyThatRoot(t *testing.T) {
 }
 
 // Test_PreInvokeHook_SetupNetworkAccessRejectsAddErrorHandler checks that a recovered panic leaves the other hooks and the root running.
+// Test_PreInvokeHook_SetConfigurationOnEngineIsLoggedAndKeepsTheConfiguration checks that a pre-invoke hook which calls
+// SetConfiguration on the engine it is given panics, that the hook runner logs the panic instead of raising it, and that the
+// root still runs on the configuration it had.
+func Test_PreInvokeHook_SetConfigurationOnEngineIsLoggedAndKeepsTheConfiguration(t *testing.T) {
+	var logs lockedBuffer
+	logger := zerolog.New(&logs)
+	var ran bool
+	engine, wfId := setupHookTestEngine(t, "pre-set-config", func(InvocationContext, []Data) ([]Data, error) {
+		ran = true
+		return nil, nil
+	})
+	engineConfig := engine.GetConfiguration()
+	engine.SetLogger(&logger)
+	addPreInvokeHook(t, engine, func(_ context.Context, e Engine, _ InvokeSetup) {
+		e.SetConfiguration(configuration.NewInMemory())
+	})
+	require.NoError(t, engine.Init())
+
+	_, err := engine.Invoke(wfId)
+
+	require.NoError(t, err)
+	assert.True(t, ran, "the root still runs")
+	assert.Same(t, engineConfig, engine.GetConfiguration(), "the engine keeps its configuration")
+	assert.Contains(t, logs.String(), sandboxConfigPanic)
+}
+
 func Test_PreInvokeHook_SetupNetworkAccessRejectsAddErrorHandler(t *testing.T) {
 	var logs bytes.Buffer
 	logger := zerolog.New(&logs)
@@ -2017,8 +2043,8 @@ func Test_Engine_Invoke_ErrorExtensionNameOfRootAndNestedRequests(t *testing.T) 
 
 // Test_Engine_Invoke_WithConfigRootUsesItsConfigurationAndACloneOfTheEngineNetworkStack checks a root invocation with WithConfig:
 // its workflow and its network access are bound to the given configuration, its engine reports the engine's configuration
-// and a network access bound to it, and the network stack of the engine reaches its requests and those of the nested
-// workflow. A nested workflow runs on a clone of the engine configuration, not on the given one.
+// and a network access bound to the given configuration, and that network stack reaches its requests and those of the
+// nested workflow. A nested workflow runs on a clone of the engine configuration, not on the given one.
 func Test_Engine_Invoke_WithConfigRootUsesItsConfigurationAndACloneOfTheEngineNetworkStack(t *testing.T) {
 	server, probes := newProbeServer(t)
 	custom := configuration.NewInMemory()
@@ -2030,9 +2056,9 @@ func Test_Engine_Invoke_WithConfigRootUsesItsConfigurationAndACloneOfTheEngineNe
 			assert.Same(t, custom, ictx.GetNetworkAccess().GetConfiguration())
 			assert.Same(t, engine.GetConfiguration(), ictx.GetEngine().GetConfiguration())
 			// the engine accessor is the base stack of the root, which the nested workflow derives from; it is not the network
-			// access of the engine, and it is bound to the engine configuration that the engine reports
+			// access of the engine, and it is bound to the configuration of the invocation, as the hooks' network access is
 			assert.NotSame(t, engine.GetNetworkAccess(), ictx.GetEngine().GetNetworkAccess())
-			assert.Same(t, engine.GetConfiguration(), ictx.GetEngine().GetNetworkAccess().GetConfiguration())
+			assert.Same(t, custom, ictx.GetEngine().GetNetworkAccess().GetConfiguration())
 			assert.NoError(t, probeFetch(ictx, server.URL, "/root"))
 			return ictx.GetEngine().Invoke(NewWorkflowIdentifier("nested"))
 		},
