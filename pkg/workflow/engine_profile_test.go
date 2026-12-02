@@ -1072,9 +1072,6 @@ func Test_PreInvokeHook_SeesTheConfigurationOfTheSelectedProfile(t *testing.T) {
 	assert.Equal(t, []string{"machine-value", "", "machine-value", "machine-value"}, seen)
 }
 
-// Test_PreInvokeHook_SetupMutationsReachTheRootAndItsNestedWorkflows checks that a header and a middleware that a pre-invoke
-// hook adds through its setup are carried by the requests of the root workflow and of its nested workflow, for the default
-// profile, a named profile and a root with WithConfig.
 func Test_PreInvokeHook_SetupMutationsReachTheRootAndItsNestedWorkflows(t *testing.T) {
 	tests := []struct {
 		name    string
