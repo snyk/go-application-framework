@@ -1149,7 +1149,7 @@ func Test_PreInvokeHook_EngineNetworkAccessIsTheInvocationsOwn(t *testing.T) {
 			addNetworkProbes(env.engine)
 			var runs atomic.Int32
 			env.preInvokeHook = func(_ context.Context, e Engine, _ InvokeSetup) {
-				assert.PanicsWithValue(t, "AddErrorHandler is not supported in a pre-invoke hook: it replaces the error handler of the invocation", func() {
+				assert.PanicsWithValue(t, "AddErrorHandler is not supported in an invoke hook: it replaces the error handler of the invocation", func() {
 					e.GetNetworkAccess().AddErrorHandler(func(err error, _ context.Context) error { return err })
 				}, "the hook engine must keep the guard of setup.GetNetworkAccess()")
 				e.GetNetworkAccess().AddMiddleware(func(next http.RoundTripper) http.RoundTripper {
