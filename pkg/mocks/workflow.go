@@ -15,7 +15,6 @@ import (
 	analytics "github.com/snyk/go-application-framework/pkg/analytics"
 	configuration "github.com/snyk/go-application-framework/pkg/configuration"
 	networking "github.com/snyk/go-application-framework/pkg/networking"
-	networktypes "github.com/snyk/go-application-framework/pkg/networking/network_types"
 	runtimeinfo "github.com/snyk/go-application-framework/pkg/runtimeinfo"
 	ui "github.com/snyk/go-application-framework/pkg/ui"
 	utils "github.com/snyk/go-application-framework/pkg/utils"
@@ -110,30 +109,6 @@ func (m *MockInvokeSetup) EXPECT() *MockInvokeSetupMockRecorder {
 	return m.recorder
 }
 
-// AddHeaderField mocks base method.
-func (m *MockInvokeSetup) AddHeaderField(key, value string) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "AddHeaderField", key, value)
-}
-
-// AddHeaderField indicates an expected call of AddHeaderField.
-func (mr *MockInvokeSetupMockRecorder) AddHeaderField(key, value interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddHeaderField", reflect.TypeOf((*MockInvokeSetup)(nil).AddHeaderField), key, value)
-}
-
-// AddMiddleware mocks base method.
-func (m *MockInvokeSetup) AddMiddleware(arg0 networktypes.MiddlewareFunc) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "AddMiddleware", arg0)
-}
-
-// AddMiddleware indicates an expected call of AddMiddleware.
-func (mr *MockInvokeSetupMockRecorder) AddMiddleware(arg0 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddMiddleware", reflect.TypeOf((*MockInvokeSetup)(nil).AddMiddleware), arg0)
-}
-
 // GetConfiguration mocks base method.
 func (m *MockInvokeSetup) GetConfiguration() configuration.Configuration {
 	m.ctrl.T.Helper()
@@ -146,6 +121,20 @@ func (m *MockInvokeSetup) GetConfiguration() configuration.Configuration {
 func (mr *MockInvokeSetupMockRecorder) GetConfiguration() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetConfiguration", reflect.TypeOf((*MockInvokeSetup)(nil).GetConfiguration))
+}
+
+// GetNetworkAccess mocks base method.
+func (m *MockInvokeSetup) GetNetworkAccess() networking.NetworkAccess {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetNetworkAccess")
+	ret0, _ := ret[0].(networking.NetworkAccess)
+	return ret0
+}
+
+// GetNetworkAccess indicates an expected call of GetNetworkAccess.
+func (mr *MockInvokeSetupMockRecorder) GetNetworkAccess() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetNetworkAccess", reflect.TypeOf((*MockInvokeSetup)(nil).GetNetworkAccess))
 }
 
 // GetWorkflowIdentifier mocks base method.
