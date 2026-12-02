@@ -3,6 +3,8 @@ package hook
 import (
 	"context"
 
+	"github.com/rs/zerolog"
+
 	"github.com/snyk/go-application-framework/internal/contributors"
 	"github.com/snyk/go-application-framework/pkg/local_workflows/config_utils"
 	"github.com/snyk/go-application-framework/pkg/networking/middleware/contributor_capture"
@@ -18,24 +20,39 @@ var flagMap = map[string]string{
 	configEnableEntityContributorsPublish: featureFlagEnableEntityContributorsPublish,
 }
 
-// Init registers a post-invoke hook that reports contributors for the
-// captured entity, together with the middleware to capture the entities.
+// Init registers a pre-invoke hook that adds the capture middleware to a root invocation whose flag is on, and a
+// post-invoke hook that reports what was captured. Init reads no feature flag and makes no network call. The hooks read
+// the flag from their own configuration, and the configuration caches the flag per organization and API URL.
 func Init(engine workflow.Engine) error {
 	config_utils.AddFeatureFlagsToConfig(engine, flagMap)
-	config, logger := engine.GetConfiguration(), engine.GetLogger()
+	logger := engine.GetLogger()
 
-	if config.GetBool(configEnableEntityContributorsPublish) {
-		sink := &contributors.Sink{}
-		hook := func(ctx context.Context, e workflow.Engine, _ workflow.InvokeOutput) {
+	sink := &contributors.Sink{}
+
+	if err := workflow.AddPreInvokeHook(engine, func(_ context.Context, _ workflow.Engine, setup workflow.InvokeSetup) {
+		attachCapture(setup, sink, logger)
+	}); err != nil {
+		logger.Warn().Err(err).Msg("contributors: failed to register pre-invoke hook, capture is disabled")
+	}
+
+	if err := workflow.AddPostInvokeHook(engine, func(ctx context.Context, e workflow.Engine, _ workflow.InvokeOutput) {
+		// Report records an outcome even for an empty sink, so the flag check is what keeps it silent when the flag is off.
+		if e.GetConfiguration().GetBool(configEnableEntityContributorsPublish) {
 			contributors.Report(ctx, e, sink)
 		}
-		middleware := contributor_capture.NewContributorCaptureMiddleware(config, sink, logger)
-
-		engine.GetNetworkAccess().AddMiddleware(middleware)
-		if err := workflow.AddPostInvokeHook(engine, hook); err != nil {
-			logger.Debug().Err(err).Msg("contributors: failed to register post-invoke hook")
-		}
+	}); err != nil {
+		logger.Debug().Err(err).Msg("contributors: failed to register post-invoke hook")
 	}
 
 	return nil
+}
+
+// attachCapture adds a capture middleware, built with the invocation's configuration, when the flag is on for that
+// configuration. With the flag off the middleware is not attached, so no request is inspected or has its body read.
+func attachCapture(setup workflow.InvokeSetup, sink *contributors.Sink, logger *zerolog.Logger) {
+	config := setup.GetConfiguration()
+	if !config.GetBool(configEnableEntityContributorsPublish) {
+		return
+	}
+	setup.GetNetworkAccess().AddMiddleware(contributor_capture.NewContributorCaptureMiddleware(config, sink, logger))
 }

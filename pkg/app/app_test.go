@@ -2270,6 +2270,9 @@ func Test_CreateAppEngine_locallySetFeatureFlagIsNotEvaluatedRemotely(t *testing
 	config.Set(pkg_utils.FF_GITIGNORE_RESPECT_TRACKED_FILES, false)
 
 	require.NoError(t, engine.Init())
+	// Engine start-up reads no feature flag, so a read has to come from the
+	// application: this is what sends the batch.
+	_ = config.GetBool("internal_snyk_contributors_enabled")
 
 	// The sibling flag is registered next to the overridden one and is not set
 	// locally, so it has to be in the batch. Requiring it keeps the assertion
