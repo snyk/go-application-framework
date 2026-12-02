@@ -683,7 +683,7 @@ func (e *EngineImpl) firePostInvokeHooks(
 
 // firePreInvokeHooks runs the pre-invoke hooks of a root invocation with the given options. The hooks run one after the
 // other on the calling goroutine, without the engine lock, because the base network stack is private to the invocation until
-// its workflows clone it. All hooks get the same setup, which is frozen when the last of them returns.
+// its workflows clone it. All hooks get the same setup.
 func (e *EngineImpl) firePreInvokeHooks(ctx context.Context, id Identifier, options *engineRuntimeConfig) {
 	e.mu.RLock()
 	if len(e.preInvokeHooks) == 0 {
@@ -694,9 +694,7 @@ func (e *EngineImpl) firePreInvokeHooks(ctx context.Context, id Identifier, opti
 	logger := e.logger
 	e.mu.RUnlock()
 
-	setup := newInvokeSetup(id, options.config, options.invocationBase, logger)
-	// Deferred, so that a hook which exits the goroutine with runtime.Goexit still leaves the setup frozen.
-	defer setup.freeze()
+	setup := newInvokeSetup(id, options.config, options.invocationBase)
 	hookEngine := e.scopedEngine(options, func() context.Context { return ctx })
 	for _, hook := range hooks {
 		runPreInvokeHook(ctx, hook, hookEngine, setup, logger)
