@@ -18,26 +18,25 @@ var currentWithMetacharacterFix = scenarioImplementation{
 	},
 }
 
-func init() {
-	registerScenarioImplementation(scenarioImplementation{
-		name: currentImplementationName,
-		// Parent rule files are not supported, so opts is ignored.
-		run: func(tb testing.TB, scanRoot string, _ scenarioOptions) []string {
-			tb.Helper()
+var currentImplementation = scenarioImplementation{
+	name: currentImplementationName,
+	// Parent rule files are not supported, so opts is ignored.
+	run: func(tb testing.TB, scanRoot string, _ scenarioOptions) []string {
+		tb.Helper()
 
-			return runCurrentFileFilter(tb, scanRoot, false, true)
-		},
-	})
-	registerScenarioImplementation(scenarioImplementation{
-		name:                currentImplementationName + "+git-semantics-off",
-		sharesCurrentGaps:   true,
-		withoutGitSemantics: true,
-		run: func(tb testing.TB, scanRoot string, _ scenarioOptions) []string {
-			tb.Helper()
+		return runCurrentFileFilter(tb, scanRoot, false, true)
+	},
+}
 
-			return runCurrentFileFilter(tb, scanRoot, false, false)
-		},
-	})
+var currentWithoutGitSemantics = scenarioImplementation{
+	name:                currentImplementationName + "+git-semantics-off",
+	sharesCurrentGaps:   true,
+	withoutGitSemantics: true,
+	run: func(tb testing.TB, scanRoot string, _ scenarioOptions) []string {
+		tb.Helper()
+
+		return runCurrentFileFilter(tb, scanRoot, false, false)
+	},
 }
 
 func runCurrentFileFilter(tb testing.TB, scanRoot string, metacharacterFix bool, gitSemantics bool) []string {

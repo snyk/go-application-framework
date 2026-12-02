@@ -80,14 +80,12 @@ func TestFolderExclusions_ConcurrentFolderMatching(t *testing.T) {
 	got := make([]map[string]excludedFolder, goroutines)
 	var wg sync.WaitGroup
 	for g := range goroutines {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			got[g] = map[string]excludedFolder{}
 			for _, dir := range dirs {
 				got[g][dir] = shared.of(dir)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 
