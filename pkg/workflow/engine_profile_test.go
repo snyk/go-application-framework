@@ -1050,8 +1050,8 @@ func Test_PreInvokeHook_SetupMutationsReachTheRootAndItsNestedWorkflows(t *testi
 			server, probes := newProbeServer(t)
 			addNetworkProbes(env.engine)
 			env.preInvokeHook = func(_ context.Context, _ Engine, setup InvokeSetup) {
-				setup.AddHeaderField(probeSetupHeader, "setup-value")
-				setup.AddMiddleware(probeSetupMiddleware)
+				setup.GetNetworkAccess().AddHeaderField(probeSetupHeader, "setup-value")
+				setup.GetNetworkAccess().AddMiddleware(probeSetupMiddleware)
 			}
 			env.register("probe-root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
 				assert.NoError(t, probeFetch(ictx, server.URL, "/root"))
