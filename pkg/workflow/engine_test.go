@@ -1633,7 +1633,7 @@ func Test_PreInvokeHook_WithoutPreInvokeHooksSkipsOnlyThatRoot(t *testing.T) {
 	}
 }
 
-// The hook runner recovers the panic, so the hooks after it and the root still run.
+// Test_PreInvokeHook_SetupNetworkAccessRejectsAddErrorHandler checks that a recovered panic leaves the other hooks and the root running.
 func Test_PreInvokeHook_SetupNetworkAccessRejectsAddErrorHandler(t *testing.T) {
 	var logs bytes.Buffer
 	logger := zerolog.New(&logs)

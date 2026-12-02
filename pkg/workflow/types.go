@@ -69,11 +69,11 @@ type PreInvokeHook func(ctx context.Context, engine Engine, setup InvokeSetup)
 
 // InvokeSetup gives a pre-invoke hook the invocation it prepares. It is valid only during the hook call.
 type InvokeSetup interface {
-	// The identifier of the root workflow.
+	// GetWorkflowIdentifier returns the identifier of the root workflow.
 	GetWorkflowIdentifier() Identifier
-	// The configuration of the invocation, read-only by convention.
+	// GetConfiguration returns the configuration of the invocation, read-only by convention.
 	GetConfiguration() configuration.Configuration
-	// The network access of the invocation; changes reach its workflows.
+	// GetNetworkAccess returns the network access of the invocation; changes reach its workflows.
 	GetNetworkAccess() networking.NetworkAccess
 }
 
