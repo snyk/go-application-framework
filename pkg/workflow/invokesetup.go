@@ -31,15 +31,14 @@ func (s *invokeSetup) GetNetworkAccess() networking.NetworkAccess {
 	return s.networkAccess
 }
 
-// networkAccessGuard is the network access that a pre-invoke hook gets. It forwards every method of the base network access
-// except AddErrorHandler. This is a deny-list: a method that is added to networking.NetworkAccess later is forwarded unless
-// it is listed here.
+// networkAccessGuard forwards every method of the base network access except AddErrorHandler. That panics because it
+// replaces, rather than chains, the error handler of the invocation. A deny-list: a method added to
+// networking.NetworkAccess is forwarded unless it is listed here.
 type networkAccessGuard struct {
 	networking.NetworkAccess
 }
 
-// AddErrorHandler panics. It replaces the error handler of the invocation instead of chaining it, so a hook that called it
-// would silently stop the error collection of the invocation. The hook runner recovers and logs the panic.
+// AddErrorHandler panics; the hook runner recovers and logs it.
 func (networkAccessGuard) AddErrorHandler(networktypes.ErrorHandlerFunc) {
 	panic("AddErrorHandler is not supported in a pre-invoke hook: it replaces the error handler of the invocation")
 }

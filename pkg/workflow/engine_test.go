@@ -1496,7 +1496,7 @@ func Test_PostInvokeHook_WithoutPostInvokeHooksLeavesNestedInvocationsAlone(t *t
 	assert.Equal(t, 1, hookCalls)
 }
 
-// registerWorkflows registers the callbacks of the engine by name. The engine is not initialized yet.
+// registerWorkflows registers the callbacks by name; the engine is not initialized yet.
 func registerWorkflows(t *testing.T, engine Engine, callbacks map[string]Callback) {
 	t.Helper()
 	for name, callback := range callbacks {
@@ -1512,8 +1512,6 @@ func addPreInvokeHook(t *testing.T, e Engine, hook PreInvokeHook) {
 
 func noopCallback(InvocationContext, []Data) ([]Data, error) { return nil, nil }
 
-// Test_PreInvokeHook_FiresOncePerRootAndNotForNested checks that a pre-invoke hook fires once for each root invocation,
-// and not for the workflow that the root invokes.
 func Test_PreInvokeHook_FiresOncePerRootAndNotForNested(t *testing.T) {
 	engine := NewWorkFlowEngine(configuration.NewInMemory())
 	outerId, innerId := NewWorkflowIdentifier("pre-outer"), NewWorkflowIdentifier("pre-inner")
@@ -1538,9 +1536,6 @@ func Test_PreInvokeHook_FiresOncePerRootAndNotForNested(t *testing.T) {
 	assert.Equal(t, []string{outerId.String(), innerId.String()}, fired, "each root invocation fires the hook once")
 }
 
-// Test_PreInvokeHook_RunsBeforeTheRootWorkflowInRegistrationOrder checks that the hooks run one after the other, in
-// registration order, before the root workflow. The second hook adds its header value after the first one, so the
-// requests of the root and of its nested workflow carry both values in that order.
 func Test_PreInvokeHook_RunsBeforeTheRootWorkflowInRegistrationOrder(t *testing.T) {
 	server, probes := newProbeServer(t)
 	var order []string
@@ -1574,8 +1569,6 @@ func Test_PreInvokeHook_RunsBeforeTheRootWorkflowInRegistrationOrder(t *testing.
 	assert.Equal(t, probeSeenWithSetup("first,second"), probes.get("/nested"))
 }
 
-// Test_PreInvokeHook_SeesTheConfigurationOfTheInvocation checks that the setup gives the configuration of the invocation: a
-// root without a configuration of its own gets a copy of the configuration of the engine, and WithConfig gives its own.
 func Test_PreInvokeHook_SeesTheConfigurationOfTheInvocation(t *testing.T) {
 	engineConfig := configuration.NewInMemory()
 	engineConfig.Set(probeConfigKey, "engine-value")
@@ -1599,9 +1592,6 @@ func Test_PreInvokeHook_SeesTheConfigurationOfTheInvocation(t *testing.T) {
 	assert.Same(t, withConfig, configs[1], "a root with WithConfig gets that configuration")
 }
 
-// Test_PreInvokeHook_WithoutPreInvokeHooksSkipsOnlyThatRoot checks the option for a root invocation. It skips the pre-invoke
-// hooks of that invocation only, the next root fires them again, and the option composes with the post-invoke option,
-// WithConfig and WithContext.
 func Test_PreInvokeHook_WithoutPreInvokeHooksSkipsOnlyThatRoot(t *testing.T) {
 	tests := map[string]struct {
 		opts              []EngineInvokeOption
@@ -1643,9 +1633,7 @@ func Test_PreInvokeHook_WithoutPreInvokeHooksSkipsOnlyThatRoot(t *testing.T) {
 	}
 }
 
-// Test_PreInvokeHook_SetupNetworkAccessRejectsAddErrorHandler checks that a hook which calls AddErrorHandler on the network
-// access of its setup panics, and that the panic is logged. The hook after it and the root still run, and the root keeps the
-// error handler of the host.
+// The hook runner recovers the panic, so the hooks after it and the root still run.
 func Test_PreInvokeHook_SetupNetworkAccessRejectsAddErrorHandler(t *testing.T) {
 	var logs bytes.Buffer
 	logger := zerolog.New(&logs)
@@ -1672,7 +1660,6 @@ func Test_PreInvokeHook_SetupNetworkAccessRejectsAddErrorHandler(t *testing.T) {
 	assert.Contains(t, logs.String(), "AddErrorHandler is not supported in a pre-invoke hook")
 }
 
-// Test_PreInvokeHook_IgnoredAfterInit checks that a hook added after Init is refused and never fires.
 func Test_PreInvokeHook_IgnoredAfterInit(t *testing.T) {
 	engine, wfId := setupHookTestEngine(t, "pre-after-init", nil)
 	require.NoError(t, engine.Init())
@@ -1686,8 +1673,6 @@ func Test_PreInvokeHook_IgnoredAfterInit(t *testing.T) {
 	assert.False(t, fired)
 }
 
-// Test_AddPreInvokeHook_ErrorsForEngineWithoutPreInvokeHookSupport checks that the helper refuses an engine that does not
-// implement the registrar, instead of dropping the hook.
 func Test_AddPreInvokeHook_ErrorsForEngineWithoutPreInvokeHookSupport(t *testing.T) {
 	engine := &engineWrapper{WrappedEngine: NewWorkFlowEngine(configuration.NewInMemory())}
 
@@ -1897,14 +1882,12 @@ const (
 	probeLateHeader       = "X-Probe-Late"
 	probeMiddlewareHeader = "X-Probe-Middleware"
 	probeConfigKey        = "probe-key"
-	// probeSetupHeader is added by a pre-invoke hook through its setup; probeSetupMiddlewareHeader is set by the
-	// middleware that a pre-invoke hook adds through its setup.
+	// Headers that pre-invoke hooks set through their setup.
 	probeSetupHeader           = "X-Probe-Setup"
 	probeSetupMiddlewareHeader = "X-Probe-Setup-Middleware"
 )
 
-// probeSeen is what the probe server received for one request. Absent headers are empty. Setup holds all values of
-// probeSetupHeader, joined by commas, in the order they were sent.
+// probeSeen is what the probe server received for one request. Absent headers are empty.
 type probeSeen struct {
 	Engine, Local, Late, Middleware string
 	Setup, SetupMiddleware          string
@@ -1915,14 +1898,13 @@ func probeSeenWithoutLocal() probeSeen {
 	return probeSeen{Engine: "engine-value", Middleware: "yes"}
 }
 
-// probeSeenWithSetup is probeSeenWithoutLocal for a request that carries the given values of probeSetupHeader.
 func probeSeenWithSetup(setup string) probeSeen {
 	seen := probeSeenWithoutLocal()
 	seen.Setup = setup
 	return seen
 }
 
-// probeSetupMiddleware is the middleware that a pre-invoke hook adds through its setup. It sets probeSetupMiddlewareHeader.
+// probeSetupMiddleware sets probeSetupMiddlewareHeader on each request.
 var probeSetupMiddleware = headerMiddleware(probeSetupMiddlewareHeader)
 
 type probeRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -1937,7 +1919,7 @@ func addNetworkProbes(engine Engine) {
 	networkAccess.AddMiddleware(headerMiddleware(probeMiddlewareHeader))
 }
 
-// headerMiddleware returns a middleware that sets header to "yes" on each request that it passes on.
+// headerMiddleware sets header to "yes" on each request it passes on.
 func headerMiddleware(header string) func(http.RoundTripper) http.RoundTripper {
 	return func(next http.RoundTripper) http.RoundTripper {
 		return probeRoundTripFunc(func(r *http.Request) (*http.Response, error) {
