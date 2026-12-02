@@ -65,8 +65,7 @@ func AddPostInvokeHook(engine Engine, hook PostInvokeHook) error {
 	return fmt.Errorf("engine does not support post-invoke hooks")
 }
 
-// AddPreInvokeHook registers a hook on the given engine if it supports pre-invoke hooks.
-// This is the preferred way to register hooks — it handles the type assertion internally.
+// AddPreInvokeHook registers a hook on the engine if it supports pre-invoke hooks.
 func AddPreInvokeHook(engine Engine, hook PreInvokeHook) error {
 	if registrar, ok := engine.(PreInvokeHookRegistrar); ok {
 		return registrar.AddPreInvokeHook(hook)
@@ -82,7 +81,7 @@ type engineRuntimeConfig struct {
 	nested  bool
 	// skipPostInvokeHooks keeps the post-invoke hooks from firing for this invocation only.
 	skipPostInvokeHooks bool
-	// skipPreInvokeHooks keeps the pre-invoke hooks from firing for this invocation only.
+	// skipPreInvokeHooks skips the pre-invoke hooks of this invocation only.
 	skipPreInvokeHooks bool
 	// invocationProfile is the configuration and network access of the profile the invocation runs on, nil for the
 	// engine's own.
@@ -141,9 +140,7 @@ func WithoutPostInvokeHooks() EngineInvokeOption {
 	}
 }
 
-// WithoutPreInvokeHooks skips the pre-invoke hooks for this root invocation only. Hooks of other invocations still fire,
-// nested invocations are unaffected (they never fire hooks), and the base network stack is still created. Passed to a
-// nested invocation, it has no effect.
+// WithoutPreInvokeHooks skips the pre-invoke hooks of this root invocation only. It has no effect on a nested one.
 func WithoutPreInvokeHooks() EngineInvokeOption {
 	return func(e *engineRuntimeConfig) {
 		e.skipPreInvokeHooks = true
@@ -441,8 +438,7 @@ func (e *EngineImpl) Invoke(
 		e.mu.Unlock()
 	}
 
-	// The pre-invoke hooks prepare the base network stack, so they run after it is created and before the root workflow.
-	// A failed profile selection skips them.
+	// Pre-invoke hooks run once the base network stack exists; a failed profile selection skips them.
 	if !options.nested && selectErr == nil && !options.skipPreInvokeHooks {
 		e.firePreInvokeHooks(hookCtx, id, &options)
 	}
@@ -681,9 +677,7 @@ func (e *EngineImpl) firePostInvokeHooks(
 	}
 }
 
-// firePreInvokeHooks runs the pre-invoke hooks of a root invocation with the given options. The hooks run one after the
-// other on the calling goroutine, without the engine lock, because the base network stack is private to the invocation until
-// its workflows clone it. All hooks get the same setup.
+// firePreInvokeHooks runs the pre-invoke hooks of a root invocation in order, without the engine lock.
 func (e *EngineImpl) firePreInvokeHooks(ctx context.Context, id Identifier, options *engineRuntimeConfig) {
 	e.mu.RLock()
 	if len(e.preInvokeHooks) == 0 {
@@ -701,7 +695,7 @@ func (e *EngineImpl) firePreInvokeHooks(ctx context.Context, id Identifier, opti
 	}
 }
 
-// runPreInvokeHook runs one pre-invoke hook. A panic of the hook is recovered and logged, so the hooks after it still run.
+// runPreInvokeHook runs one hook and recovers and logs its panic.
 func runPreInvokeHook(ctx context.Context, hook PreInvokeHook, engine Engine, setup InvokeSetup, logger *zerolog.Logger) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -748,9 +742,7 @@ func (e *EngineImpl) AddPostInvokeHook(hook PostInvokeHook) error {
 	return nil
 }
 
-// AddPreInvokeHook registers a pre-invoke hook. See PreInvokeHook for the contract.
-// Hooks must be registered before or during Init: a call after Init returns an error, and hooks registered during an Init
-// that fails are rolled back.
+// See PreInvokeHook for the contract. Registration is rejected after Init and rolled back if Init fails.
 func (e *EngineImpl) AddPreInvokeHook(hook PreInvokeHook) error {
 	if hook == nil {
 		return nil

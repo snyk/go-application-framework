@@ -59,7 +59,7 @@ type profileEnv struct {
 
 	// failureHook, when set before an invocation, runs in the post-invoke hook of a failed invocation.
 	failureHook func(e Engine)
-	// preInvokeHook, when set before an invocation, runs in the pre-invoke hook of every root invocation.
+	// preInvokeHook runs in the pre-invoke hook of each root, if set.
 	preInvokeHook PreInvokeHook
 
 	hookMu    sync.Mutex
@@ -1029,9 +1029,6 @@ func Test_Engine_Profile_NestedWorkflowUsesTheRootBaseStack(t *testing.T) {
 	}
 }
 
-// Test_PreInvokeHook_SetupMutationsReachTheRootAndItsNestedWorkflows checks that a header and a middleware that a pre-invoke
-// hook adds through its setup are carried by the requests of the root workflow and of its nested workflow, for the default
-// profile, a named profile and a root with WithConfig.
 func Test_PreInvokeHook_SetupMutationsReachTheRootAndItsNestedWorkflows(t *testing.T) {
 	tests := []struct {
 		name    string
