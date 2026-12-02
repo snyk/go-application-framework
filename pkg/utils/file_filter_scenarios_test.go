@@ -144,6 +144,11 @@ func TestRuleParsing(t *testing.T) {
 
 func ruleParsingCases() []scenario {
 	specialCharacterRules := ruleLines(`app\[1\]/`, "a+b/", "(p)/", "{q}/", "c$d/")
+	escapesWant := []string{".gitignore", "plain"}
+	if runtime.GOOS == "windows" {
+		// Windows drops the trailing space from the file name "trail ", so the rule `trail\ ` no longer matches it.
+		escapesWant = append(escapesWant, "trail")
+	}
 
 	return []scenario{
 		{
@@ -162,7 +167,7 @@ func ruleParsingCases() []scenario {
 			name:  "Escapes of hash, bang and space",
 			why:   `\#, \! and an escaped trailing space match literal names`,
 			files: repoFiles(map[string]string{".gitignore": ruleLines(`\#hash`, `\!bang`, `trail\ `)}, "#hash", "!bang", "trail ", "plain"),
-			want:  []string{".gitignore", "plain"},
+			want:  escapesWant,
 		},
 		{
 			name:  "CRLF line endings",
