@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1963,14 +1964,20 @@ func Test_Engine_Invoke_NestedWorkflowWithConfigIsBoundToItsOwnConfiguration(t *
 // header, and the request of its nested workflow carries none. The test runs under the race detector.
 func Test_Engine_Invoke_ConcurrentRootsKeepTheirLocalNetworkAccessesIndependent(t *testing.T) {
 	server, probes := newProbeServer(t)
-	var added sync.WaitGroup
-	added.Add(2)
+	var arrived atomic.Int32
+	bothAdded := make(chan struct{})
 	callbacks := map[string]Callback{}
 	for _, name := range []string{"a", "b"} {
 		callbacks["root-"+name] = func(ictx InvocationContext, _ []Data) ([]Data, error) {
 			ictx.GetNetworkAccess().AddHeaderField(probeLocalHeader, name)
-			added.Done()
-			added.Wait()
+			if arrived.Add(1) == 2 {
+				close(bothAdded)
+			}
+			select {
+			case <-bothAdded:
+			case <-time.After(5 * time.Second):
+				return nil, errors.New("other root never started")
+			}
 			assert.NoError(t, probeFetch(ictx, server.URL, "/root-"+name))
 			return ictx.GetEngine().Invoke(NewWorkflowIdentifier("nested-" + name))
 		}
