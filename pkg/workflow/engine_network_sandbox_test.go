@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -83,6 +84,18 @@ func (h *headerLog) must(t *testing.T, path string) http.Header {
 	got := h.get(path)
 	require.NotNil(t, got, "no request for %s", path)
 	return got
+}
+
+// all returns the headers of every request that the server received, per request path. The map is a copy; the header values
+// are shared, which is safe because the recorder never changes them after it stores them.
+func (h *headerLog) all() map[string]http.Header {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	copied := make(map[string]http.Header, len(h.seen))
+	for path, header := range h.seen {
+		copied[path] = header
+	}
+	return copied
 }
 
 // sandboxEngineHeader is added to the engine network access between two roots.
@@ -508,4 +521,152 @@ func Test_Sandbox_SetConfigurationThroughEngineOfInvocationPanicsOutOfRoot(t *te
 			assert.Same(t, engineConfig, env.engine.GetConfiguration(), "engine configuration")
 		})
 	}
+}
+
+// Test_Sandbox_HeaderReplacedWhileParallelNestedWorkflowsRun runs a root that replaces a header through the engine accessor
+// while nested workflows run in parallel goroutines and make requests. Each change waits until a nested request has
+// completed, so the requests and the changes overlap. A nested request carries at most one value, and it is one that the
+// root set. It can carry none: the API has no atomic replace, so a request may snapshot between a removal and the add that
+// follows it. A request started after the final change carries the final value. The test runs under the race detector.
+func Test_Sandbox_HeaderReplacedWhileParallelNestedWorkflowsRun(t *testing.T) {
+	const changes, workers = 25, 4
+	values := make([]string, changes)
+	for i := range values {
+		values[i] = fmt.Sprintf("root-value-%d", i)
+	}
+	for _, kind := range rootKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			env := newReplicaEnv(t, kind)
+			server, headers := newHeaderRecorder(t)
+			var requests, completed, shared atomic.Int32
+			env.register("worker", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				err := probeFetch(ictx, server.URL, fmt.Sprintf("/racing-%d", requests.Add(1)))
+				completed.Add(1)
+				return nil, err
+			})
+			env.register("final", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				return nil, probeFetch(ictx, server.URL, "/final")
+			})
+			env.register("root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				access := ictx.GetEngine().GetNetworkAccess()
+				stop := make(chan struct{})
+				// the shared network access is read by a goroutine of its own, so its header snapshot races with the changes
+				wait := startLoops(workers, stop, func() error {
+					_, err := ictx.GetEngine().Invoke(NewWorkflowIdentifier("worker"))
+					return err
+				})
+				waitShared := startLoops(1, stop, func() error {
+					return getWith(access, fmt.Sprintf("%s/shared-%d", server.URL, shared.Add(1)))
+				})
+				changeErr := replaceHeaderWhileRequestsComplete(access, values, &completed)
+				close(stop)
+				errSharedRequests := waitShared()
+				if err := errors.Join(wait(), errSharedRequests); err != nil {
+					return nil, err
+				}
+				if changeErr != nil {
+					return nil, changeErr
+				}
+				_, err := ictx.GetEngine().Invoke(NewWorkflowIdentifier("final"))
+				return nil, err
+			})
+
+			_, err := kind.invoke(env, "root")
+
+			require.NoError(t, err)
+			racing := assertRacingHeaders(t, headers, values)
+			assert.GreaterOrEqual(t, racing, changes, "requests that ran alongside the changes")
+			assert.Equal(t, []string{values[changes-1]}, headers.must(t, "/final").Values(probeLateHeader), "request after the final change")
+		})
+	}
+}
+
+// startLoops runs n goroutines that call step until stop is closed. The returned function waits for them and returns their
+// first error. If they do not stop within a timeout, it fails without waiting for them.
+func startLoops(n int, stop <-chan struct{}, step func() error) func() error {
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if err := step(); err != nil && errs[i] == nil {
+					errs[i] = err
+				}
+			}
+		}()
+	}
+	return func() error {
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+			return errors.Join(errs...)
+		case <-time.After(10 * time.Second):
+			return errors.New("nested workers did not stop")
+		}
+	}
+}
+
+// replaceHeaderWhileRequestsComplete sets each value in turn on the header. After each change it waits for the completed count
+// to grow, so the changes are interleaved with the requests; a request that started before a change may be the one counted.
+// It fails if no request completes in time.
+func replaceHeaderWhileRequestsComplete(access networking.NetworkAccess, values []string, completed *atomic.Int32) error {
+	for _, value := range values {
+		before := completed.Load()
+		access.RemoveHeaderField(probeLateHeader)
+		access.AddHeaderField(probeLateHeader, value)
+		if !awaitAtLeast(completed, before+1, 10*time.Second) {
+			return errors.New("no nested request completed after a change")
+		}
+	}
+	return nil
+}
+
+// assertRacingHeaders checks the requests that ran during the changes, and returns how many there were. Each carries at most
+// one value, and a value is one that the root set. At least one carries a value, so that the nested requests do see the
+// changes. The count of requests without a value is logged.
+func assertRacingHeaders(t *testing.T, headers *headerLog, values []string) int {
+	t.Helper()
+	racing, none, withValue := 0, 0, 0
+	for path, header := range headers.all() {
+		if !strings.HasPrefix(path, "/racing-") && !strings.HasPrefix(path, "/shared-") {
+			continue
+		}
+		racing++
+		got := header.Values(probeLateHeader)
+		assert.LessOrEqual(t, len(got), 1, "duplicate values on %s: %v", path, got)
+		switch len(got) {
+		case 0:
+			// RemoveHeaderField and AddHeaderField are separate calls, so a request can snapshot between them
+			none++
+		case 1:
+			withValue++
+			assert.Contains(t, values, got[0], path)
+		}
+	}
+	assert.Positive(t, withValue, "nested requests that carried a value of the root")
+	t.Logf("%d of %d nested requests carried no value, between a removal and the following add", none, racing)
+	return racing
+}
+
+// awaitAtLeast waits until counter reaches n, and reports false if that takes longer than timeout.
+func awaitAtLeast(counter *atomic.Int32, n int32, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for counter.Load() < n {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(50 * time.Microsecond)
+	}
+	return true
 }
