@@ -1636,8 +1636,20 @@ func TestParseIgnoreRuleToGlobs_TrailingWhitespaceLikeGit(t *testing.T) {
 		assert.Equal(t, []string{`/base/**/trail\ /**`, `/base/**/trail\ `}, globs)
 	})
 
+	t.Run("a trailing backslash without a space is kept", func(t *testing.T) {
+		assert.Equal(t, `foo\`, trimTrailingWhitespace(`foo\`))
+	})
+
+	t.Run("a space after an even number of backslashes is trimmed", func(t *testing.T) {
+		assert.Equal(t, `foo\\`, trimTrailingWhitespace(`foo\\ `))
+	})
+
 	t.Run("a negation of only whitespace has no globs", func(t *testing.T) {
 		assert.Empty(t, parseIgnoreRuleToGlobs("!  ", "/base", []string{}, true, true))
+	})
+
+	t.Run("a rule of only whitespace has no globs", func(t *testing.T) {
+		assert.Empty(t, parseIgnoreRuleToGlobs("  ", "/base", []string{}, true, true))
 	})
 
 	t.Run("trailing whitespace stays with git semantics off", func(t *testing.T) {
