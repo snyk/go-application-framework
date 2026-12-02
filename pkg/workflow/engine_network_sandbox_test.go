@@ -380,24 +380,34 @@ func Test_Sandbox_ParallelNestedWorkflowsSeeTheHeadersOfTheirPhase(t *testing.T)
 	}
 }
 
-// Test_Sandbox_ConfigurationWrittenThroughEngineIsSeenByItsNetworkAccess checks that the configuration is not part of the
-// network stack boundary. A root that writes a value into the configuration of its engine, as the auth workflow does, finds
-// the value through the network access of that engine in the same root, as it did before the base stack.
-func Test_Sandbox_ConfigurationWrittenThroughEngineIsSeenByItsNetworkAccess(t *testing.T) {
+// Test_Sandbox_ConfigurationWrittenThroughEngineReachesNestedInvocationsNotTheRootNetworkStack checks where a value that a
+// root writes into the configuration of its engine goes. The engine configuration is the engine's, or the profile's, and the
+// network stack of the invocation is bound to the configuration of the invocation, which is a clone of it. So the root does
+// not find the value through the network access of its engine, while a nested invocation that starts after the write does,
+// because it takes a clone of the engine configuration. The auth workflow publishes its credential this way.
+func Test_Sandbox_ConfigurationWrittenThroughEngineReachesNestedInvocationsNotTheRootNetworkStack(t *testing.T) {
 	for _, kind := range rootKinds {
 		t.Run(kind.name, func(t *testing.T) {
 			env := newReplicaEnv(t, kind)
-			var seen string
-			env.register("root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
-				ictx.GetEngine().GetConfiguration().Set(probeConfigKey, "written-by-root")
-				seen = ictx.GetEngine().GetNetworkAccess().GetConfiguration().GetString(probeConfigKey)
+			var before, after, nestedSeen string
+			env.register("nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				nestedSeen = ictx.GetConfiguration().GetString(probeConfigKey)
 				return nil, nil
+			})
+			env.register("root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				before = ictx.GetEngine().GetNetworkAccess().GetConfiguration().GetString(probeConfigKey)
+				ictx.GetEngine().GetConfiguration().Set(probeConfigKey, "written-by-root")
+				after = ictx.GetEngine().GetNetworkAccess().GetConfiguration().GetString(probeConfigKey)
+				_, err := ictx.GetEngine().Invoke(NewWorkflowIdentifier("nested"))
+				return nil, err
 			})
 
 			_, err := kind.invoke(env, "root")
 
 			require.NoError(t, err)
-			assert.Equal(t, "written-by-root", seen)
+			assert.Equal(t, before, after, "the network stack of the root")
+			assert.NotEqual(t, "written-by-root", after)
+			assert.Equal(t, "written-by-root", nestedSeen)
 		})
 	}
 }
