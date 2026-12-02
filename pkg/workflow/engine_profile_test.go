@@ -866,3 +866,100 @@ func Test_Engine_ProfileIgnoredEnvVarsAreDroppedWhenTheRegistryIsRebuilt(t *test
 	require.NoError(t, err)
 	assert.Equal(t, "ambient", named.Configuration().GetString("snyk_token"))
 }
+
+// Test_Engine_Profile_NetworkStackAndAccessorsAgreeForDefaultAndNamedRoots checks that the default profile and a named
+// profile give the same network stack to a root and to a workflow it invokes, and that the engine accessor of each reports
+// the configuration of its own profile, with a network access bound to it.
+func Test_Engine_Profile_NetworkStackAndAccessorsAgreeForDefaultAndNamedRoots(t *testing.T) {
+	env := newProfileEnv(t)
+	env.writeProfile("machine", "machine-value")
+	server, probes := newProbeServer(t)
+	addNetworkProbes(env.engine)
+
+	// seen maps each workflow to the profile value that its engine accessor reports
+	seen := map[string]string{}
+	record := func(ictx InvocationContext, name string) {
+		assert.Same(t, ictx.GetEngine().GetConfiguration(), ictx.GetEngine().GetNetworkAccess().GetConfiguration())
+		seen[name] = ictx.GetEngine().GetConfiguration().GetString(profileTestKey)
+	}
+	env.register("probe-root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+		record(ictx, "probe-root")
+		assert.NoError(t, probeFetch(ictx, server.URL, "/root"))
+		return ictx.GetEngine().Invoke(NewWorkflowIdentifier("probe-nested"))
+	})
+	env.register("probe-nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+		record(ictx, "probe-nested")
+		assert.NoError(t, probeFetch(ictx, server.URL, "/nested"))
+		return nil, nil
+	})
+
+	for _, tc := range []struct{ profile, value string }{{"", "default-value"}, {"machine", "machine-value"}} {
+		env.selectProfile(tc.profile)
+		probes.reset()
+		clear(seen)
+
+		_, err := env.engine.Invoke(NewWorkflowIdentifier("probe-root"))
+
+		require.NoError(t, err, "profile %q", tc.profile)
+		assert.Equal(t, probeSeenWithoutLocal(), probes.get("/root"), "profile %q", tc.profile)
+		assert.Equal(t, probeSeenWithoutLocal(), probes.get("/nested"), "profile %q", tc.profile)
+		assert.Equal(t, map[string]string{"probe-root": tc.value, "probe-nested": tc.value}, seen, "profile %q", tc.profile)
+	}
+}
+
+// Test_Engine_Profile_NestedInvocationFromHookAfterFailedSelectionKeepsTheEngineNetworkStack checks that a nested invocation
+// that a post-invoke hook starts after a failed selection still reaches the requests with the header and middleware of the
+// engine network access.
+func Test_Engine_Profile_NestedInvocationFromHookAfterFailedSelectionKeepsTheEngineNetworkStack(t *testing.T) {
+	env := newProfileEnv(t)
+	env.selectProfile("../escape")
+	server, probes := newProbeServer(t)
+	addNetworkProbes(env.engine)
+	env.register("probe-nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+		return nil, probeFetch(ictx, server.URL, "/nested")
+	})
+
+	var nestedErr error
+	env.failureHook = func(e Engine) {
+		_, nestedErr = e.Invoke(NewWorkflowIdentifier("probe-nested"))
+	}
+
+	output, err := env.engine.Invoke(NewWorkflowIdentifier("leaf"))
+
+	assertCatalogCode(t, err, codeInvalidName)
+	assert.Empty(t, output)
+	require.NoError(t, nestedErr)
+	assert.Equal(t, probeSeenWithoutLocal(), probes.get("/nested"))
+}
+
+// Test_Engine_Profile_NestedWorkflowOfNamedRootDoesNotSeeHeaderAddedThroughTheEngineAccessor checks that a header that a named
+// root adds through the engine accessor does not reach the workflows it invokes. The accessor reports the profile network
+// access, which the nested workflows do not derive from. The root also fetches through the accessor itself, a positive
+// control: the header must reach that request, so the absence in the nested request is not caused by a no-op accessor.
+// This pins existing behavior.
+func Test_Engine_Profile_NestedWorkflowOfNamedRootDoesNotSeeHeaderAddedThroughTheEngineAccessor(t *testing.T) {
+	env := newProfileEnv(t)
+	env.writeProfile("machine", "machine-value")
+	env.selectProfile("machine")
+	server, probes := newProbeServer(t)
+	addNetworkProbes(env.engine)
+	env.register("probe-root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+		accessor := ictx.GetEngine().GetNetworkAccess()
+		accessor.AddHeaderField(probeLateHeader, "late-value")
+		res, err := accessor.GetUnauthorizedHttpClient().Get(server.URL + "/root")
+		if res != nil {
+			_ = res.Body.Close()
+		}
+		assert.NoError(t, err)
+		return ictx.GetEngine().Invoke(NewWorkflowIdentifier("probe-nested"))
+	})
+	env.register("probe-nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+		return nil, probeFetch(ictx, server.URL, "/nested")
+	})
+
+	_, err := env.engine.Invoke(NewWorkflowIdentifier("probe-root"))
+
+	require.NoError(t, err)
+	assert.Equal(t, probeSeen{Engine: "engine-value", Late: "late-value", Middleware: "yes"}, probes.get("/root"), "positive control")
+	assert.Equal(t, probeSeenWithoutLocal(), probes.get("/nested"))
+}
