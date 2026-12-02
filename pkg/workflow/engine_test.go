@@ -2359,9 +2359,14 @@ func Test_PreInvokeHook_NilHookIsIgnored(t *testing.T) {
 // The bounded wait turns a held engine lock into a failure instead of a hang.
 func Test_PreInvokeHook_RunsWithoutTheEngineLock(t *testing.T) {
 	engine, wfId := setupHookTestEngine(t, "pre-lock", nil)
+	innerId := NewWorkflowIdentifier("pre-lock-inner")
+	registerWorkflows(t, engine, map[string]Callback{"pre-lock-inner": noopCallback})
 	var configured bool
+	var nestedErr error
 	addPreInvokeHook(t, engine, func(_ context.Context, e Engine, _ InvokeSetup) {
 		configured = e.GetConfiguration() != nil
+		// Invoke takes the write lock, so it returns only when no read or write lock is held.
+		_, nestedErr = e.Invoke(innerId)
 	})
 	require.NoError(t, engine.Init())
 	done := make(chan error, 1)
@@ -2374,7 +2379,8 @@ func Test_PreInvokeHook_RunsWithoutTheEngineLock(t *testing.T) {
 	case err := <-done:
 		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
-		t.Fatal("Invoke did not return within 5 seconds: the engine lock is held while the pre-invoke hooks run")
+		t.Fatal("Invoke did not return within 5 seconds: an engine lock is held while the pre-invoke hooks run")
 	}
 	assert.True(t, configured, "the hook reads the configuration through the engine")
+	assert.NoError(t, nestedErr, "the hook's nested Invoke takes the engine write lock and returns")
 }
