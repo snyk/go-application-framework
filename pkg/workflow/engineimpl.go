@@ -742,7 +742,7 @@ func (e *EngineImpl) AddPostInvokeHook(hook PostInvokeHook) error {
 	return nil
 }
 
-// See PreInvokeHook for the contract. Registration is rejected after Init and rolled back if Init fails.
+// AddPreInvokeHook appends a hook; see PreInvokeHook for the contract. Registration is rejected after Init and rolled back if Init fails.
 func (e *EngineImpl) AddPreInvokeHook(hook PreInvokeHook) error {
 	if hook == nil {
 		return nil
