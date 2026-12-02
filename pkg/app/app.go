@@ -391,6 +391,29 @@ func defaultMachineID(engine workflow.Engine, logger *zerolog.Logger, extraOpts 
 	return machineid.Resolve(append(opts, extraOpts...)...)
 }
 
+// defaultProfileDir is the default of profile.DirKey: for a profile, the directory of its own pinned file; otherwise the
+// profile directory next to the pinned config file, else in the default storage directory. When the pinned file was
+// rejected, or there is no default storage directory, it returns the error instead of a path.
+func defaultProfileDir(config configuration.Configuration, existingValue interface{}) (interface{}, error) {
+	if existingValue != nil {
+		return existingValue, nil
+	}
+	if pinned := configuration.PinnedFile(config); pinned != "" {
+		if profile.IsProfile(config) {
+			return filepath.Dir(pinned), nil
+		}
+		return filepath.Join(filepath.Dir(pinned), defaultProfileDirName), nil
+	}
+	if configuration.IsPinned(config) {
+		return "", errors.New("the pinned configuration file was rejected")
+	}
+	storageDir, err := configuration.DefaultStorageDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(storageDir, defaultProfileDirName), nil
+}
+
 // initConfiguration initializes the configuration with initial values.
 func initConfiguration(engine workflow.Engine, config configuration.Configuration, logger *zerolog.Logger, apiClientFactory func(url string, client *http.Client) api.ApiClient, machineIDOpts ...machineid.ResolveOption) {
 	if logger == nil {
@@ -411,7 +434,7 @@ func initConfiguration(engine workflow.Engine, config configuration.Configuratio
 	config.AddDefaultValue(configuration.WORKFLOW_USE_STDIO, configuration.StandardDefaultValueFunction(false))
 	config.AddDefaultValue(configuration.PROXY_AUTHENTICATION_MECHANISM, configuration.StandardDefaultValueFunction(httpauth.StringFromAuthenticationMechanism(httpauth.AnyAuth)))
 	config.AddDefaultValue(configuration.CACHE_PATH, configuration.StandardDefaultValueFunction(dir))
-	config.AddDefaultValue(profile.DirKey, configuration.StandardDefaultValueFunction(filepath.Join(configuration.DefaultStorageDir(), defaultProfileDirName)))
+	config.AddDefaultValue(profile.DirKey, defaultProfileDir)
 	config.AddDefaultValue(configuration.AUTHENTICATION_SUBDOMAINS, configuration.StandardDefaultValueFunction([]string{"deeproxy"}))
 	config.AddDefaultValue(configuration.MAX_THREADS, configuration.StandardDefaultValueFunction(runtime.NumCPU()))
 	config.AddDefaultValue(presenters.CONFIG_JSON_STRIP_WHITESPACES, configuration.StandardDefaultValueFunction(true))
@@ -483,6 +506,7 @@ func initConfiguration(engine workflow.Engine, config configuration.Configuratio
 	config.AddDefaultValue(middleware.ConfigurationKeyRequestAttempts, defaultMaxNetworkRequestAttempts())
 	config.AddDefaultValue(configuration.NETWORK_REQUEST_RETRY_ALLOWED_PATHS, defaultNetworkRequestRetryAllowedPaths())
 	config.AddDefaultValue(configuration.FIPS_ENABLED, configuration.StandardDefaultValueFunction(fips140.Enabled()))
+	config.AddDefaultValue(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS, configuration.StandardDefaultValueFunction(true))
 
 	config_utils.AddFeatureFlagsToConfig(engine, map[string]string{
 		pkg_utils.FF_FILE_FILTER_METACHARACTER_FIX:   "clientFileFilterGitignore_MetaCharFix",
