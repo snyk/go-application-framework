@@ -22,6 +22,9 @@ type engineWrapper struct {
 	// config and networkAccess replace the engine's own when the invocation runs on a profile; nil otherwise.
 	config        configuration.Configuration
 	networkAccess networking.NetworkAccess
+	// invocationBase is the base network stack of the invocation tree. The engine sets it on every wrapper it builds for an
+	// invocation, and nested invocations derive their network access from it.
+	invocationBase networking.NetworkAccess
 }
 
 // invocationProfile returns the profile that a nested invocation through this wrapper keeps, or nil when the invocation
@@ -58,7 +61,15 @@ func (e *engineWrapper) GetWorkflow(id Identifier) (Entry, bool) {
 // Invoke invokes the workflow with the given identifier.
 // Calls through the wrapper are marked as nested so post-invoke hooks are skipped.
 func (e *engineWrapper) Invoke(id Identifier, opts ...EngineInvokeOption) ([]Data, error) {
-	opts = append([]EngineInvokeOption{withNested(), withInvocationProfile(e.invocationProfile())}, opts...)
+	if e.invocationBase == nil {
+		// A nested invocation derives from the base, and a nil base would panic while the engine lock is held.
+		panic("nested invocation through an engine wrapper without an invocation base")
+	}
+	opts = append([]EngineInvokeOption{
+		withNested(),
+		withInvocationProfile(e.invocationProfile()),
+		withInvocationBase(e.invocationBase),
+	}, opts...)
 
 	options := &engineRuntimeConfig{}
 	for _, opt := range opts {

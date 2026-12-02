@@ -35,6 +35,8 @@ func Test_EngineWrapper_Invoke(t *testing.T) {
 
 	err = wrapper.Init()
 	assert.NoError(t, err)
+	// the engine sets the base stack on every wrapper it builds for an invocation, this literal is built by the test
+	wrapper.invocationBase = engine.GetNetworkAccess()
 
 	output, err := wrapper.Invoke(test1Id)
 	assert.NoError(t, err)
@@ -132,4 +134,15 @@ func Test_EngineWrapper_Accessors(t *testing.T) {
 	b, bOk := engine.GetWorkflow(test1Id)
 	assert.Equal(t, aOk, bOk)
 	assert.Equal(t, a, b)
+}
+
+// Test_EngineWrapper_InvokeWithoutInvocationBasePanics checks that a nested invocation through a wrapper that has no base
+// stack fails with a clear panic before it reaches the engine, instead of panicking while the engine lock is held.
+func Test_EngineWrapper_InvokeWithoutInvocationBasePanics(t *testing.T) {
+	wrapper := engineWrapper{WrappedEngine: NewWorkFlowEngine(configuration.NewWithOpts())}
+
+	assert.PanicsWithValue(t, "nested invocation through an engine wrapper without an invocation base", func() {
+		_, err := wrapper.Invoke(NewWorkflowIdentifier("missing"))
+		assert.NoError(t, err) // not reached: the invocation panics first
+	})
 }
