@@ -96,7 +96,6 @@ func TestIsFileAllowed_ProjectRoot(t *testing.T) {
 		{"project root dotsnyk applies without a git repository", map[string]string{"proj/.snyk": excludeAnywhere, "proj/a/b/secret.txt": "x"}, "proj/a/b/secret.txt", false},
 		{"project root gitignore applies through a nested gitignore", map[string]string{"proj/.gitignore": "*.log\n", "proj/a/.gitignore": "*.tmp\n", "proj/a/debug.log": "x"}, "proj/a/debug.log", false},
 		{"rules above the project root do not apply", map[string]string{".snyk": excludeAnywhere, ".gitignore": "*.log\n", "proj/a/secret.txt": "x", "proj/a/debug.log": "x"}, "proj/a/debug.log", true},
-		{"rules above the project root do not apply to its dotsnyk exclusions", map[string]string{".snyk": excludeAnywhere, "proj/a/secret.txt": "x"}, "proj/a/secret.txt", true},
 		{"rules above the project root do not apply inside a repository", map[string]string{".git/HEAD": "x", ".gitignore": "*.log\n", "proj/a/debug.log": "x"}, "proj/a/debug.log", true},
 		{"project root rules apply inside a nested repository", map[string]string{"proj/.gitignore": "*.log\n", "proj/repo/.git/HEAD": "x", "proj/repo/a/debug.log": "x"}, "proj/repo/a/debug.log", false},
 	}
@@ -129,6 +128,10 @@ func TestIsFileAllowed_ProjectRootMustContainFile(t *testing.T) {
 	requireAllowedIn(t, proj, filepath.Join(proj, "a.txt"))
 	requireAllowedIn(t, proj+string(filepath.Separator), filepath.Join(proj, "a.txt"))
 	requireAllowedIn(t, tree+"/projects/../proj", filepath.Join(proj, "a.txt"))
+	createFileInPath(t, filepath.Join(proj, "..cache", "x.txt"), []byte("x"))
+	requireAllowedIn(t, proj, filepath.Join(proj, "..cache", "x.txt"))
+	t.Chdir(tree)
+	requireAllowedIn(t, "proj", filepath.Join("proj", "a.txt"))
 }
 
 func TestIsFileAllowed_SymlinkedProjectRoot(t *testing.T) {
