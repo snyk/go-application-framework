@@ -463,7 +463,7 @@ func (e *EngineImpl) runWorkflow(id Identifier, workflow Entry, options *engineR
 	localUi := e.ui
 	localAnalytics := e.invocationAnalytics(id, options.ic)
 	localNetworkAccess := invocationNetworkAccess(id, options.invocationBase, options.config)
-	localEngine := e.invocationEngine(options)
+	localEngine := e.scopedEngine(options, options.ctxFunc)
 	e.mu.Unlock()
 
 	invocationCtx := newInvocationContext(options.ctxFunc, id, options.config, localEngine, localNetworkAccess, localLogger, localAnalytics, localUi)
@@ -545,19 +545,21 @@ func invocationNetworkAccess(id Identifier, base networking.NetworkAccess, confi
 	return localNetworkAccess
 }
 
-// invocationEngine returns the engine that an invocation reaches through its context. Its configuration is that of the
-// invocation's profile, which the post-invoke hooks share, so both views of a profile agree.
-func (e *EngineImpl) invocationEngine(options *engineRuntimeConfig) *engineWrapper {
-	localEngine := &engineWrapper{
+// scopedEngine returns the engine that an invocation reaches through its context, and that its hooks receive. Its
+// configuration is that of the invocation's profile, which the hooks share, so both views of a profile agree. It reports
+// ctxFunc as its default context and carries the base network stack of the invocation, which it returns from
+// GetNetworkAccess, so Invoke calls through it are nested and derive from that base.
+func (e *EngineImpl) scopedEngine(options *engineRuntimeConfig, ctxFunc func() context.Context) *engineWrapper {
+	scoped := &engineWrapper{
 		WrappedEngine:                   e,
 		defaultInstrumentationCollector: options.ic,
-		defaultCtxFunc:                  options.ctxFunc,
+		defaultCtxFunc:                  ctxFunc,
 		invocationBase:                  options.invocationBase,
 	}
 	if options.invocationProfile != nil {
-		localEngine.config = options.invocationProfile.config
+		scoped.config = options.invocationProfile.config
 	}
-	return localEngine
+	return scoped
 }
 
 // withExtensionName keeps an extension name that is already set, so a nested workflow's attribution survives the outer one.
@@ -613,15 +615,7 @@ func (e *EngineImpl) firePostInvokeHooks(
 	defer cancel()
 
 	// Nested invocations made through hookEngine must be bound by the same timeout.
-	hookEngine := &engineWrapper{
-		WrappedEngine:                   e,
-		defaultCtxFunc:                  func() context.Context { return boundedHookCtx },
-		defaultInstrumentationCollector: options.ic,
-		invocationBase:                  options.invocationBase,
-	}
-	if options.invocationProfile != nil {
-		hookEngine.config = options.invocationProfile.config
-	}
+	hookEngine := e.scopedEngine(options, func() context.Context { return boundedHookCtx })
 
 	var wg sync.WaitGroup
 	var completedCount atomic.Int32
