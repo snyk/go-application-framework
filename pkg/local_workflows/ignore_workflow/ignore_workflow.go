@@ -263,9 +263,11 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	return output, err
 }
 
+// getIgnoreRequestDetailsStructure returns the details of an ignore request shown before it is sent. The repository URL
+// is shown without git credentials, since it can be a remote such as https://user:token@host/org/repo.
 func getIgnoreRequestDetailsStructure(expire, userName, orgName, findingsId, repoUrl, ignoreType, reason string) string {
 	requestedOn := time.Now().Format(time.DateOnly)
-	return fmt.Sprintf("\n  Organization:  %s\n  Requested on:  %s\n  Requested by:  %s\n  Finding ID:    %s\n  Repository:    %s\n  Expiration:    %s\n  Ignore type:   %s\n  Reason:        %s", orgName, requestedOn, userName, findingsId, repoUrl, expire, ignoreType, reason)
+	return fmt.Sprintf("\n  Organization:  %s\n  Requested on:  %s\n  Requested by:  %s\n  Finding ID:    %s\n  Repository:    %s\n  Expiration:    %s\n  Ignore type:   %s\n  Reason:        %s", orgName, requestedOn, userName, findingsId, git.StripGitCredentials(repoUrl), expire, ignoreType, reason)
 }
 
 func getExpireValue(expiryString string) (*time.Time, error) {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -127,6 +128,18 @@ func Test_getIgnoreRequestDetailsStructure(t *testing.T) {
 	assert.Contains(t, result, reason)
 	assert.Contains(t, result, findingsId)
 	assert.Contains(t, result, repoUrl)
+}
+
+func Test_getIgnoreRequestDetailsStructure_repoUrlWithoutCredentials(t *testing.T) {
+	// built at runtime so that secret scanners do not flag a credential in the source
+	password := "test-" + strconv.Itoa(12345)
+	repoUrl := (&url.URL{Scheme: "https", User: url.UserPassword("user", password), Host: "github.com", Path: "/org/repo.git"}).String()
+
+	result := getIgnoreRequestDetailsStructure("2025-01-01", "test-user", "test-org", "SNYK-JS-LODASH-567746", repoUrl, "wont-fix", "Test reason")
+
+	assert.Contains(t, result, "\n  Repository:    https://github.com/org/repo.git\n")
+	assert.NotContains(t, result, password)
+	assert.NotContains(t, result, "user@")
 }
 
 func Test_validIgnoreType(t *testing.T) {
@@ -1164,6 +1177,7 @@ func Test_ignoreCreateWorkflowEntryPoint_repoUrl(t *testing.T) {
 		flagUrl                   string // --remote-repo-url, not set when empty
 		originUrl                 string // first URL of the origin remote, no git repository when empty
 		expectedRepoUrl           string // in the meta of a Snyk Code ignore
+		expectedShownRepoUrl      string // in the output of a Snyk Code ignore, expectedRepoUrl when empty
 		expectedOpenSourceRepoUrl string // in the condition and the output of an Open Source ignore
 	}{
 		{
@@ -1174,7 +1188,13 @@ func Test_ignoreCreateWorkflowEntryPoint_repoUrl(t *testing.T) {
 			expectedOpenSourceRepoUrl: "https://github.com/org/flag-repo.git",
 		},
 		{name: "origin is used without --remote-repo-url", originUrl: "https://github.com/org/origin-repo.git", expectedRepoUrl: "https://github.com/org/origin-repo.git", expectedOpenSourceRepoUrl: "https://github.com/org/origin-repo.git"},
-		{name: "SCP-style origin", originUrl: "git@github.com:org/repo.git", expectedRepoUrl: "git@github.com:org/repo.git", expectedOpenSourceRepoUrl: testNormalizedRepoUrl},
+		{
+			name:                      "SCP-style origin",
+			originUrl:                 "git@github.com:org/repo.git",
+			expectedRepoUrl:           "git@github.com:org/repo.git",
+			expectedShownRepoUrl:      "github.com:org/repo.git",
+			expectedOpenSourceRepoUrl: testNormalizedRepoUrl,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -1206,8 +1226,46 @@ func Test_ignoreCreateWorkflowEntryPoint_repoUrl(t *testing.T) {
 				} else {
 					require.NotNil(t, payload.Data.Meta)
 					assert.Equal(t, tc.expectedRepoUrl, (*payload.Data.Meta)["repo_url"])
-					assert.Contains(t, output, "\n  Repository:    "+tc.expectedRepoUrl+"\n")
+					expectedShownRepoUrl := tc.expectedShownRepoUrl
+					if expectedShownRepoUrl == "" {
+						expectedShownRepoUrl = tc.expectedRepoUrl
+					}
+					assert.Contains(t, output, "\n  Repository:    "+expectedShownRepoUrl+"\n")
 				}
+			})
+		}
+	}
+}
+
+func Test_ignoreCreateWorkflowEntryPoint_detailsHideRepoUrlCredentials(t *testing.T) {
+	// built at runtime so that secret scanners do not flag a credential in the source
+	password := "test-" + strconv.Itoa(12345)
+	credentialedUrl := (&url.URL{Scheme: "https", User: url.UserPassword("user", password), Host: "github.com", Path: "/org/repo.git"}).String()
+	testCases := []struct {
+		name      string
+		flagUrl   string // --remote-repo-url, not set when empty
+		originUrl string // first URL of the origin remote
+	}{
+		{name: "origin with credentials", originUrl: credentialedUrl},
+		{name: "--remote-repo-url with credentials", flagUrl: credentialedUrl, originUrl: testCleanRepoUrl},
+	}
+
+	for _, tc := range testCases {
+		for _, findingId := range []string{uuid.New().String(), testOpenSourceId} {
+			t.Run(fmt.Sprintf("%s (open source=%t)", tc.name, findingId == testOpenSourceId), func(t *testing.T) {
+				run := setupIgnoreCreateRun(t, true, getOpenSourcePolicyResponse(t, policyApi.PolicyReviewApproved))
+				run.config.Set(FindingsIdKey, findingId)
+				if tc.flagUrl != "" {
+					run.config.Set(RemoteRepoUrlKey, tc.flagUrl)
+				}
+				run.config.Set(configuration.INPUT_DIRECTORY, initRepoWithOrigin(t, tc.originUrl))
+
+				_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+				require.NoError(t, err)
+
+				output := strings.Join(run.events, "")
+				assert.Contains(t, output, "\n  Repository:    "+testCleanRepoUrl+"\n")
+				assert.NotContains(t, output, password)
 			})
 		}
 	}
