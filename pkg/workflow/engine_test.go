@@ -1688,3 +1688,120 @@ func Test_EngineImpl_InvokeWithEngineConfig_DoesNotLeakErrorHandlerIntoEngineNet
 
 	assert.Nil(t, engine.GetNetworkAccess().GetErrorHandler())
 }
+
+// Probe values of the network stack tests. The engine network access of a test has a static header and a middleware. A
+// workflow adds a local header to its own network access, and a late header goes to the engine network access while a
+// root runs.
+const (
+	probeEngineHeader     = "X-Probe-Engine"
+	probeLocalHeader      = "X-Probe-Local"
+	probeLateHeader       = "X-Probe-Late"
+	probeMiddlewareHeader = "X-Probe-Middleware"
+	probeConfigKey        = "probe-key"
+)
+
+// probeSeen is what the probe server received for one request. Absent headers are empty.
+type probeSeen struct {
+	Engine, Local, Late, Middleware string
+}
+
+// probeSeenWithoutLocal is what a request carries from a workflow that adds no local header of its own.
+func probeSeenWithoutLocal() probeSeen {
+	return probeSeen{Engine: "engine-value", Middleware: "yes"}
+}
+
+type probeRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f probeRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// addNetworkProbes gives the engine network access a static header and a middleware, which every clone carries. The
+// engine must be initialized.
+func addNetworkProbes(engine Engine) {
+	networkAccess := engine.GetNetworkAccess()
+	networkAccess.AddHeaderField(probeEngineHeader, "engine-value")
+	networkAccess.AddMiddleware(func(next http.RoundTripper) http.RoundTripper {
+		return probeRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			clone := r.Clone(r.Context())
+			clone.Header.Set(probeMiddlewareHeader, "yes")
+			return next.RoundTrip(clone)
+		})
+	})
+}
+
+// probeLog holds what the probe server received, per request path.
+type probeLog struct {
+	mu   sync.Mutex
+	seen map[string]probeSeen
+}
+
+func newProbeServer(t *testing.T) (*httptest.Server, *probeLog) {
+	t.Helper()
+	probes := &probeLog{seen: map[string]probeSeen{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probes.mu.Lock()
+		defer probes.mu.Unlock()
+		probes.seen[r.URL.Path] = probeSeen{
+			Engine:     r.Header.Get(probeEngineHeader),
+			Local:      r.Header.Get(probeLocalHeader),
+			Late:       r.Header.Get(probeLateHeader),
+			Middleware: r.Header.Get(probeMiddlewareHeader),
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	return server, probes
+}
+
+func (p *probeLog) get(path string) probeSeen {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.seen[path]
+}
+
+func (p *probeLog) reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.seen = map[string]probeSeen{}
+}
+
+// probeFetch sends a request to baseURL+path through the unauthorized client of the network access of the invocation.
+func probeFetch(ictx InvocationContext, baseURL, path string) error {
+	res, err := ictx.GetNetworkAccess().GetUnauthorizedHttpClient().Get(baseURL + path)
+	if res != nil {
+		_ = res.Body.Close()
+	}
+	return err
+}
+
+// Test_Engine_Invoke_WithConfigRootUsesItsConfigurationAndTheEngineNetworkStack checks a root invocation with WithConfig:
+// its workflow and its network access are bound to the given configuration, its engine reports the engine's configuration
+// and network access, and the network stack of the engine reaches its requests and those of the nested workflow. A nested
+// workflow runs on a clone of the engine configuration, not on the given one.
+func Test_Engine_Invoke_WithConfigRootUsesItsConfigurationAndTheEngineNetworkStack(t *testing.T) {
+	server, probes := newProbeServer(t)
+	custom := configuration.NewInMemory()
+	custom.Set(probeConfigKey, "custom-value")
+	var engine Engine
+	engine = setupErrorAttributionEngine(t, map[string]Callback{
+		"root": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			assert.Same(t, custom, ictx.GetConfiguration())
+			assert.Same(t, custom, ictx.GetNetworkAccess().GetConfiguration())
+			assert.Same(t, engine.GetConfiguration(), ictx.GetEngine().GetConfiguration())
+			assert.Same(t, engine.GetNetworkAccess(), ictx.GetEngine().GetNetworkAccess())
+			assert.NoError(t, probeFetch(ictx, server.URL, "/root"))
+			return ictx.GetEngine().Invoke(NewWorkflowIdentifier("nested"))
+		},
+		"nested": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			assert.Empty(t, ictx.GetConfiguration().GetString(probeConfigKey))
+			assert.NoError(t, probeFetch(ictx, server.URL, "/nested"))
+			return nil, nil
+		},
+	})
+	addNetworkProbes(engine)
+
+	_, err := engine.Invoke(NewWorkflowIdentifier("root"), WithConfig(custom))
+
+	require.NoError(t, err)
+	assert.Equal(t, probeSeenWithoutLocal(), probes.get("/root"))
+	assert.Equal(t, probeSeenWithoutLocal(), probes.get("/nested"))
+}
