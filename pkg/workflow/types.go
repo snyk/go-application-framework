@@ -51,7 +51,11 @@ type InvokeOutput interface {
 // hook's timeout: if a nested Invoke is in progress when the timeout fires, its context will be
 // canceled. WARNING: this recursion guard is convention-based — hooks must use the provided
 // engine parameter for invocations. A hook that captures and calls the original *EngineImpl directly
-// will bypass the guard. A SetConfiguration call on the engine parameter panics, and the hook logs that panic instead of raising it.
+// will bypass the guard. The engine parameter's GetConfiguration is the configuration of the invocation, and its
+// GetNetworkAccess is the base network access of the invocation. The post-invoke hooks share that base
+// and run concurrently, so a hook must not change it: the other hooks would see the change. A SetConfiguration call on the
+// engine parameter panics, and the hook logs that panic instead of raising it. A failed profile selection still runs the post-invoke hooks, with the empty configuration of the failed
+// profile.
 type PostInvokeHook func(ctx context.Context, engine Engine, output InvokeOutput)
 
 // PreInvokeHook is called once per top-level Invoke, after profile selection and before the root workflow runs. It is
@@ -61,10 +65,14 @@ type PostInvokeHook func(ctx context.Context, engine Engine, output InvokeOutput
 // Hooks run one after the other, in registration order, on the invoking goroutine, without a timeout: honor ctx.Done().
 // A panicking hook is recovered and logged; the remaining hooks and the root still run.
 //
-// Configure the invocation through setup.GetNetworkAccess(): AddErrorHandler panics there. The setup is valid only
-// during the call; do not keep it or use it from another goroutine. The engine is scoped to the invocation: Invoke
-// calls through it are nested and fire no hooks, and its GetNetworkAccess is not the invocation's. A hook that calls
-// Invoke on the original engine can recurse without end, as there is no timeout.
+// Configure the invocation through setup.GetNetworkAccess(): AddErrorHandler panics there.
+// The setup is valid only during the call; do not keep it or use it from another goroutine.
+//
+// The engine is scoped to the invocation, as the engine of a post-invoke hook is. Its GetConfiguration is
+// setup.GetConfiguration() and its GetNetworkAccess is setup.GetNetworkAccess(), with the same AddErrorHandler
+// panic, not the network access of the engine. Its SetConfiguration panics, which
+// the hook runner logs. Invoke calls through it are nested and fire no hooks. A hook that calls Invoke on the original engine
+// can recurse without end, as there is no timeout.
 type PreInvokeHook func(ctx context.Context, engine Engine, setup InvokeSetup)
 
 // InvokeSetup gives a pre-invoke hook the invocation it prepares. It is valid only during the hook call.
@@ -73,7 +81,8 @@ type InvokeSetup interface {
 	GetWorkflowIdentifier() Identifier
 	// GetConfiguration returns the configuration of the invocation, read-only by convention.
 	GetConfiguration() configuration.Configuration
-	// GetNetworkAccess returns the network access of the invocation; changes reach its workflows.
+	// GetNetworkAccess returns the network access of the invocation; changes reach its workflows. AddErrorHandler panics
+	// there (see PreInvokeHook).
 	GetNetworkAccess() networking.NetworkAccess
 }
 
@@ -98,10 +107,14 @@ type InvocationContext interface {
 	Context() context.Context
 	GetWorkflowIdentifier() Identifier
 	GetConfiguration() configuration.Configuration
-	// GetEngine returns the engine of the invocation tree. SetConfiguration through it panics. An unrecovered panic of a root
-	// is re-raised in the Invoke that called the root. A panic in a goroutine that the workflow starts is not recovered and
-	// ends the process. The configuration and network stack of the tree stay as the root started them; GetEngine().GetConfiguration
-	// is the engine's, which a host can still replace. Network access changes, such as headers, reach the invocation tree only.
+	// GetEngine returns the engine of the invocation tree. Its GetConfiguration is the configuration of the engine, or of the
+	// profile that the invocation runs on, not the configuration of the invocation: a value written to it reaches the nested
+	// invocations that start later, but not the network access of this invocation. Its GetNetworkAccess is the base network
+	// stack that the root of the tree created, bound to the configuration the root runs with. The workflows of the tree share
+	// that base, so a nested invocation without WithConfig authenticates its own requests with its configuration but reaches
+	// the base through GetEngine with the root's. Network access changes, such as headers, reach the invocation tree only.
+	// SetConfiguration through it panics. An unrecovered panic of a root is re-raised in the Invoke that called the root. A
+	// panic in a goroutine that the workflow starts is not recovered and ends the process.
 	GetEngine() Engine
 	GetAnalytics() analytics.Analytics
 	GetNetworkAccess() networking.NetworkAccess
