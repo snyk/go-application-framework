@@ -1,4 +1,4 @@
-// Package machineenrollment enrolls a device as a machine principal using a device token or a fleet key.
+// Package machineenrollment enrolls a device as a machine principal using a device token, a fleet key or a CI provider's OIDC token.
 // The server answers with an OAuth client_id bound to a newly generated RSA key, which authenticates
 // with private_key_jwt client assertions.
 package machineenrollment
@@ -28,6 +28,7 @@ const (
 	maxResponseBodySize     = 64 << 10
 	methodDeviceToken       = "device_token"
 	methodFleetKey          = "fleet_key"
+	methodOIDC              = "oidc"
 	clientAssertionTyp      = "client-key-assertion+jwt"
 	fleetAuthorizationTyp   = "fleet-key-authorization+jwt"
 	maxIdentifiers          = 32
@@ -46,6 +47,9 @@ var ErrMalformedDeviceToken = errors.New("the device token is malformed: device 
 // ErrRetiredJoinKey is returned for a retired join key (sjt_), which the enrollment service no
 // longer accepts.
 var ErrRetiredJoinKey = errors.New("join keys (" + retiredJoinKeyPrefix + "...) are no longer supported: ask an admin for a device token (" + DeviceTokenPrefix + "...) for this machine, or use a fleet key")
+
+// ErrEmptyOIDCToken is returned for an OIDC enrollment without a token.
+var ErrEmptyOIDCToken = errors.New("the OIDC token is empty")
 
 // ErrNoIdentifiers is returned when a fleet key enrollment has no valid identifier to name the machine with.
 var ErrNoIdentifiers = errors.New("a fleet key enrollment needs between 1 and 32 machine identifiers, each of 1 to 256 characters")
@@ -85,6 +89,27 @@ func EnrollWithDeviceToken(ctx context.Context, httpClient *http.Client, apiURL,
 	})
 }
 
+// EnrollmentURL returns the URL of the enrollment endpoint of the API at apiURL. It is the audience
+// of the client key assertion and of the OIDC token an OIDC enrollment carries.
+func EnrollmentURL(apiURL string) string {
+	return apiURL + enrollmentsPath
+}
+
+// EnrollWithOIDC enrolls this machine with the OIDC ID token a CI provider issued to the job that
+// runs it, whose audience must be EnrollmentURL(apiURL) (or the audience the enrollment service is
+// set up for). The service enrolls the machine if a trust policy matches the token's claims. Like
+// the other methods, it exchanges the token for an OAuth client bound to a newly generated machine
+// client key. httpClient must not add authentication.
+func EnrollWithOIDC(ctx context.Context, httpClient *http.Client, apiURL, oidcToken string, now time.Time) (Enrollment, error) {
+	oidcToken = strings.TrimSpace(oidcToken)
+	if oidcToken == "" {
+		return Enrollment{}, ErrEmptyOIDCToken
+	}
+	return enroll(ctx, httpClient, apiURL, now, func(_ crypto.Signer, _ string) (string, string, error) {
+		return methodOIDC, oidcToken, nil
+	})
+}
+
 // EnrollWithFleetKey enrolls this machine with a fleet key, the P-256 key an admin registered and
 // allowed for the machines of a fleet. The machine names itself by identifiers, which must be the
 // ones an admin registered it with, and signs them with the fleet key. Like
@@ -117,7 +142,7 @@ func enroll(ctx context.Context, httpClient *http.Client, apiURL string, now tim
 		return Enrollment{}, err
 	}
 
-	url := apiURL + enrollmentsPath
+	url := EnrollmentURL(apiURL)
 	assertion, err := keyAssertion(key, url, now)
 	if err != nil {
 		return Enrollment{}, err

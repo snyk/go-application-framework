@@ -29,6 +29,10 @@ const CONFIG_KEY_DEVICE_TOKEN = "device-token"
 // takes as its --fleet-key flag. Like CONFIG_KEY_DEVICE_TOKEN it lives here for log scrubbing.
 const CONFIG_KEY_FLEET_KEY = "fleet-key"
 
+// CONFIG_KEY_OIDC_TOKEN is the configuration key of the OIDC ID token that auth.enroll.oidc takes as
+// its --token flag. Like CONFIG_KEY_DEVICE_TOKEN it lives here for log scrubbing.
+const CONFIG_KEY_OIDC_TOKEN = "token"
+
 // minSecretTermLength is the shortest value redacted from logs; anything shorter would also redact
 // unrelated text.
 const minSecretTermLength = 16

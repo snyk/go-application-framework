@@ -94,9 +94,16 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 		return nil, err
 	}
 
+	return finishEnrollment(invocationCtx, config, enrollment, deviceToken != "", WORKFLOWID_MACHINE_ENROLL, machineEnrollWorkflowName)
+}
+
+// finishEnrollment stores the credential of an enrollment, makes the machine use it instead of the
+// stored user token, and returns the workflow's output.
+func finishEnrollment(invocationCtx workflow.InvocationContext, config configuration.Configuration, enrollment machineenrollment.Enrollment, usedDeviceToken bool, id workflow.Identifier, name string) ([]workflow.Data, error) {
+	var err error
 	logReplacement := replacedCredentialLogger(invocationCtx, config)
 	credential := machinecredential.Credential{ClientID: enrollment.ClientID, Key: enrollment.Key}
-	if err = storeEnrollment(invocationCtx.Context(), storeTimeout, config, credential, deviceToken != ""); err != nil {
+	if err = storeEnrollment(invocationCtx.Context(), storeTimeout, config, credential, usedDeviceToken); err != nil {
 		return nil, err
 	}
 	logReplacement()
@@ -111,7 +118,7 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 	if err = forgetUserToken(invocationCtx.Context(), storeTimeout, invocationCtx.GetEnhancedLogger(), config, engineConfig); err != nil {
 		return nil, fmt.Errorf("enrolled as client %s, but the token stored by `snyk auth` could not be removed and will be used instead of the machine credential; remove the stored token instead of enrolling again: %w", credential.ClientID, err)
 	}
-	return enrollmentData(enrollment, config.GetBool(jsonFlag))
+	return enrollmentData(enrollment, config.GetBool(jsonFlag), id, name)
 }
 
 func countNonEmpty(values ...string) int {
@@ -124,7 +131,7 @@ func countNonEmpty(values ...string) int {
 	return count
 }
 
-func enrollmentData(enrollment machineenrollment.Enrollment, asJSON bool) ([]workflow.Data, error) {
+func enrollmentData(enrollment machineenrollment.Enrollment, asJSON bool, id workflow.Identifier, name string) ([]workflow.Data, error) {
 	contentType := "text/plain"
 	payload := fmt.Appendf(nil, "Enrolled machine %s as client %s with key %s", enrollment.MachineID, enrollment.ClientID, enrollment.KeyID)
 	if asJSON {
@@ -139,7 +146,7 @@ func enrollmentData(enrollment machineenrollment.Enrollment, asJSON bool) ([]wor
 			return nil, err
 		}
 	}
-	return []workflow.Data{workflow.NewData(workflow.NewTypeIdentifier(WORKFLOWID_MACHINE_ENROLL, machineEnrollWorkflowName), contentType, payload)}, nil
+	return []workflow.Data{workflow.NewData(workflow.NewTypeIdentifier(id, name), contentType, payload)}, nil
 }
 
 func isEmptyStorage(storage configuration.Storage) bool {

@@ -51,7 +51,9 @@ const requestSchema = `{
         {"type": "object", "required": ["method", "assertion", "authorization"], "additionalProperties": false,
          "properties": {"method": {"enum": ["device_token"]}, "assertion": {"type": "string", "maxLength": 8192}, "authorization": {"type": "string", "maxLength": 256}}},
         {"type": "object", "required": ["method", "assertion", "authorization"], "additionalProperties": false,
-         "properties": {"method": {"enum": ["fleet_key"]}, "assertion": {"type": "string", "maxLength": 8192}, "authorization": {"type": "string", "maxLength": 49152}}}
+         "properties": {"method": {"enum": ["fleet_key"]}, "assertion": {"type": "string", "maxLength": 8192}, "authorization": {"type": "string", "maxLength": 49152}}},
+        {"type": "object", "required": ["method", "assertion", "authorization"], "additionalProperties": false,
+         "properties": {"method": {"enum": ["oidc"]}, "assertion": {"type": "string", "maxLength": 8192}, "authorization": {"type": "string", "maxLength": 16384}}}
       ]}
     }}}}`
 
@@ -95,6 +97,13 @@ type Server struct {
 	defaultOrgID      string
 	orgTenants        map[string]string // org id -> tenant id, "" for an org whose record names no tenant
 	orgCalls          int
+	oidcFailure       *oidcFailure
+	oidcClaims        []map[string]any
+}
+
+type oidcFailure struct {
+	status int
+	code   string
 }
 
 type fleetKey struct {
@@ -406,6 +415,11 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		m = dt.machine
+	case "oidc":
+		var ok bool
+		if m, ok = s.authorizeOIDC(w, attrs.Authorization, audience); !ok {
+			return
+		}
 	case "fleet_key":
 		var ok bool
 		if m, ok = s.authorizeFleetKey(w, attrs.Authorization, audience, jkt); !ok {
@@ -436,6 +450,74 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		},
 		"links": map[string]any{"self": r.URL.Path},
 	})
+}
+
+// OIDCToken returns an unsigned JWT with the audience and the claims, which is what the server takes
+// for the OIDC ID token of a CI job.
+func OIDCToken(audience string, claims map[string]any) string {
+	all := map[string]any{"iss": "https://oidc.example.com", "aud": audience, "sub": "repo:example/example"}
+	maps.Copy(all, claims)
+	payload, err := json.Marshal(all)
+	if err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`)) + "." + base64.RawURLEncoding.EncodeToString(payload) + "."
+}
+
+// EnrollmentURL returns the URL of the enrollment endpoint, the audience of an OIDC token it accepts.
+func (s *Server) EnrollmentURL() string {
+	return s.URL + "/hidden/machines/enrollments"
+}
+
+// FailOIDC makes OIDC enrollments fail with status and the JSON:API error code, which may be empty,
+// as the service does for a token it rejects. A status of 0 makes them succeed again.
+func (s *Server) FailOIDC(status int, code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.oidcFailure = nil
+	if status != 0 {
+		s.oidcFailure = &oidcFailure{status: status, code: code}
+	}
+}
+
+// OIDCClaims returns the claims of the OIDC tokens that enrollments carried and the server accepted.
+func (s *Server) OIDCClaims() []map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.oidcClaims)
+}
+
+// authorizeOIDC accepts any JWT-looking token whose audience is the enrollment URL, as a service
+// with a trust policy for it does, and enrolls a new machine for it, or writes the error response and
+// returns false. It does not verify the signature.
+func (s *Server) authorizeOIDC(w http.ResponseWriter, token, audience string) (*machine, bool) {
+	if f := s.oidcFailure; f != nil {
+		s.writeError(w, f.status, f.code, "The OIDC token is not accepted.")
+		return nil, false
+	}
+	_, claims, err := decodeJWT(token)
+	if err != nil {
+		s.writeError(w, http.StatusUnauthorized, "", "The OIDC token is not valid.")
+		return nil, false
+	}
+	if !audienceIncludes(claims["aud"], audience) {
+		s.writeError(w, http.StatusUnauthorized, "", "The OIDC token's audience is not the enrollment URL.")
+		return nil, false
+	}
+	s.oidcClaims = append(s.oidcClaims, claims)
+	m := &machine{id: fmt.Sprintf("machine-%d", len(s.machines)+1)}
+	s.machines = append(s.machines, m)
+	return m, true
+}
+
+func audienceIncludes(aud any, audience string) bool {
+	switch a := aud.(type) {
+	case string:
+		return a == audience
+	case []any:
+		return slices.Contains(a, any(audience))
+	}
+	return false
 }
 
 // authorizeFleetKey verifies a fleet key authorization and finds the machine it names, or writes the
