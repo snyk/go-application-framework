@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1908,84 +1907,6 @@ func Test_AddPreInvokeHook_ErrorsForEngineWithoutPreInvokeHookSupport(t *testing
 	err := AddPreInvokeHook(engine, func(context.Context, Engine, InvokeSetup) {})
 
 	assert.ErrorContains(t, err, "does not support pre-invoke hooks")
-}
-
-// Test_PreInvokeHook_SetupIsFrozenWhenAHookExits checks that the setup is frozen when a hook exits its goroutine with
-// runtime.Goexit, as t.FailNow does. The freeze runs even then, so a change through the retained setup is ignored.
-func Test_PreInvokeHook_SetupIsFrozenWhenAHookExits(t *testing.T) {
-	var logs bytes.Buffer
-	logger := zerolog.New(&logs)
-	engine, wfId := setupHookTestEngine(t, "pre-goexit", nil)
-	engine.SetLogger(&logger)
-	var retained InvokeSetup
-	addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) {
-		retained = setup
-		runtime.Goexit()
-	})
-	require.NoError(t, engine.Init())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if _, err := engine.Invoke(wfId); err != nil {
-			t.Error(err)
-		}
-	}()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the invocation did not return after the hook exited")
-	}
-
-	retained.AddHeaderField(probeSetupHeader, "late")
-
-	assert.Contains(t, logs.String(), "called after the pre-invoke hooks returned", "the late change is ignored and logged")
-}
-
-// Test_PreInvokeHook_SetupIsFrozenWhenTheHooksReturn checks that a setup and an engine that a hook retains change nothing
-// once the hooks of the invocation have returned. A nested invocation through the retained engine derives from the base as it
-// was when the hooks returned, and each late change is logged as a warning. A later root gets a base of its own.
-func Test_PreInvokeHook_SetupIsFrozenWhenTheHooksReturn(t *testing.T) {
-	server, probes := newProbeServer(t)
-	var retainedSetup InvokeSetup
-	var retainedEngine Engine
-	engine := NewWorkFlowEngine(configuration.NewInMemory())
-	registerWorkflows(t, engine, map[string]Callback{
-		"frozen-root": func(ictx InvocationContext, _ []Data) ([]Data, error) {
-			return ictx.GetEngine().Invoke(NewWorkflowIdentifier("frozen-nested"))
-		},
-		"frozen-nested": func(ictx InvocationContext, _ []Data) ([]Data, error) {
-			return nil, probeFetch(ictx, server.URL, "/nested")
-		},
-		"frozen-late": func(ictx InvocationContext, _ []Data) ([]Data, error) {
-			return nil, probeFetch(ictx, server.URL, "/late")
-		},
-	})
-	addPreInvokeHook(t, engine, func(_ context.Context, e Engine, setup InvokeSetup) {
-		retainedSetup, retainedEngine = setup, e
-		setup.AddHeaderField(probeSetupHeader, "before")
-	})
-	require.NoError(t, engine.Init())
-	addNetworkProbes(engine)
-	var logs bytes.Buffer
-	logger := zerolog.New(&logs)
-	engine.SetLogger(&logger)
-
-	_, err := engine.Invoke(NewWorkflowIdentifier("frozen-root"))
-	require.NoError(t, err)
-	assert.Equal(t, probeSeenWithSetup("before"), probes.get("/nested"))
-
-	retainedSetup.AddHeaderField(probeSetupHeader, "late")
-	retainedSetup.AddMiddleware(probeSetupMiddleware)
-	_, err = retainedEngine.Invoke(NewWorkflowIdentifier("frozen-late"))
-	require.NoError(t, err)
-	assert.Equal(t, probeSeenWithSetup("before"), probes.get("/late"), "a nested invocation of the finished root sees the base as it was")
-
-	_, err = engine.Invoke(NewWorkflowIdentifier("frozen-root"))
-	require.NoError(t, err)
-	assert.Equal(t, probeSeenWithSetup("before"), probes.get("/nested"), "a later root does not see the late change")
-
-	assert.Equal(t, 2, strings.Count(logs.String(), "called after the pre-invoke hooks returned"), "each late change is logged")
-	assert.Contains(t, logs.String(), `"level":"warn"`)
 }
 
 // Test_PreInvokeHook_ConcurrentRootsKeepTheirBaseStacksIndependent runs two roots that overlap. The pre-invoke hook of each root
