@@ -1909,9 +1909,7 @@ func Test_AddPreInvokeHook_ErrorsForEngineWithoutPreInvokeHookSupport(t *testing
 	assert.ErrorContains(t, err, "does not support pre-invoke hooks")
 }
 
-// Test_PreInvokeHook_ConcurrentRootsKeepTheirBaseStacksIndependent runs two roots that overlap. The pre-invoke hook of each root
-// adds its name to the base stack of that root, and waits until the hook of the other root has done the same. Each root and
-// its nested workflow carry only the value of their own root. Roots that shared one base stack would carry both values.
+// The hooks wait for each other so both roots are in flight; a shared base would carry both values.
 func Test_PreInvokeHook_ConcurrentRootsKeepTheirBaseStacksIndependent(t *testing.T) {
 	server, probes := newProbeServer(t)
 	var arrived atomic.Int32
