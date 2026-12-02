@@ -1592,8 +1592,6 @@ func Test_PreInvokeHook_SeesTheConfigurationOfTheInvocation(t *testing.T) {
 	assert.Same(t, withConfig, configs[1], "a root with WithConfig gets that configuration")
 }
 
-// Test_PreInvokeHook_UnknownWorkflowIdentifierFiresTheHook checks that a hook fires for an identifier that no workflow is
-// registered for, as post-invoke hooks do, and that the invocation still reports the workflow as not found.
 func Test_PreInvokeHook_UnknownWorkflowIdentifierFiresTheHook(t *testing.T) {
 	engine := NewWorkFlowEngine(configuration.NewInMemory())
 	var fired []string
@@ -1609,8 +1607,6 @@ func Test_PreInvokeHook_UnknownWorkflowIdentifierFiresTheHook(t *testing.T) {
 	assert.Equal(t, []string{unknown.String()}, fired)
 }
 
-// Test_PreInvokeHook_PanicIsRecoveredLoggedAndTheRootRuns checks that a panicking hook is logged, and that the hooks after
-// it and the root workflow still run.
 func Test_PreInvokeHook_PanicIsRecoveredLoggedAndTheRootRuns(t *testing.T) {
 	var ran []string
 	engine, wfId := setupHookTestEngine(t, "pre-panic", func(InvocationContext, []Data) ([]Data, error) {
@@ -1678,8 +1674,6 @@ func Test_PreInvokeHook_WithoutPreInvokeHooksSkipsOnlyThatRoot(t *testing.T) {
 	}
 }
 
-// Test_PreInvokeHook_WithoutPreInvokeHooksOfNestedInvocationHasNoEffect checks that the option of a nested invocation does
-// not reach its root, which fires the hook as before.
 func Test_PreInvokeHook_WithoutPreInvokeHooksOfNestedInvocationHasNoEffect(t *testing.T) {
 	engine := NewWorkFlowEngine(configuration.NewInMemory())
 	innerId, outerId := NewWorkflowIdentifier("pre-skip-inner"), NewWorkflowIdentifier("pre-skip-outer")
@@ -1699,9 +1693,7 @@ func Test_PreInvokeHook_WithoutPreInvokeHooksOfNestedInvocationHasNoEffect(t *te
 	assert.Equal(t, 1, preCalls)
 }
 
-// Test_PreInvokeHook_InvokeThroughEngineIsNested checks that an Invoke made through the engine that a pre-invoke hook receives
-// is a nested invocation: it fires no pre-invoke or post-invoke hook, and it runs with the context of the hook. The hook
-// receives the context of its invocation, which the test also checks, so a background context fails the test.
+// The nested invocation inherits the context of the hook, which the test checks too.
 func Test_PreInvokeHook_InvokeThroughEngineIsNested(t *testing.T) {
 	engine := NewWorkFlowEngine(configuration.NewInMemory())
 	innerId, outerId := NewWorkflowIdentifier("pre-hook-inner"), NewWorkflowIdentifier("pre-hook-outer")
@@ -1739,9 +1731,6 @@ func Test_PreInvokeHook_InvokeThroughEngineIsNested(t *testing.T) {
 	assert.Equal(t, 1, postCalls, "the nested invocation fires no post-invoke hook")
 }
 
-// Test_PreInvokeHook_InitRollbackDropsTheHooksOfAFailedInit checks that a hook that an extension initializer registers
-// during a failed Init is dropped, and that a hook registered before Init survives it. The hook of the retried Init fires
-// once per invocation.
 func Test_PreInvokeHook_InitRollbackDropsTheHooksOfAFailedInit(t *testing.T) {
 	engine, wfId := setupHookTestEngine(t, "pre-retry", nil)
 	var survivorCalls int
@@ -2349,8 +2338,6 @@ func Test_Engine_Invoke_NestedWorkflowKeepsTheLoggerOfItsRootStart(t *testing.T)
 	assert.Same(t, start, nestedLogger)
 }
 
-// Test_PreInvokeHook_NilHookIsIgnored checks that a nil hook is accepted, as for post-invoke hooks, and is never called: the
-// hook registered after it runs once, and no panic is logged, which a called nil hook would cause.
 func Test_PreInvokeHook_NilHookIsIgnored(t *testing.T) {
 	engine, wfId := setupHookTestEngine(t, "pre-nil", nil)
 	var logs bytes.Buffer
@@ -2365,13 +2352,11 @@ func Test_PreInvokeHook_NilHookIsIgnored(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, calls, "the hook after the nil hook runs once")
-	// "pre-invoke hook panicked" is the log text of runPreInvokeHook in engineimpl.go: rename it there and update this check.
+	// Matches the log text of runPreInvokeHook ("pre-invoke hook panicked"): keep them in sync.
 	assert.NotContains(t, logs.String(), "panicked", "a nil hook must not be called")
 }
 
-// Test_PreInvokeHook_RunsWithoutTheEngineLock checks that Invoke returns while the pre-invoke hooks run, and that a hook can
-// call an engine accessor, which takes the engine lock. A bounded wait fails the test in seconds if the engine lock is held
-// across the hooks.
+// The bounded wait turns a held engine lock into a failure instead of a hang.
 func Test_PreInvokeHook_RunsWithoutTheEngineLock(t *testing.T) {
 	engine, wfId := setupHookTestEngine(t, "pre-lock", nil)
 	var configured bool
