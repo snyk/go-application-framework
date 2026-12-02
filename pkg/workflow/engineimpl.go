@@ -70,8 +70,7 @@ type engineRuntimeConfig struct {
 	nested  bool
 	// skipPostInvokeHooks keeps the post-invoke hooks from firing for this invocation only.
 	skipPostInvokeHooks bool
-	// invocationProfile is the configuration and network access of the profile the invocation runs on, nil for the
-	// engine's own.
+	// invocationProfile is the configuration of the profile the invocation runs on, nil for the engine's own.
 	invocationProfile *engineWrapper
 	// invocationBase is the base network stack of the invocation tree: the root creates it, and every workflow of the tree
 	// derives its own network access from it.
@@ -412,7 +411,7 @@ func (e *EngineImpl) Invoke(
 	if !options.nested {
 		e.mu.Lock()
 		e.applyInvocationDefaults(&options)
-		options.invocationBase = CreateNetworkAccess(e.networkAccess, options.config)
+		options.invocationBase = e.rootNetworkBase(&options)
 		e.mu.Unlock()
 	}
 
@@ -510,6 +509,18 @@ func (e *EngineImpl) applyInvocationDefaults(options *engineRuntimeConfig) {
 	options.config = e.config.Clone()
 }
 
+// rootNetworkBase returns the base network stack of a root invocation: a clone of the network access of the engine, bound to
+// the configuration that the engine reports to the root, which is the configuration of its profile or else the engine's.
+// The nested invocations of the root derive from it, and so does the network access that the root reaches through its
+// engine. The caller holds the engine lock.
+func (e *EngineImpl) rootNetworkBase(options *engineRuntimeConfig) networking.NetworkAccess {
+	config := e.config
+	if options.invocationProfile != nil {
+		config = options.invocationProfile.config
+	}
+	return CreateNetworkAccess(e.networkAccess, config)
+}
+
 // invocationAnalytics returns the analytics of an invocation, with the instrumentation collector of the caller if it
 // gave one. The caller holds the engine lock.
 func (e *EngineImpl) invocationAnalytics(id Identifier, ic analytics.InstrumentationCollector) analytics.Analytics {
@@ -534,8 +545,8 @@ func invocationNetworkAccess(id Identifier, base networking.NetworkAccess, confi
 	return localNetworkAccess
 }
 
-// invocationEngine returns the engine that an invocation reaches through its context. Its configuration and network access
-// are those of the invocation's profile, which the post-invoke hooks share, so both views of a profile agree.
+// invocationEngine returns the engine that an invocation reaches through its context. Its configuration is that of the
+// invocation's profile, which the post-invoke hooks share, so both views of a profile agree.
 func (e *EngineImpl) invocationEngine(options *engineRuntimeConfig) *engineWrapper {
 	localEngine := &engineWrapper{
 		WrappedEngine:                   e,
@@ -544,7 +555,7 @@ func (e *EngineImpl) invocationEngine(options *engineRuntimeConfig) *engineWrapp
 		invocationBase:                  options.invocationBase,
 	}
 	if options.invocationProfile != nil {
-		localEngine.config, localEngine.networkAccess = options.invocationProfile.config, options.invocationProfile.networkAccess
+		localEngine.config = options.invocationProfile.config
 	}
 	return localEngine
 }
@@ -609,7 +620,7 @@ func (e *EngineImpl) firePostInvokeHooks(
 		invocationBase:                  options.invocationBase,
 	}
 	if options.invocationProfile != nil {
-		hookEngine.config, hookEngine.networkAccess = options.invocationProfile.config, options.invocationProfile.networkAccess
+		hookEngine.config = options.invocationProfile.config
 	}
 
 	var wg sync.WaitGroup
@@ -796,9 +807,7 @@ func (e *EngineImpl) selectInvocationProfile(options *engineRuntimeConfig) (invo
 	}
 
 	cfg := p.Configuration()
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return &engineWrapper{config: cfg, networkAccess: CreateNetworkAccess(e.networkAccess, cfg)}, true, nil
+	return &engineWrapper{config: cfg}, true, nil
 }
 
 // GetProfileRegistry returns the registry of configuration profiles that the engine selects from. Its profile files are
@@ -842,10 +851,7 @@ func (e *EngineImpl) profileRegistry() (profile.Registry, error) {
 }
 
 // failedInvocationProfile returns the profile of an invocation whose profile selection failed: an empty configuration that
-// reads no files and no environment, with a network access bound to it.
+// reads no files and no environment.
 func (e *EngineImpl) failedInvocationProfile() *engineWrapper {
-	cfg := configuration.NewWithOpts()
-	bare := networking.NewNetworkAccess(cfg)
-	bare.SetLogger(e.logger)
-	return &engineWrapper{config: cfg, networkAccess: bare}
+	return &engineWrapper{config: configuration.NewWithOpts()}
 }

@@ -13,15 +13,20 @@ import (
 	"github.com/snyk/go-application-framework/pkg/ui"
 )
 
-// engineWrapper is used to cache values that are not global for an engine but for an Invoke Chain. This way values can be preserved
-// for subsequent invocations without explicitly specifying them
+// engineWrapper is the engine that an invocation reaches through its context, and the one that its post-invoke hooks get.
+// It is scoped to an invocation tree: values that are not global for an engine but for an Invoke Chain are cached here, so
+// they are preserved for subsequent invocations without explicitly specifying them.
+//
+// Its network access is the invocationBase of the tree, not the network access of the engine. Headers that a workflow adds
+// through it reach the nested workflows of its own tree only: not the engine network access, and not other trees. A logger
+// set through it is set on the engine too, as EngineImpl.SetLogger does, so later roots log to it; it is also set on the
+// tree. Its configuration is the one of the profile of the invocation, or else the engine's.
 type engineWrapper struct {
 	WrappedEngine                   Engine
 	defaultInstrumentationCollector analytics.InstrumentationCollector
 	defaultCtxFunc                  func() context.Context
-	// config and networkAccess replace the engine's own when the invocation runs on a profile; nil otherwise.
-	config        configuration.Configuration
-	networkAccess networking.NetworkAccess
+	// config replaces the engine's own when the invocation runs on a profile; nil otherwise.
+	config configuration.Configuration
 	// invocationBase is the base network stack of the invocation tree. The engine sets it on every wrapper it builds for an
 	// invocation, and nested invocations derive their network access from it.
 	invocationBase networking.NetworkAccess
@@ -33,7 +38,7 @@ func (e *engineWrapper) invocationProfile() *engineWrapper {
 	if e.config == nil {
 		return nil
 	}
-	return &engineWrapper{config: e.config, networkAccess: e.networkAccess}
+	return &engineWrapper{config: e.config}
 }
 
 var _ Engine = (*engineWrapper)(nil)
@@ -114,9 +119,11 @@ func (e *engineWrapper) GetAnalytics() analytics.Analytics {
 	return e.WrappedEngine.GetAnalytics()
 }
 
+// GetNetworkAccess returns the base network stack of the invocation tree, see engineWrapper. Without a base, which only a
+// wrapper that the engine did not build has, it returns the network access of the engine.
 func (e *engineWrapper) GetNetworkAccess() networking.NetworkAccess {
-	if e.networkAccess != nil {
-		return e.networkAccess
+	if e.invocationBase != nil {
+		return e.invocationBase
 	}
 	return e.WrappedEngine.GetNetworkAccess()
 }
@@ -133,8 +140,13 @@ func (e *engineWrapper) profileRegistry() (profile.Registry, error) {
 	return GetProfileRegistry(e.WrappedEngine)
 }
 
+// SetLogger sets the logger of the engine, as EngineImpl.SetLogger does, and the logger of the invocation tree, so that the
+// nested workflows log their requests to it.
 func (e *engineWrapper) SetLogger(logger *zerolog.Logger) {
 	e.WrappedEngine.SetLogger(logger)
+	if e.invocationBase != nil {
+		e.invocationBase.SetLogger(logger)
+	}
 }
 
 func (e *engineWrapper) SetConfiguration(config configuration.Configuration) {
