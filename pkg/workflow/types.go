@@ -55,47 +55,33 @@ type InvokeOutput interface {
 // will bypass the guard. A SetConfiguration call on the engine parameter panics, and the hook logs that panic instead of raising it.
 type PostInvokeHook func(ctx context.Context, engine Engine, output InvokeOutput)
 
-// PreInvokeHook is called once per top-level Invoke call, after the profile of the invocation is selected and its base
-// network stack is created, and before the root workflow runs. It is skipped for nested invocations (sub-workflow calls
-// within an invocation chain), when the profile selection fails, and by WithoutPreInvokeHooks. Otherwise it fires for every
-// root invocation, including one whose workflow identifier is unknown, so a hook that applies to some workflows only must
-// filter on setup.GetWorkflowIdentifier().
+// PreInvokeHook is called once per top-level Invoke call, after the profile of the invocation is selected and before the
+// root workflow runs. It is skipped for nested invocations, when the profile selection fails and by WithoutPreInvokeHooks.
+// It fires for every root invocation, including one whose workflow identifier is unknown, so a hook that applies to some
+// workflows only must filter on setup.GetWorkflowIdentifier().
 //
-// The hooks of an invocation run one after the other, in registration order, on the goroutine that invokes the workflow.
-// Unlike post-invoke hooks they have no timeout and are never abandoned: Invoke waits for each hook before it runs the next
-// one. A hook that panics is recovered and logged, and the remaining hooks and the root workflow still run. A hook that exits
-// through runtime.Goexit ends the invoking goroutine, so the remaining hooks and the root workflow do not run. Hooks MUST
-// honor ctx.Done() and return promptly, because the invocation waits for them.
+// Unlike post-invoke hooks, pre-invoke hooks run one after the other, in registration order, on the invoking goroutine and
+// without a timeout: Invoke waits for each hook, so a hook MUST honor ctx.Done() and return promptly. A hook that panics is
+// recovered and logged, and the remaining hooks and the root workflow still run.
 //
-// Changes made through the setup go to the base network stack of the invocation, from which the root workflow and its nested
-// workflows derive their network access. When the last hook of the invocation has returned, the setup is frozen, and later
-// changes are ignored and logged as warnings. This also holds when a hook exits through runtime.Goexit. The setup and the
-// engine are valid only during the call of the hook, on the goroutine that runs it. A hook must not keep them or use them
-// from another goroutine (changes are not synchronized with workflows that clone the base).
-//
-// A workflow that a hook invokes through the engine derives its network access from the base at that moment, so changes made
-// by later hooks do not reach it; hooks should not invoke workflows.
-//
-// The engine is scoped to the invocation, as the engine of PostInvokeHook is: Invoke calls through it are nested, fire no
-// hooks and derive their network access from the base of this invocation. This recursion guard is convention-based. A hook that captures the original engine and calls Invoke on it bypasses
-// the guard, and because pre-invoke hooks have no timeout, such a call can recurse without end. The configuration of this
-// engine is that of the profile or of the engine, while setup.GetConfiguration is the configuration of the invocation.
-//
-// Engine.GetNetworkAccess is not the base stack: use the setup.
-//
-// setup.GetConfiguration is read-only by convention.
+// Use the setup to prepare the network access of the invocation: its changes reach the root workflow and its nested
+// workflows. The setup is valid only during the call of the hook; a hook must not keep it or use it from another
+// goroutine. The engine is scoped to the invocation as the engine of PostInvokeHook is: Invoke calls through it are nested
+// and fire no hooks. A hook that calls Invoke on the original engine bypasses that guard and, because there is no timeout,
+// can recurse without end.
 type PreInvokeHook func(ctx context.Context, engine Engine, setup InvokeSetup)
 
-// InvokeSetup gives a pre-invoke hook access to the invocation it prepares. It is valid only during the call of the hook.
+// InvokeSetup gives a pre-invoke hook the invocation it prepares. It is valid only during the call of the hook.
+// AddMiddleware and AddHeaderField act on the base network stack of the invocation; GetConfiguration is read-only by
+// convention.
 type InvokeSetup interface {
-	// GetWorkflowIdentifier returns the identifier of the root workflow of the invocation.
+	// GetWorkflowIdentifier returns the identifier of the root workflow.
 	GetWorkflowIdentifier() Identifier
-	// GetConfiguration returns the configuration of the invocation. It is read-only by convention.
+	// GetConfiguration returns the configuration of the invocation.
 	GetConfiguration() configuration.Configuration
-	// AddMiddleware adds a middleware to the base network stack of the invocation, see networking.NetworkAccess.AddMiddleware.
+	// AddMiddleware adds a middleware to the base network stack of the invocation.
 	AddMiddleware(networktypes.MiddlewareFunc)
-	// AddHeaderField adds a static header field to the base network stack of the invocation, see
-	// networking.NetworkAccess.AddHeaderField.
+	// AddHeaderField adds a header field to the base network stack of the invocation.
 	AddHeaderField(key, value string)
 }
 
