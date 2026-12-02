@@ -578,15 +578,15 @@ func (e *EngineImpl) scopedEngine(options *engineRuntimeConfig, ctxFunc func() c
 }
 
 // hookEngine returns the engine that the hooks of an invocation receive. It is scoped as scopedEngine does, but its
-// configuration is the invocation's own (options.config), and its network access is the one given, so the hooks see the
-// configuration and the network access that the invocation runs with.
+// configuration is the invocation's own (options.config), and its GetNetworkAccess is the view given, a guarded one. The
+// tree keeps its unguarded base, so Invoke calls through the hook engine derive their network access from the base.
 func (e *EngineImpl) hookEngine(
 	options *engineRuntimeConfig,
 	ctxFunc func() context.Context,
-	networkAccess networking.NetworkAccess,
+	view networking.NetworkAccess,
 ) *engineWrapper {
 	hooks := e.scopedEngine(options, ctxFunc)
-	hooks.config, hooks.networkAccess = options.config, networkAccess
+	hooks.config, hooks.networkAccess = options.config, view
 	return hooks
 }
 
@@ -605,7 +605,7 @@ func withExtensionName(err error, extensionName string) error {
 }
 
 // firePostInvokeHooks runs the hooks of the engine for an invocation with the given options. The hooks receive the
-// configuration of the invocation (options.config) and its base network access (options.invocationBase).
+// configuration of the invocation (options.config) and a guarded view of its base network access (options.invocationBase).
 func (e *EngineImpl) firePostInvokeHooks(
 	ctx context.Context,
 	id Identifier,
@@ -643,7 +643,7 @@ func (e *EngineImpl) firePostInvokeHooks(
 	defer cancel()
 
 	// Nested invocations made through hookEngine must be bound by the same timeout.
-	hookEngine := e.hookEngine(options, func() context.Context { return boundedHookCtx }, options.invocationBase)
+	hookEngine := e.hookEngine(options, func() context.Context { return boundedHookCtx }, guardNetworkAccess(options.invocationBase))
 
 	var wg sync.WaitGroup
 	var completedCount atomic.Int32

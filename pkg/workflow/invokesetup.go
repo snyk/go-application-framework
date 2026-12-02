@@ -16,7 +16,7 @@ type invokeSetup struct {
 var _ InvokeSetup = (*invokeSetup)(nil)
 
 func newInvokeSetup(id Identifier, config configuration.Configuration, base networking.NetworkAccess) *invokeSetup {
-	return &invokeSetup{workflowID: id, config: config, networkAccess: networkAccessGuard{NetworkAccess: base}}
+	return &invokeSetup{workflowID: id, config: config, networkAccess: guardNetworkAccess(base)}
 }
 
 func (s *invokeSetup) GetWorkflowIdentifier() Identifier {
@@ -31,14 +31,34 @@ func (s *invokeSetup) GetNetworkAccess() networking.NetworkAccess {
 	return s.networkAccess
 }
 
-// networkAccessGuard forwards every method of the base network access except AddErrorHandler. That panics because it
-// replaces, rather than chains, the error handler of the invocation. A deny-list: a method added to
-// networking.NetworkAccess is forwarded unless it is listed here.
+// guardNetworkAccess returns the view of base that a hook gets: see networkAccessGuard.
+func guardNetworkAccess(base networking.NetworkAccess) networking.NetworkAccess {
+	return &networkAccessGuard{NetworkAccess: base}
+}
+
+// networkAccessGuard is the network access that a hook gets for the invocation tree it runs in. It forwards every method of the
+// base except AddErrorHandler, AddRootCAs and SetConfiguration, which panic. The first replaces the error handler of the
+// invocation, the second widens the trust of every request of the tree, and the third replaces its configuration. The hook
+// runner recovers and logs the panic. A deny-list: a method added to networking.NetworkAccess is forwarded unless it is listed
+// here. Clone is forwarded too, so a clone carries no guard: it is independent of the invocation.
+//
+// The guard wraps only the view of a hook. The base itself stays unguarded, so a workflow that a hook invokes runs on it, as an
+// ordinary workflow does.
 type networkAccessGuard struct {
 	networking.NetworkAccess
 }
 
 // AddErrorHandler panics; the hook runner recovers and logs it.
-func (networkAccessGuard) AddErrorHandler(networktypes.ErrorHandlerFunc) {
-	panic("AddErrorHandler is not supported in a pre-invoke hook: it replaces the error handler of the invocation")
+func (*networkAccessGuard) AddErrorHandler(networktypes.ErrorHandlerFunc) {
+	panic("AddErrorHandler is not supported in an invoke hook: it replaces the error handler of the invocation")
+}
+
+// AddRootCAs panics; the hook runner recovers and logs it.
+func (*networkAccessGuard) AddRootCAs(string) error {
+	panic("AddRootCAs is not supported in an invoke hook: it widens the trust of every request of the invocation tree")
+}
+
+// SetConfiguration panics; the hook runner recovers and logs it.
+func (*networkAccessGuard) SetConfiguration(configuration.Configuration) {
+	panic("SetConfiguration is not supported in an invoke hook: the configuration of an invocation is fixed")
 }
