@@ -32,6 +32,9 @@ type scopedGlob struct {
 // literalPrefixTerminators lists the characters that end the literal prefix of a glob, i.e. the part that
 // go-gitignore matches character by character: glob syntax, escapes, regex metacharacters it passes
 // through, and U+FFFD, which also matches invalid UTF-8.
+// It is a conservative safety net: we do not try to predict what a glob matches past any of these, as a
+// wrong guess would skip paths it should match. The scope stops before the first such character, and a
+// glob that has one in its first folder gets no scope and is checked against every path.
 const literalPrefixTerminators = `*?[\+()}$^` + "\uFFFD"
 
 func newScopedMatcher(globs []string) *scopedMatcher {
@@ -81,6 +84,9 @@ func globPattern(glob string) (pattern string, negated bool) {
 
 // scopeOfGlob mirrors how go-gitignore turns a line into a regular expression. It returns the literal
 // leading directories of glob, ending in "/", or "" whenever they are not required literally.
+// This is a conservative safety net: if the leading folders contain any of literalPrefixTerminators, or a
+// construct that could make them optional, we cannot be sure which paths the glob may match. It then gets
+// no scope ("") and is checked against every path, or keeps only the folders before the first such character.
 // TestScopedMatcher_MatchesPlainGitignoreForGeneratedGlobs checks this against go-gitignore on upgrades.
 func scopeOfGlob(glob string) string {
 	pattern, _ := globPattern(glob)
