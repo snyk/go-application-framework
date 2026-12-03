@@ -1414,7 +1414,6 @@ func Test_ignoreCreateWorkflowEntryPoint_emptyFlagErrors(t *testing.T) {
 
 func Test_ignoreCreateWorkflowEntryPoint_output(t *testing.T) {
 	codeId := uuid.New().String()
-	submittedLine := "\n  ✅ Your ignore request has been submitted.\n"
 	testCases := []struct {
 		name      string
 		findingId string
@@ -1433,6 +1432,7 @@ func Test_ignoreCreateWorkflowEntryPoint_output(t *testing.T) {
 	}
 
 	for _, tc := range testCases {
+		submittedLine := "\n  ✅ Your ignore request has been submitted. It applies after an approver accepts it.\n"
 		details := "\n  Organization:  " + testOrgSlug +
 			"\n  Requested on:  " + time.Now().Format(time.DateOnly) +
 			"\n  Requested by:  " + expectedUser +
@@ -1472,6 +1472,74 @@ func Test_ignoreCreateWorkflowEntryPoint_output(t *testing.T) {
 			assert.Equal(t, []string{requestSentEvent}, run.events)
 		})
 	}
+}
+
+func Test_ignoreCreateWorkflowEntryPoint_resultFollowsReview(t *testing.T) {
+	codeId := uuid.New().String()
+	testCases := []struct {
+		review       policyApi.PolicyReview
+		expectedLine func(findingId string) string
+	}{
+		{
+			review: policyApi.PolicyReviewPending,
+			expectedLine: func(string) string {
+				return "\n  ✅ Your ignore request has been submitted. It applies after an approver accepts it.\n"
+			},
+		},
+		{
+			review: policyApi.PolicyReviewApproved,
+			expectedLine: func(findingId string) string {
+				return "\n  ✅ Ignore created for " + findingId + " in " + testCleanRepoUrl + ".\n"
+			},
+		},
+		{
+			review: policyApi.PolicyReviewNotRequired,
+			expectedLine: func(findingId string) string {
+				return "\n  ✅ Ignore created for " + findingId + " in " + testCleanRepoUrl + ".\n"
+			},
+		},
+		{
+			review:       "",
+			expectedLine: func(string) string { return "\n  ✅ Your ignore request has been submitted.\n" },
+		},
+	}
+
+	for _, tc := range testCases {
+		for _, findingId := range []string{codeId, testOpenSourceId} {
+			t.Run(fmt.Sprintf("review %q (open source=%t)", tc.review, findingId == testOpenSourceId), func(t *testing.T) {
+				run := setupIgnoreCreateRun(t, true, getOpenSourcePolicyResponse(t, tc.review))
+				run.config.Set(FindingsIdKey, findingId)
+
+				_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+				require.NoError(t, err)
+
+				require.GreaterOrEqual(t, len(run.events), 2)
+				assert.Equal(t, requestSentEvent, run.events[len(run.events)-2])
+				assert.Equal(t, tc.expectedLine(findingId), run.events[len(run.events)-1])
+			})
+		}
+	}
+
+	t.Run("non-interactive prints nothing", func(t *testing.T) {
+		run := setupIgnoreCreateRun(t, false, getOpenSourcePolicyResponse(t, policyApi.PolicyReviewApproved))
+		run.config.Set(FindingsIdKey, testOpenSourceId)
+
+		_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+		require.NoError(t, err)
+
+		assert.Equal(t, []string{requestSentEvent}, run.events)
+	})
+}
+
+func Test_getIgnoreRequestResultMessage_repoUrlWithoutCredentials(t *testing.T) {
+	// built at runtime so that secret scanners do not flag a credential in the source
+	password := "test-" + strconv.Itoa(12345)
+	credentialedUrl := (&url.URL{Scheme: "https", User: url.UserPassword("user", password), Host: "github.com", Path: "/org/repo.git"}).String()
+
+	message := getIgnoreRequestResultMessage(policyApi.PolicyReviewApproved, testOpenSourceId, credentialedUrl)
+
+	assert.Equal(t, "✅ Ignore created for "+testOpenSourceId+" in "+testCleanRepoUrl+".", message)
+	assert.NotContains(t, message, password)
 }
 
 func Test_ignoreCreateWorkflowEntryPoint_serverErrors(t *testing.T) {
