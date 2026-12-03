@@ -185,7 +185,7 @@ func TestCheckStorage_RefusesAConfigurationWithoutStorage(t *testing.T) {
 	config := configuration.NewWithOpts()
 	config.SetStorage(nil)
 
-	assert.Error(t, machinecredential.CheckStorage(t.Context(), config))
+	assert.ErrorIs(t, machinecredential.CheckStorage(t.Context(), config), configuration.ErrNoStorage)
 }
 
 func TestCheckStorage_LoadsTheStoredCredentialAndLeavesTheFileUnchanged(t *testing.T) {

@@ -2,6 +2,7 @@ package localworkflows
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -204,7 +205,7 @@ func hideMachineCredentials(configs map[string]configuration.Configuration) (map
 		if c.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE) == "" {
 			continue
 		}
-		if err := machinecredential.CheckStorage(ctx, c); err != nil {
+		if err := machinecredential.CheckStorage(ctx, c); err != nil && !errors.Is(err, configuration.ErrNoStorage) {
 			return nil, fmt.Errorf("the storage of the %s configuration, which holds the machine credential, cannot be used: %w", name, err)
 		}
 		hidden[name] = c.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
@@ -255,7 +256,7 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 		return authenticateWithPrivateKey(invocationCtx, logger, config, globalConfig, secret, source)
 	}
 
-	if storageErr := configuration.CheckStorage(invocationCtx.Context(), config); storageErr != nil {
+	if storageErr := configuration.CheckStorage(invocationCtx.Context(), config); storageErr != nil && !errors.Is(storageErr, configuration.ErrNoStorage) {
 		return cli.NewConfigNotPersistedError(fmt.Sprintf("The login is refused because the credentials cannot be stored: %s", storageErr))
 	}
 

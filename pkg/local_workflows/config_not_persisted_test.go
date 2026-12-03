@@ -141,6 +141,60 @@ func Test_AuthEntryPointDI_ProfileWithoutStorage_RefusesBeforeTheLogin(t *testin
 	assertConfigNotPersistedError(t, err, "The login is refused", "the configured configuration file cannot be used")
 }
 
+func Test_AuthEntryPointDI_InMemoryConfiguration_LogsIn(t *testing.T) {
+	const newToken = "new-oauth-token"
+	globalConfig := configuration.NewWithOpts()
+	require.Nil(t, globalConfig.GetStorage(), "precondition: the configuration is in memory")
+	localConfig := globalConfig.Clone()
+	localConfig.Set(AuthTypeParameter, auth.AUTH_TYPE_OAUTH)
+
+	mockCtl := gomock.NewController(t)
+	logger := zerolog.New(&bytes.Buffer{})
+	engine := mocks.NewMockEngine(mockCtl)
+	engine.EXPECT().GetConfiguration().Return(globalConfig).AnyTimes()
+	authenticator := mocks.NewMockAuthenticator(mockCtl)
+	authenticator.EXPECT().Authenticate().DoAndReturn(func() error {
+		localConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, newToken)
+		return nil
+	})
+	invocationCtx := mocks.NewMockInvocationContext(mockCtl)
+	invocationCtx.EXPECT().GetConfiguration().Return(localConfig).AnyTimes()
+	invocationCtx.EXPECT().GetEnhancedLogger().Return(&logger).AnyTimes()
+	invocationCtx.EXPECT().GetAnalytics().Return(analytics.New()).AnyTimes()
+	invocationCtx.EXPECT().Context().Return(t.Context()).AnyTimes()
+
+	require.NoError(t, AuthEntryPointDI(invocationCtx, &logger, engine, authenticator))
+
+	assert.Equal(t, newToken, globalConfig.GetString(auth.CONFIG_KEY_OAUTH_TOKEN))
+}
+
+func Test_ConfigEnvironment_entryPoint_InMemoryConfiguration_ChangesTheEnvironment(t *testing.T) {
+	stubLookupHostResolving(t, "api.eu.snyk.io")
+	config := configuration.NewWithOpts()
+	require.Nil(t, config.GetStorage(), "precondition: the configuration is in memory")
+	engine := workflow.NewWorkFlowEngine(config)
+	logger := zerolog.New(io.Discard)
+
+	config.Set(configuration.INPUT_DIRECTORY, "eu")
+	config.Set(configuration.API_URL, "https://api.snyk.io")
+	config.Set(auth.CONFIG_KEY_OAUTH_TOKEN, "existing-oauth-token")
+
+	mockctl := gomock.NewController(t)
+	invocationCtx := mocks.NewMockInvocationContext(mockctl)
+	invocationCtx.EXPECT().GetConfiguration().Return(config)
+	invocationCtx.EXPECT().GetEnhancedLogger().Return(&logger)
+	invocationCtx.EXPECT().GetUserInterface().Return(ui.DefaultUi())
+	invocationCtx.EXPECT().Context().Return(t.Context())
+	require.NoError(t, InitConfigWorkflow(engine))
+
+	outputData, outputErr := configEnvironmentWorkflowEntryPoint(invocationCtx, nil)
+
+	assert.Nil(t, outputData)
+	require.NoError(t, outputErr)
+	assert.Equal(t, "https://api.eu.snyk.io", config.GetString(configuration.API_URL))
+	assert.Empty(t, config.GetString(auth.CONFIG_KEY_OAUTH_TOKEN), "the token of the old environment is cleared")
+}
+
 func Test_ConfigEnvironment_entryPoint_WithoutStorage_RefusesAndChangesNothing(t *testing.T) {
 	stubLookupHostResolving(t, "api.eu.snyk.io")
 	config, workingDir := configWithoutHomeDirectory(t)

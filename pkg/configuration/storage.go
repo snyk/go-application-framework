@@ -59,7 +59,11 @@ const (
 	storageCheckRetryDelay = 100 * time.Millisecond
 )
 
-// CheckStorage returns an error that says how to fix it when config cannot persist values.
+// ErrNoStorage means the configuration has no storage on purpose and keeps its values in memory.
+var ErrNoStorage = errors.New("the configuration has no storage")
+
+// CheckStorage returns an error that says how to fix it when config cannot persist values, or ErrNoStorage when config
+// has no storage on purpose.
 func CheckStorage(ctx context.Context, config Configuration) error {
 	storage := config.GetStorage()
 	_, empty := storage.(*EmptyStorage)
@@ -69,7 +73,7 @@ func CheckStorage(ctx context.Context, config Configuration) error {
 	case storage == nil && len(config.GetFiles()) > 0:
 		return errors.New("the home directory could not be determined. Set the HOME environment variable (USERPROFILE on Windows) to an absolute path, then try again.")
 	case storage == nil || empty:
-		return errors.New("the configuration has no storage")
+		return ErrNoStorage
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, storageCheckTimeout)

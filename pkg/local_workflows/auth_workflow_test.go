@@ -373,7 +373,6 @@ func Test_AuthEntryPointDI_ClearsStoredTokensInLocalAndGlobalConfig(t *testing.T
 			localConfig := configuration.NewWithOpts()
 			setFileStorage(t, localConfig)
 			globalConfig := configuration.NewWithOpts()
-			setFileStorage(t, globalConfig)
 			for _, config := range []configuration.Configuration{localConfig, globalConfig} {
 				config.Set(auth.CONFIG_KEY_OAUTH_TOKEN, "existing-oauth-token")
 				config.Set(configuration.AUTHENTICATION_TOKEN, "existing-auth-token")

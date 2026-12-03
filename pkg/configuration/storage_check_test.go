@@ -1,6 +1,7 @@
 package configuration
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -45,7 +46,7 @@ func Test_CheckStorage(t *testing.T) {
 	}{
 		{name: "file without a home directory is refused", config: withoutHomeDirectory, reason: noHomeDirectory},
 		{
-			name: "empty storage is refused",
+			name: "empty storage has no storage on purpose",
 			config: func(t *testing.T) Configuration {
 				t.Helper()
 				c := withoutHomeDirectory(t)
@@ -54,7 +55,7 @@ func Test_CheckStorage(t *testing.T) {
 			},
 			reason: noStorage,
 		},
-		{name: "in-memory configuration is refused", config: func(*testing.T) Configuration { return NewWithOpts() }, reason: noStorage},
+		{name: "in-memory configuration has no storage on purpose", config: func(*testing.T) Configuration { return NewWithOpts() }, reason: noStorage},
 		{
 			name: "rejected pinned file is refused",
 			config: func(t *testing.T) Configuration {
@@ -84,6 +85,7 @@ func Test_CheckStorage(t *testing.T) {
 				if tc.reason != "" {
 					require.Error(t, err)
 					assert.Contains(t, err.Error(), tc.reason)
+					assert.Equal(t, tc.reason == noStorage, errors.Is(err, ErrNoStorage), "only a configuration without storage on purpose matches ErrNoStorage")
 				} else {
 					assert.NoError(t, err)
 				}
