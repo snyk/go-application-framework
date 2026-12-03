@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1687,4 +1688,320 @@ func Test_EngineImpl_InvokeWithEngineConfig_DoesNotLeakErrorHandlerIntoEngineNet
 	require.NoError(t, err)
 
 	assert.Nil(t, engine.GetNetworkAccess().GetErrorHandler())
+}
+
+// Probe values of the network stack tests. The engine network access of a test has a static header and a middleware. A
+// workflow adds a local header to its own network access, and a late header goes to the engine network access while a
+// root runs.
+const (
+	probeEngineHeader     = "X-Probe-Engine"
+	probeLocalHeader      = "X-Probe-Local"
+	probeLateHeader       = "X-Probe-Late"
+	probeMiddlewareHeader = "X-Probe-Middleware"
+	probeConfigKey        = "probe-key"
+)
+
+// probeSeen is what the probe server received for one request. Absent headers are empty.
+type probeSeen struct {
+	Engine, Local, Late, Middleware string
+}
+
+// probeSeenWithoutLocal is what a request carries from a workflow that adds no local header of its own.
+func probeSeenWithoutLocal() probeSeen {
+	return probeSeen{Engine: "engine-value", Middleware: "yes"}
+}
+
+type probeRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f probeRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// addNetworkProbes gives the engine network access a static header and a middleware, which every clone carries. The
+// engine must be initialized.
+func addNetworkProbes(engine Engine) {
+	networkAccess := engine.GetNetworkAccess()
+	networkAccess.AddHeaderField(probeEngineHeader, "engine-value")
+	networkAccess.AddMiddleware(func(next http.RoundTripper) http.RoundTripper {
+		return probeRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			clone := r.Clone(r.Context())
+			clone.Header.Set(probeMiddlewareHeader, "yes")
+			return next.RoundTrip(clone)
+		})
+	})
+}
+
+// probeLog holds what the probe server received, per request path.
+type probeLog struct {
+	mu   sync.Mutex
+	seen map[string]probeSeen
+}
+
+func newProbeServer(t *testing.T) (*httptest.Server, *probeLog) {
+	t.Helper()
+	probes := &probeLog{seen: map[string]probeSeen{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probes.mu.Lock()
+		defer probes.mu.Unlock()
+		probes.seen[r.URL.Path] = probeSeen{
+			Engine:     r.Header.Get(probeEngineHeader),
+			Local:      r.Header.Get(probeLocalHeader),
+			Late:       r.Header.Get(probeLateHeader),
+			Middleware: r.Header.Get(probeMiddlewareHeader),
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	return server, probes
+}
+
+func (p *probeLog) get(path string) probeSeen {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.seen[path]
+}
+
+func (p *probeLog) reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.seen = map[string]probeSeen{}
+}
+
+// probeFetch sends a request to baseURL+path through the unauthorized client of the network access of the invocation.
+func probeFetch(ictx InvocationContext, baseURL, path string) error {
+	res, err := ictx.GetNetworkAccess().GetUnauthorizedHttpClient().Get(baseURL + path)
+	if res != nil {
+		_ = res.Body.Close()
+	}
+	return err
+}
+
+// Test_Engine_Invoke_ErrorExtensionNameOfRootAndNestedRequests checks that an error of a request made by a root workflow
+// carries the root workflow name and an error of a request made by a nested workflow carries the nested name, as seen by
+// the error handler of the engine.
+func Test_Engine_Invoke_ErrorExtensionNameOfRootAndNestedRequests(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	closedURL := "http://" + listener.Addr().String()
+	require.NoError(t, listener.Close())
+
+	engine := setupErrorAttributionEngine(t, map[string]Callback{
+		"outer": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			assert.Error(t, probeFetch(ictx, closedURL, "/outer")) // observed by the engine error handler below
+			return ictx.GetEngine().Invoke(NewWorkflowIdentifier("inner"))
+		},
+		"inner": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			return nil, probeFetch(ictx, closedURL, "/inner")
+		},
+	})
+	var mu sync.Mutex
+	extensions := map[string]any{}
+	engine.GetNetworkAccess().AddErrorHandler(func(err error, _ context.Context) error {
+		var catalogErr snyk_errors.Error
+		if errors.As(err, &catalogErr) {
+			mu.Lock()
+			extensions[fmt.Sprint(catalogErr.Meta[constants.ERROR_META_KEY_REQUEST_PATH])] = catalogErr.Meta[constants.ERROR_META_KEY_EXTENSION_NAME]
+			mu.Unlock()
+		}
+		return err
+	})
+
+	_, err = engine.Invoke(NewWorkflowIdentifier("outer"))
+
+	require.Error(t, err)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, map[string]any{"/outer": "outer", "/inner": "inner"}, extensions)
+}
+
+// Test_Engine_Invoke_WithConfigRootUsesItsConfigurationAndTheEngineNetworkStack checks a root invocation with WithConfig:
+// its workflow and its network access are bound to the given configuration, its engine reports the engine's configuration
+// and network access, and the network stack of the engine reaches its requests and those of the nested workflow. A nested
+// workflow runs on a clone of the engine configuration, not on the given one.
+func Test_Engine_Invoke_WithConfigRootUsesItsConfigurationAndTheEngineNetworkStack(t *testing.T) {
+	server, probes := newProbeServer(t)
+	custom := configuration.NewInMemory()
+	custom.Set(probeConfigKey, "custom-value")
+	var engine Engine
+	engine = setupErrorAttributionEngine(t, map[string]Callback{
+		"root": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			assert.Same(t, custom, ictx.GetConfiguration())
+			assert.Same(t, custom, ictx.GetNetworkAccess().GetConfiguration())
+			assert.Same(t, engine.GetConfiguration(), ictx.GetEngine().GetConfiguration())
+			assert.Same(t, engine.GetNetworkAccess(), ictx.GetEngine().GetNetworkAccess())
+			assert.NoError(t, probeFetch(ictx, server.URL, "/root"))
+			return ictx.GetEngine().Invoke(NewWorkflowIdentifier("nested"))
+		},
+		"nested": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			assert.Empty(t, ictx.GetConfiguration().GetString(probeConfigKey))
+			assert.NoError(t, probeFetch(ictx, server.URL, "/nested"))
+			return nil, nil
+		},
+	})
+	addNetworkProbes(engine)
+
+	_, err := engine.Invoke(NewWorkflowIdentifier("root"), WithConfig(custom))
+
+	require.NoError(t, err)
+	assert.Equal(t, probeSeenWithoutLocal(), probes.get("/root"))
+	assert.Equal(t, probeSeenWithoutLocal(), probes.get("/nested"))
+}
+
+// probeSeenWithLocal is probeSeenWithoutLocal for a request made by a workflow that adds local as its own header.
+func probeSeenWithLocal(local string) probeSeen {
+	seen := probeSeenWithoutLocal()
+	seen.Local = local
+	return seen
+}
+
+// mutationTree returns the workflows of the local mutation test: root invokes mutator and then sibling, mutator adds a local
+// header to its own network access and invokes relay, and relay invokes leaf. Each workflow fetches its own path.
+func mutationTree(t *testing.T, server *httptest.Server) map[string]Callback {
+	t.Helper()
+	invoke := func(ictx InvocationContext, name string) ([]Data, error) {
+		return ictx.GetEngine().Invoke(NewWorkflowIdentifier(name))
+	}
+	fetchThen := func(path, next string) Callback {
+		return func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			assert.NoError(t, probeFetch(ictx, server.URL, path))
+			if next == "" {
+				return nil, nil
+			}
+			return invoke(ictx, next)
+		}
+	}
+	return map[string]Callback{
+		"root": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			if _, err := invoke(ictx, "mutator"); err != nil {
+				return nil, err
+			}
+			return invoke(ictx, "sibling")
+		},
+		"mutator": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			ictx.GetNetworkAccess().AddHeaderField(probeLocalHeader, "local-value")
+			return fetchThen("/mutator", "relay")(ictx, nil)
+		},
+		"relay":   fetchThen("/relay", "leaf"),
+		"leaf":    fetchThen("/leaf", ""),
+		"sibling": fetchThen("/sibling", ""),
+	}
+}
+
+// Test_Engine_Invoke_LocalNetworkAccessMutationStaysInItsWorkflow checks that a header a workflow adds to its own network
+// access is seen by its own requests only, not by the workflows it invokes or by a sibling, for the default and a named
+// profile.
+func Test_Engine_Invoke_LocalNetworkAccessMutationStaysInItsWorkflow(t *testing.T) {
+	assertTree := func(t *testing.T, probes *probeLog) {
+		t.Helper()
+		assert.Equal(t, probeSeenWithLocal("local-value"), probes.get("/mutator"))
+		for _, path := range []string{"/relay", "/leaf", "/sibling"} {
+			assert.Equal(t, probeSeenWithLocal(""), probes.get(path), path)
+		}
+	}
+
+	t.Run("default profile", func(t *testing.T) {
+		server, probes := newProbeServer(t)
+		engine := setupErrorAttributionEngine(t, mutationTree(t, server))
+		addNetworkProbes(engine)
+
+		_, err := engine.Invoke(NewWorkflowIdentifier("root"))
+
+		require.NoError(t, err)
+		assertTree(t, probes)
+	})
+
+	t.Run("named profile", func(t *testing.T) {
+		env := newProfileEnv(t)
+		env.writeProfile("machine", "machine-value")
+		env.selectProfile("machine")
+		server, probes := newProbeServer(t)
+		for name, callback := range mutationTree(t, server) {
+			env.register(name, callback)
+		}
+		addNetworkProbes(env.engine)
+
+		_, err := env.engine.Invoke(NewWorkflowIdentifier("root"))
+
+		require.NoError(t, err)
+		assertTree(t, probes)
+	})
+}
+
+// Test_Engine_Invoke_NestedWorkflowWithConfigIsBoundToItsOwnConfiguration checks that a nested workflow given its own
+// configuration has a network access bound to it, not to the configuration of its root. The values are keyed by workflow
+// name, so a swap between the two workflows fails.
+func Test_Engine_Invoke_NestedWorkflowWithConfigIsBoundToItsOwnConfiguration(t *testing.T) {
+	nestedConfig := configuration.NewInMemory()
+	nestedConfig.Set(probeConfigKey, "nested-value")
+	var mu sync.Mutex
+	seen := map[string]string{}
+	record := func(ictx InvocationContext, name string) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen[name] = ictx.GetNetworkAccess().GetConfiguration().GetString(probeConfigKey)
+	}
+	engine := setupErrorAttributionEngine(t, map[string]Callback{
+		"root": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			ictx.GetConfiguration().Set(probeConfigKey, "root-value")
+			record(ictx, "root")
+			return ictx.GetEngine().Invoke(NewWorkflowIdentifier("nested"), WithConfig(nestedConfig))
+		},
+		"nested": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			assert.Same(t, nestedConfig, ictx.GetNetworkAccess().GetConfiguration())
+			record(ictx, "nested")
+			return nil, nil
+		},
+	})
+
+	_, err := engine.Invoke(NewWorkflowIdentifier("root"))
+
+	require.NoError(t, err)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, map[string]string{"root": "root-value", "nested": "nested-value"}, seen)
+}
+
+// Test_Engine_Invoke_ConcurrentRootsKeepTheirLocalNetworkAccessesIndependent runs two roots that overlap: each adds a local
+// header to its own network access, and waits until the other root has done the same. Each root's own request carries its
+// header, and the request of its nested workflow carries none. The test runs under the race detector.
+func Test_Engine_Invoke_ConcurrentRootsKeepTheirLocalNetworkAccessesIndependent(t *testing.T) {
+	server, probes := newProbeServer(t)
+	var arrived atomic.Int32
+	bothAdded := make(chan struct{})
+	callbacks := map[string]Callback{}
+	for _, name := range []string{"a", "b"} {
+		callbacks["root-"+name] = func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			ictx.GetNetworkAccess().AddHeaderField(probeLocalHeader, name)
+			if arrived.Add(1) == 2 {
+				close(bothAdded)
+			}
+			select {
+			case <-bothAdded:
+			case <-time.After(5 * time.Second):
+				return nil, errors.New("other root never started")
+			}
+			assert.NoError(t, probeFetch(ictx, server.URL, "/root-"+name))
+			return ictx.GetEngine().Invoke(NewWorkflowIdentifier("nested-" + name))
+		}
+		callbacks["nested-"+name] = func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			return nil, probeFetch(ictx, server.URL, "/nested-"+name)
+		}
+	}
+	engine := setupErrorAttributionEngine(t, callbacks)
+	addNetworkProbes(engine)
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, name := range []string{"a", "b"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = engine.Invoke(NewWorkflowIdentifier("root-" + name))
+		}()
+	}
+	wg.Wait()
+
+	require.NoError(t, errors.Join(errs...))
+	assert.Equal(t, probeSeenWithLocal("a"), probes.get("/root-a"))
+	assert.Equal(t, probeSeenWithLocal("b"), probes.get("/root-b"))
+	assert.Equal(t, probeSeenWithLocal(""), probes.get("/nested-a"))
+	assert.Equal(t, probeSeenWithLocal(""), probes.get("/nested-b"))
 }
