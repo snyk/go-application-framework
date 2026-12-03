@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"path"
 	"path/filepath"
 	"regexp"
 	"regexp/syntax"
@@ -102,27 +103,24 @@ func scopeOfGlob(glob string) string {
 	}
 
 	// go-gitignore compiles a "/**" that is not "/**/" to "(|/.*)", so "dir/**" also matches a file named "dir".
-	if literalEnd > 0 && strings.HasPrefix(pattern[literalEnd-1:], "/**") && !strings.HasPrefix(pattern[literalEnd-1:], "/**/") {
-		literalEnd--
+	literalPrefix := pattern[:literalEnd]
+	afterLiteral := pattern[literalEnd:]
+	followedByRecursiveStars := strings.HasPrefix(afterLiteral, "**") && !strings.HasPrefix(afterLiteral, "**/")
+	if strings.HasSuffix(literalPrefix, "/") && followedByRecursiveStars {
+		literalPrefix = strings.TrimSuffix(literalPrefix, "/")
 	}
-	return pattern[:strings.LastIndex(pattern[:literalEnd], "/")+1]
+	scope, _ := path.Split(literalPrefix)
+	return scope
 }
 
-// scopeAppliesTo reports whether a path in dir, which ends in "/" or is empty, can match a glob with this scope.
-func scopeAppliesTo(scope, dir string) bool {
-	if strings.HasPrefix(scope, "/") {
-		// go-gitignore compiles a leading "/" to "^(|/)", so the pattern also matches without it.
-		return strings.HasPrefix(dir, scope) || strings.HasPrefix(dir, scope[1:])
-	}
-	return strings.HasPrefix(dir, scope) || strings.Contains(dir, "/"+scope)
-}
-
-func (m *scopedMatcher) MatchesPath(path string) bool {
-	slashPath := filepath.ToSlash(path)
-	applicable := m.globIndicesFor(slashPath[:strings.LastIndex(slashPath, "/")+1])
+func (m *scopedMatcher) MatchesPath(filePath string) bool {
+	slashPath := filepath.ToSlash(filePath)
+	dir, _ := path.Split(slashPath)
+	globIndices := m.globIndicesFor(dir)
 	// go-gitignore's result is decided by the last glob that matches the path.
-	for i := len(applicable) - 1; i >= 0; i-- {
-		if glob := &m.globs[applicable[i]]; glob.matches(slashPath) {
+	for i := len(globIndices) - 1; i >= 0; i-- {
+		glob := &m.globs[globIndices[i]]
+		if glob.matches(slashPath) {
 			return !glob.negated
 		}
 	}
@@ -131,10 +129,10 @@ func (m *scopedMatcher) MatchesPath(path string) bool {
 
 func (m *scopedMatcher) globIndicesFor(dir string) []int {
 	m.mu.RLock()
-	applicable, ok := m.byDir[dir]
+	globIndices, ok := m.byDir[dir]
 	m.mu.RUnlock()
 	if ok {
-		return applicable
+		return globIndices
 	}
 
 	inScope := make([]bool, len(m.scopes))
@@ -149,17 +147,26 @@ func (m *scopedMatcher) globIndicesFor(dir string) []int {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	applicable, ok = m.byScopeSet[key.String()]
+	globIndices, ok = m.byScopeSet[key.String()]
 	if !ok {
 		for i, glob := range m.globs {
 			if glob.scopeIndex < 0 || inScope[glob.scopeIndex] {
-				applicable = append(applicable, i)
+				globIndices = append(globIndices, i)
 			}
 		}
-		m.byScopeSet[key.String()] = applicable
+		m.byScopeSet[key.String()] = globIndices
 	}
-	m.byDir[dir] = applicable
-	return applicable
+	m.byDir[dir] = globIndices
+	return globIndices
+}
+
+// scopeAppliesTo reports whether a path in dir, which ends in "/" or is empty, can match a glob with this scope.
+func scopeAppliesTo(scope, dir string) bool {
+	if strings.HasPrefix(scope, "/") {
+		// go-gitignore compiles a leading "/" to "^(|/)", so the pattern also matches without it.
+		return strings.HasPrefix(dir, scope) || strings.HasPrefix(dir, strings.TrimPrefix(scope, "/"))
+	}
+	return strings.HasPrefix(dir, scope) || strings.Contains(dir, "/"+scope)
 }
 
 func (g *scopedGlob) matches(path string) bool {
