@@ -53,9 +53,6 @@ func InitMachineEnrollWorkflow(engine workflow.Engine) error {
 // machineEnrollEntryPoint enrolls this machine and stores its credential; the private key never reaches the output.
 func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workflow.Data) ([]workflow.Data, error) {
 	config := invocationCtx.GetConfiguration()
-	if !configuration.HasStorage(config) {
-		return nil, errors.New("enrolling is refused because the credential cannot be stored: the configuration has no storage")
-	}
 	deviceToken := config.GetString(flagDeviceToken)
 	fleetKey := config.GetString(flagFleetKey)
 	fleetKeyFile := config.GetString(flagFleetKeyFile)

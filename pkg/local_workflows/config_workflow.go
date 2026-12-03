@@ -182,7 +182,7 @@ func configEnvironmentWorkflowEntryPoint(invocationCtx workflow.InvocationContex
 		return result, err
 	}
 
-	if storageErr := configuration.CheckStorage(config); storageErr != nil {
+	if storageErr := configuration.CheckStorage(invocationCtx.Context(), config); storageErr != nil {
 		return result, cli_error.NewConfigNotPersistedError(fmt.Sprintf("The environment is not changed because it cannot be stored: %s", storageErr))
 	}
 

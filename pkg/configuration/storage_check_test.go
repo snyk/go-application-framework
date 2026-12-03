@@ -1,6 +1,7 @@
 package configuration
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -12,6 +13,8 @@ func Test_CheckStorage(t *testing.T) {
 	const (
 		noHomeDirectory    = "the home directory could not be determined"
 		pinnedFileUnusable = "the configured configuration file cannot be used"
+		noStorage          = "the configuration has no storage"
+		fileUnusable       = "the configuration file cannot be read and written"
 	)
 	withoutHomeDirectory := func(t *testing.T) Configuration {
 		t.Helper()
@@ -22,35 +25,36 @@ func Test_CheckStorage(t *testing.T) {
 		require.Nil(t, c.GetStorage(), "precondition: no storage without a home directory")
 		return c
 	}
+	// withFile gives a configuration stored in a file with content; nil content leaves the file missing.
+	withFile := func(content []byte) func(t *testing.T) Configuration {
+		return func(t *testing.T) Configuration {
+			t.Helper()
+			file := filepath.Join(t.TempDir(), "snyk.json")
+			if content != nil {
+				require.NoError(t, os.WriteFile(file, content, 0o600))
+			}
+			c := NewWithOpts()
+			c.SetStorage(NewJsonStorage(file))
+			return c
+		}
+	}
 	tests := []struct {
 		name   string
 		config func(t *testing.T) Configuration
-		reason string // empty when the configuration has the storage it needs
+		reason string // empty when the configuration can persist values
 	}{
+		{name: "file without a home directory is refused", config: withoutHomeDirectory, reason: noHomeDirectory},
 		{
-			name:   "file without a home directory is refused",
-			config: withoutHomeDirectory,
-			reason: noHomeDirectory,
-		},
-		{
-			name: "file with an empty storage is refused",
+			name: "empty storage is refused",
 			config: func(t *testing.T) Configuration {
 				t.Helper()
 				c := withoutHomeDirectory(t)
 				c.SetStorage(&EmptyStorage{})
 				return c
 			},
-			reason: noHomeDirectory,
+			reason: noStorage,
 		},
-		{
-			name: "file with a storage is accepted",
-			config: func(t *testing.T) Configuration {
-				t.Helper()
-				c := withoutHomeDirectory(t)
-				c.SetStorage(NewJsonStorage(filepath.Join(t.TempDir(), "snyk.json")))
-				return c
-			},
-		},
+		{name: "in-memory configuration is refused", config: func(*testing.T) Configuration { return NewWithOpts() }, reason: noStorage},
 		{
 			name: "rejected pinned file is refused",
 			config: func(t *testing.T) Configuration {
@@ -61,23 +65,22 @@ func Test_CheckStorage(t *testing.T) {
 			reason: pinnedFileUnusable,
 		},
 		{
-			name: "usable pinned file is accepted",
+			name: "missing pinned file is accepted",
 			config: func(t *testing.T) Configuration {
 				t.Helper()
 				return NewWithOpts(WithPinnedFile(filepath.Join(t.TempDir(), "snyk.json")))
 			},
 		},
-		{
-			name:   "in-memory configuration is accepted",
-			config: func(*testing.T) Configuration { return NewWithOpts() },
-		},
+		{name: "missing file is accepted", config: withFile(nil)},
+		{name: "empty file is accepted", config: withFile([]byte{})},
+		{name: "corrupt file is refused", config: withFile([]byte("{")), reason: fileUnusable},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			config := tc.config(t)
 			// workflows get a clone of the engine configuration
 			for _, c := range []Configuration{config, config.Clone()} {
-				err := CheckStorage(c)
+				err := CheckStorage(t.Context(), c)
 				if tc.reason != "" {
 					require.Error(t, err)
 					assert.Contains(t, err.Error(), tc.reason)
@@ -89,11 +92,15 @@ func Test_CheckStorage(t *testing.T) {
 	}
 }
 
-func Test_HasStorage(t *testing.T) {
+func Test_CheckStorage_KeepsStoredValues(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "snyk.json")
+	require.NoError(t, os.WriteFile(file, []byte(`{"api":"token","org":"my-org"}`), 0o600))
 	c := NewWithOpts()
-	assert.False(t, HasStorage(c), "no storage")
-	c.SetStorage(&EmptyStorage{})
-	assert.False(t, HasStorage(c), "an empty storage stores nothing")
-	c.SetStorage(NewJsonStorage(filepath.Join(t.TempDir(), "snyk.json")))
-	assert.True(t, HasStorage(c))
+	c.SetStorage(NewJsonStorage(file))
+
+	require.NoError(t, CheckStorage(t.Context(), c))
+
+	content, err := os.ReadFile(file)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"api":"token","org":"my-org"}`, string(content))
 }

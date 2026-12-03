@@ -152,32 +152,26 @@ func SecretTerms(config configuration.Configuration) []string {
 	return terms
 }
 
-// CheckStorage checks that the credential's storage can be locked, read and written, by writing the
-// stored credential back unchanged. A missing file is usable: the write creates it. The write-back
-// rewrites the file (sorted keys, mode 0600, new mtime) even when nothing changed.
+// CheckStorage returns the error of configuration.CheckStorage, then loads the stored credential into
+// config so that its in-memory value matches the file. A missing file is usable and holds no credential.
 func CheckStorage(ctx context.Context, config configuration.Configuration) error {
-	storage := config.GetStorage()
-	if storage == nil {
-		return nil
+	// Before taking the lock: configuration.CheckStorage locks the storage too, and Lock is not re-entrant.
+	if err := configuration.CheckStorage(ctx, config); err != nil {
+		return err
 	}
+	storage := config.GetStorage()
 	if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
 		return fmt.Errorf("failed locking the configuration storage: %w", err)
 	}
 	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
 
-	// Refreshing into a scratch configuration tells a stored credential apart from one only held in
-	// memory, which must not be written.
+	// Refreshing into a scratch configuration tells a stored credential apart from one only held in memory.
 	stored := configuration.NewWithOpts()
 	if err := storage.Refresh(stored, CONFIG_KEY_MACHINE_IDENTITY_STORAGE); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("failed reading the configuration storage: %w", err)
 	}
-	var value any = struct{}{}
 	if stored.IsSet(CONFIG_KEY_MACHINE_IDENTITY_STORAGE) {
-		value = stored.Get(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-		config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
-	}
-	if err := storage.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value); err != nil {
-		return fmt.Errorf("failed writing the configuration storage: %w", err)
+		config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, stored.Get(CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
 	}
 	return nil
 }

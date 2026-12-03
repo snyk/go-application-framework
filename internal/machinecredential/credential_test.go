@@ -172,8 +172,7 @@ func TestCheckStorage_ReportsAnUnwritableStorage(t *testing.T) {
 	writeErr := errors.New("read-only file system")
 	gomock.InOrder(
 		storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil),
-		storage.EXPECT().Refresh(gomock.Any(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE).Return(nil),
-		storage.EXPECT().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, gomock.Any()).Return(writeErr),
+		storage.EXPECT().Set(gomock.Any(), gomock.Any()).Return(writeErr),
 		storage.EXPECT().Unlock().Return(nil),
 	)
 
@@ -182,7 +181,14 @@ func TestCheckStorage_ReportsAnUnwritableStorage(t *testing.T) {
 	require.ErrorIs(t, err, writeErr)
 }
 
-func TestCheckStorage_WritesTheStoredCredentialBackUnchanged(t *testing.T) {
+func TestCheckStorage_RefusesAConfigurationWithoutStorage(t *testing.T) {
+	config := configuration.NewWithOpts()
+	config.SetStorage(nil)
+
+	assert.Error(t, machinecredential.CheckStorage(t.Context(), config))
+}
+
+func TestCheckStorage_LoadsTheStoredCredentialAndLeavesTheFileUnchanged(t *testing.T) {
 	open := fileBackedConfig(t)
 	config := open()
 	config.PersistInStorage(configuration.API_URL)
@@ -190,9 +196,12 @@ func TestCheckStorage_WritesTheStoredCredentialBackUnchanged(t *testing.T) {
 	require.NoError(t, machinecredential.Save(t.Context(), config, newCredential(t)))
 	before, err := os.ReadFile(configFilePath(t))
 	require.NoError(t, err)
+	checked := open()
+	checked.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "")
 
-	require.NoError(t, machinecredential.CheckStorage(t.Context(), open()))
+	require.NoError(t, machinecredential.CheckStorage(t.Context(), checked))
 
+	assert.Equal(t, config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), checked.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
 	after, err := os.ReadFile(configFilePath(t))
 	require.NoError(t, err)
 	assert.Equal(t, string(before), string(after))

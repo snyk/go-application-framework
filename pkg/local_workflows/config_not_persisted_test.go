@@ -38,6 +38,15 @@ func configWithoutHomeDirectory(t *testing.T) (config configuration.Configuratio
 // noHomeDirectoryReason is part of the detail when the home directory could not be determined.
 const noHomeDirectoryReason = "Set the HOME environment variable (USERPROFILE on Windows) to an absolute path"
 
+// expectStorageCheck expects the unchanged rewrite with which configuration.CheckStorage proves the storage can be written.
+func expectStorageCheck(storage *mocks.MockStorage) {
+	gomock.InOrder(
+		storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil),
+		storage.EXPECT().Set("storage-check", struct{}{}).Return(nil),
+		storage.EXPECT().Unlock().Return(nil),
+	)
+}
+
 func assertEmptyDir(t *testing.T, dir string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -89,6 +98,7 @@ func Test_AuthEntryPointDI_WithoutStorage_RefusesBeforeTheLogin(t *testing.T) {
 			invocationCtx.EXPECT().GetConfiguration().Return(localConfig).AnyTimes()
 			invocationCtx.EXPECT().GetEnhancedLogger().Return(&logger).AnyTimes()
 			invocationCtx.EXPECT().GetAnalytics().Return(analytics.New()).AnyTimes()
+			invocationCtx.EXPECT().Context().Return(t.Context()).AnyTimes()
 
 			err := AuthEntryPointDI(invocationCtx, &logger, engine, authenticator)
 
@@ -124,6 +134,7 @@ func Test_AuthEntryPointDI_ProfileWithoutStorage_RefusesBeforeTheLogin(t *testin
 	invocationCtx.EXPECT().GetConfiguration().Return(localConfig).AnyTimes()
 	invocationCtx.EXPECT().GetEnhancedLogger().Return(&logger).AnyTimes()
 	invocationCtx.EXPECT().GetAnalytics().Return(analytics.New()).AnyTimes()
+	invocationCtx.EXPECT().Context().Return(t.Context()).AnyTimes()
 
 	err := AuthEntryPointDI(invocationCtx, &logger, engine, authenticator)
 
@@ -145,6 +156,7 @@ func Test_ConfigEnvironment_entryPoint_WithoutStorage_RefusesAndChangesNothing(t
 	invocationCtx.EXPECT().GetConfiguration().Return(config)
 	invocationCtx.EXPECT().GetEnhancedLogger().Return(&logger)
 	invocationCtx.EXPECT().GetUserInterface().Return(ui.DefaultUi())
+	invocationCtx.EXPECT().Context().Return(t.Context())
 	require.NoError(t, InitConfigWorkflow(engine))
 
 	outputData, outputErr := configEnvironmentWorkflowEntryPoint(invocationCtx, nil)

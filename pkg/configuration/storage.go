@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -51,30 +52,36 @@ func (*EmptyStorage) Unlock() error {
 	return nil
 }
 
-// HasStorage reports whether config stores the values it persists: it has a storage that is not an EmptyStorage.
-func HasStorage(config Configuration) bool {
-	storage := config.GetStorage()
-	if storage == nil {
-		return false
-	}
-	_, empty := storage.(*EmptyStorage)
-	return !empty
-}
+const (
+	// Nothing is stored under storageCheckKey, so deleting it rewrites the file unchanged.
+	storageCheckKey        = "storage-check"
+	storageCheckTimeout    = 10 * time.Second
+	storageCheckRetryDelay = 100 * time.Millisecond
+)
 
-// CheckStorage returns an error when config should persist values to a file but has no storage, so a persisted value
-// would be lost when the process exits. The error says how to fix that. A configuration without files is in memory on
-// purpose, and returns nil.
-func CheckStorage(config Configuration) error {
-	if len(config.GetFiles()) == 0 && !IsPinned(config) {
-		return nil
-	}
-	if HasStorage(config) {
-		return nil
-	}
-	if IsPinned(config) {
+// CheckStorage returns an error that says how to fix it when config cannot persist values.
+func CheckStorage(ctx context.Context, config Configuration) error {
+	storage := config.GetStorage()
+	_, empty := storage.(*EmptyStorage)
+	switch {
+	case storage == nil && IsPinned(config):
 		return errors.New("the configured configuration file cannot be used. Point the configuration at a file that can be read and written, then try again.")
+	case storage == nil && len(config.GetFiles()) > 0:
+		return errors.New("the home directory could not be determined. Set the HOME environment variable (USERPROFILE on Windows) to an absolute path, then try again.")
+	case storage == nil || empty:
+		return errors.New("the configuration has no storage")
 	}
-	return errors.New("the home directory could not be determined. Set the HOME environment variable (USERPROFILE on Windows) to an absolute path, then try again.")
+
+	ctx, cancel := context.WithTimeout(ctx, storageCheckTimeout)
+	defer cancel()
+	if err := storage.Lock(ctx, storageCheckRetryDelay); err != nil {
+		return fmt.Errorf("the configuration storage cannot be locked: %w", err)
+	}
+	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
+	if err := storage.Set(storageCheckKey, keyDeleted); err != nil {
+		return fmt.Errorf("the configuration file cannot be read and written: %w", err)
+	}
+	return nil
 }
 
 // keyDeleted is a marker value which, when set, causes a key to be deleted from
