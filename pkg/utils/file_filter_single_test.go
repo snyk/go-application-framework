@@ -166,6 +166,14 @@ func TestIsFileAllowed_GlobsRelativeAndErrors(t *testing.T) {
 	require.ErrorIs(t, err, fs.ErrPermission)
 }
 
+func TestIsFileAllowed_IgnoresRuleFileNamesWithSeparator(t *testing.T) {
+	root := singleFileTree(t, map[string]string{"outside.ign": "*.txt\n", "proj/a.txt": "x"})
+	names := []string{"../outside.ign", filepath.Join("..", "outside.ign")}
+	allowed, err := singleFileFilter(filepath.Join(root, "proj", "a.txt")).IsFileAllowed("", names, nil)
+	require.NoError(t, err)
+	assert.True(t, allowed)
+}
+
 func TestIsFileAllowed_NegationInExcludedFolder(t *testing.T) {
 	for _, gitSemantics := range []bool{true, false} {
 		root := singleFileTree(t, map[string]string{".git/HEAD": "x", ".gitignore": "sub/\n!sub/keep.go\n", "sub/keep.go": "x"})
@@ -218,7 +226,7 @@ func TestIsFileAllowed_SymlinkedFile(t *testing.T) {
 					assert.False(t, allowed)
 				}
 			}
-			skipped.requireReportedOnce(t, link, broken)
+			skipped.requireReportedOnce(t, link, link, broken, broken)
 		})
 	}
 }
