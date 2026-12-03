@@ -18,14 +18,13 @@ import (
 // start if the pattern starts with "/", else at the start or after any "/" (a superset, as go-gitignore
 // anchors some of these too). With many nested ignore files, most globs cannot match a given path. Each
 // glob is compiled once, when a path first needs it, and folders with the same set of scopes share one
-// list of applicable glob indices.
+// list of applicable globs.
 // A regular expression only runs on paths that contain all literals it requires.
 type scopedMatcher struct {
 	globs      []scopedGlob
 	scopes     []string
-	mu         sync.RWMutex
-	byDir      map[string][]int
-	byScopeSet map[string][]int
+	byDir      sync.Map
+	byScopeSet sync.Map
 }
 
 type scopedGlob struct {
@@ -44,11 +43,7 @@ type scopedGlob struct {
 const literalPrefixTerminators = `*?[\+()}$^` + "\uFFFD"
 
 func newScopedMatcher(globs []string) *scopedMatcher {
-	m := &scopedMatcher{
-		globs:      make([]scopedGlob, len(globs)),
-		byDir:      map[string][]int{},
-		byScopeSet: map[string][]int{},
-	}
+	m := &scopedMatcher{globs: make([]scopedGlob, len(globs))}
 
 	indexOfScope := map[string]int{}
 	for i, glob := range globs {
@@ -116,10 +111,10 @@ func scopeOfGlob(glob string) string {
 func (m *scopedMatcher) MatchesPath(filePath string) bool {
 	slashPath := filepath.ToSlash(filePath)
 	dir, _ := path.Split(slashPath)
-	globIndices := m.globIndicesFor(dir)
+	globs := m.globsFor(dir)
 	// go-gitignore's result is decided by the last glob that matches the path.
-	for i := len(globIndices) - 1; i >= 0; i-- {
-		glob := &m.globs[globIndices[i]]
+	for i := len(globs) - 1; i >= 0; i-- {
+		glob := globs[i]
 		if glob.matches(slashPath) {
 			return !glob.negated
 		}
@@ -127,12 +122,9 @@ func (m *scopedMatcher) MatchesPath(filePath string) bool {
 	return false
 }
 
-func (m *scopedMatcher) globIndicesFor(dir string) []int {
-	m.mu.RLock()
-	globIndices, ok := m.byDir[dir]
-	m.mu.RUnlock()
-	if ok {
-		return globIndices
+func (m *scopedMatcher) globsFor(dir string) []*scopedGlob {
+	if globs, ok := globsOf(m.byDir.Load(dir)); ok {
+		return globs
 	}
 
 	inScope := make([]bool, len(m.scopes))
@@ -145,19 +137,24 @@ func (m *scopedMatcher) globIndicesFor(dir string) []int {
 		}
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	globIndices, ok = m.byScopeSet[key.String()]
+	scopeSet := key.String()
+	globs, ok := globsOf(m.byScopeSet.Load(scopeSet))
 	if !ok {
-		for i, glob := range m.globs {
+		for i := range m.globs {
+			glob := &m.globs[i]
 			if glob.scopeIndex < 0 || inScope[glob.scopeIndex] {
-				globIndices = append(globIndices, i)
+				globs = append(globs, glob)
 			}
 		}
-		m.byScopeSet[key.String()] = globIndices
+		globs, _ = globsOf(m.byScopeSet.LoadOrStore(scopeSet, globs))
 	}
-	m.byDir[dir] = globIndices
-	return globIndices
+	m.byDir.Store(dir, globs)
+	return globs
+}
+
+func globsOf(cached any, _ bool) ([]*scopedGlob, bool) {
+	globs, ok := cached.([]*scopedGlob)
+	return globs, ok
 }
 
 // scopeAppliesTo reports whether a path in dir, which ends in "/" or is empty, can match a glob with this scope.
