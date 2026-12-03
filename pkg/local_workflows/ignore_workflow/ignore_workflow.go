@@ -59,6 +59,8 @@ const (
 
 	interactiveEnsureVersionControlMessage    = "👉🏼 Ensure the code containing the issue is committed and pushed to remote origin, so approvers can review it."
 	interactiveIgnoreRequestSubmissionMessage = "✅ Your ignore request has been submitted."
+	interactiveIgnoreRequestPendingMessage    = interactiveIgnoreRequestSubmissionMessage + " It applies after an approver accepts it."
+	interactiveIgnoreCreatedMessage           = "✅ Ignore created for %s in %s."
 
 	ConfigIgnoreApprovalEnabled = "internal_iaw_enabled"
 )
@@ -242,7 +244,7 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	}
 
 	if interactive {
-		uiErr := userInterface.Output("\n  " + interactiveIgnoreRequestSubmissionMessage + "\n")
+		uiErr := userInterface.Output("\n  " + getIgnoreRequestResultMessage(response.Attributes.Review, findingsId, repoUrl) + "\n")
 		if uiErr != nil {
 			logger.Warn().Err(uiErr).Send()
 		}
@@ -268,6 +270,20 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 func getIgnoreRequestDetailsStructure(expire, userName, orgName, findingsId, repoUrl, ignoreType, reason string) string {
 	requestedOn := time.Now().Format(time.DateOnly)
 	return fmt.Sprintf("\n  Organization:  %s\n  Requested on:  %s\n  Requested by:  %s\n  Finding ID:    %s\n  Repository:    %s\n  Expiration:    %s\n  Ignore type:   %s\n  Reason:        %s", orgName, requestedOn, userName, findingsId, git.StripGitCredentials(repoUrl), expire, ignoreType, reason)
+}
+
+// getIgnoreRequestResultMessage returns the line shown once the ignore request is accepted by the server. It follows the
+// review state of the response, so the user knows whether the ignore applies now or after an approver accepts it. The
+// repository URL is shown without git credentials, as in the request details.
+func getIgnoreRequestResultMessage(review policyApi.PolicyReview, findingsId, repoUrl string) string {
+	switch review {
+	case policyApi.PolicyReviewPending:
+		return interactiveIgnoreRequestPendingMessage
+	case policyApi.PolicyReviewApproved, policyApi.PolicyReviewNotRequired:
+		return fmt.Sprintf(interactiveIgnoreCreatedMessage, findingsId, git.StripGitCredentials(repoUrl))
+	default:
+		return interactiveIgnoreRequestSubmissionMessage
+	}
 }
 
 func getExpireValue(expiryString string) (*time.Time, error) {
