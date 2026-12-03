@@ -82,11 +82,13 @@ func Test_ConfigEnvironment_entryPoint_changeEnv(t *testing.T) {
 	storage.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, gomock.Any())
 	storage.EXPECT().Set(configuration.ORGANIZATION, gomock.Any())
 	storage.EXPECT().Set(configuration.TENANT, gomock.Any())
+	expectStorageCheck(storage)
 
 	invocationCtx := mocks.NewMockInvocationContext(mockctl)
 	invocationCtx.EXPECT().GetConfiguration().Return(config)
 	invocationCtx.EXPECT().GetEnhancedLogger().Return(&logger)
 	invocationCtx.EXPECT().GetUserInterface().Return(ui.DefaultUi())
+	invocationCtx.EXPECT().Context().Return(t.Context())
 
 	err := InitConfigWorkflow(engine)
 	assert.NoError(t, err)

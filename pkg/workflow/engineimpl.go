@@ -68,6 +68,8 @@ type engineRuntimeConfig struct {
 	ic      analytics.InstrumentationCollector
 	ctxFunc func() context.Context
 	nested  bool
+	// skipPostInvokeHooks keeps the post-invoke hooks from firing for this invocation only.
+	skipPostInvokeHooks bool
 	// invocationProfile is the configuration and network access of the profile the invocation runs on, nil for the
 	// engine's own.
 	invocationProfile *engineWrapper
@@ -104,6 +106,15 @@ func WithContext(ctx context.Context) EngineInvokeOption {
 func withInvocationProfile(invocationProfile *engineWrapper) EngineInvokeOption {
 	return func(e *engineRuntimeConfig) {
 		e.invocationProfile = invocationProfile
+	}
+}
+
+// WithoutPostInvokeHooks skips the post-invoke hooks for this root invocation only. Hooks of other invocations still
+// fire, nested invocations are unaffected (they never fire hooks), and the hook timeout handling is unchanged.
+// Passed to a nested invocation, it has no effect.
+func WithoutPostInvokeHooks() EngineInvokeOption {
+	return func(e *engineRuntimeConfig) {
+		e.skipPostInvokeHooks = true
 	}
 }
 
@@ -400,7 +411,7 @@ func (e *EngineImpl) Invoke(
 		err = fmt.Errorf("workflow '%v' not found", id)
 	}
 
-	if !options.nested {
+	if !options.nested && !options.skipPostInvokeHooks {
 		e.firePostInvokeHooks(hookCtx, id, output, err, &options)
 	}
 
@@ -629,7 +640,8 @@ func (e *EngineImpl) AddExtensionInitializer(initializer ExtensionInit) {
 	e.extensionInitializer = append(e.extensionInitializer, initializer)
 }
 
-// AddPostInvokeHook registers a hook that fires after each top-level Invoke completes.
+// AddPostInvokeHook registers a hook that fires after each top-level Invoke completes, unless that invocation passes
+// WithoutPostInvokeHooks.
 // Hooks fire in registration order and are skipped for nested (sub-workflow) invocations.
 // Hooks must be registered before or during Init; calls after Init return an error.
 func (e *EngineImpl) AddPostInvokeHook(hook PostInvokeHook) error {
@@ -767,8 +779,10 @@ func (e *EngineImpl) selectInvocationProfile(options *engineRuntimeConfig) (invo
 
 // GetProfileRegistry returns the registry of configuration profiles that the engine selects from. Its profile files are
 // read from the directory set with profile.DirKey. The engine rebuilds the registry when SetConfiguration replaces its
-// configuration or when profile.DirKey changes, so ask for it on every use and do not keep it. It fails if the directory
-// is not set or not absolute, or if the engine does not support profiles.
+// configuration or when profile.DirKey changes, so ask for it on every use and do not keep it. A registry that is
+// rebuilt loses the names set with profile.Registry.SetIgnoredEnvVars, so call it on each registry obtained here,
+// before the first profile is loaded. It fails if the directory is not set or not absolute, or if the engine does not
+// support profiles.
 func GetProfileRegistry(engine Engine) (profile.Registry, error) {
 	provider, ok := engine.(profileRegistryProvider)
 	if !ok {
@@ -783,11 +797,19 @@ func GetProfileRegistry(engine Engine) (profile.Registry, error) {
 func (e *EngineImpl) profileRegistry() (profile.Registry, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	dir := e.config.GetString(profile.DirKey)
+	value, dirErr := e.config.GetWithError(profile.DirKey)
+	dir, _ := value.(string) //nolint:errcheck // a missing or non-string value is rejected by the registry as not set
+	if dirErr != nil {
+		return nil, cli.NewConfigProfileDirectoryInvalidError(
+			fmt.Sprintf("The profile directory is not set and has no default: %v. Set %s to an absolute path.", dirErr, profile.DirKey),
+			snyk_errors.WithCause(dirErr),
+		)
+	}
 	if e.profiles != nil && e.profilesDir == dir {
 		return e.profiles, nil
 	}
-	registry, err := profile.NewFileRegistry(dir, e.config, profile.WithLogger(e.logger))
+	opts := []profile.FileRegistryOption{profile.WithLogger(e.logger)}
+	registry, err := profile.NewFileRegistry(dir, e.config, opts...)
 	if err != nil {
 		return nil, err
 	}

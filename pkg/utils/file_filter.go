@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,12 +28,14 @@ import (
 const (
 	FF_FILE_FILTER_METACHARACTER_FIX   string = "internal_snyk_file_filter_metacharacter_fix_enabled"   // FF_FILE_FILTER_METACHARACTER_FIX (boolean) enables the fix for ignore rules and paths containing regex metacharacters
 	FF_GITIGNORE_RESPECT_TRACKED_FILES string = "internal_snyk_gitignore_respect_tracked_files_enabled" // FF_GITIGNORE_RESPECT_TRACKED_FILES (boolean) enables tracked-file-aware .gitignore filtering (CLI-1411)
+	FF_FILE_FILTER_GIT_SEMANTICS       string = "internal_snyk_file_filter_git_semantics_enabled"       // FF_FILE_FILTER_GIT_SEMANTICS (boolean, on unless set to false) makes the file filter skip .git folders and keeps negations from re-including files inside excluded folders, as git does
 )
 
 // by default, all rules are valid
 var defaultInvalidRules = []string{}
 
 const gitIgnoreGlobPrefix = "#gitignore:"
+const gitFolderName = ".git"
 
 type FileFilter struct {
 	path            string
@@ -92,6 +95,7 @@ const (
 	// Record feature flags alongside the variant so consumers need not decode its name.
 	metricFeatureMetacharFix  = "feature.metaCharFix"    // whether FF_FILE_FILTER_METACHARACTER_FIX applied to the run
 	metricFeatureTrackedFiles = "feature.includeTracked" // whether FF_GITIGNORE_RESPECT_TRACKED_FILES applied to the run
+	metricFeatureGitSemantics = "feature.gitSemantics"   // whether FF_FILE_FILTER_GIT_SEMANTICS applied to the run
 )
 
 type FileFilterOption func(*FileFilter) error
@@ -148,6 +152,7 @@ func (fw *FileFilter) metricVariant() string {
 
 	metacharacterFix := fw.config.GetBool(FF_FILE_FILTER_METACHARACTER_FIX)
 	respectTrackedFiles := fw.config.GetBool(FF_GITIGNORE_RESPECT_TRACKED_FILES)
+	gitSemantics := fw.gitSemantics()
 
 	var variant string
 	switch {
@@ -163,8 +168,19 @@ func (fw *FileFilter) metricVariant() string {
 
 	fw.recordBool(variant, metricFeatureMetacharFix, func() bool { return metacharacterFix })
 	fw.recordBool(variant, metricFeatureTrackedFiles, func() bool { return respectTrackedFiles })
+	fw.recordBool(variant, metricFeatureGitSemantics, func() bool { return gitSemantics })
 
 	return variant
+}
+
+// gitSemantics reports FF_FILE_FILTER_GIT_SEMANTICS, which is on unless the configuration sets it. A configuration
+// that skipped the default functions, like the one NewFileFilter creates, has no value and does not read environment
+// variables, so there the flag can only be turned off by setting the key explicitly.
+func (fw *FileFilter) gitSemantics() bool {
+	if fw.config.Get(FF_FILE_FILTER_GIT_SEMANTICS) == nil {
+		return true
+	}
+	return fw.config.GetBool(FF_FILE_FILTER_GIT_SEMANTICS)
 }
 
 // Avoid computing metrics when no recorder is configured.
@@ -187,7 +203,8 @@ func buildMetricKey(variant, key string) string {
 	return fmt.Sprintf("%s.%s.%s", metricPrefix, variant, key)
 }
 
-// NewFileFilter creates a FileFilter rooted at path. Without WithConfig, feature flags default to disabled (legacy).
+// NewFileFilter creates a FileFilter rooted at path. Without WithConfig, FF_FILE_FILTER_METACHARACTER_FIX and
+// FF_GITIGNORE_RESPECT_TRACKED_FILES default to disabled (legacy) and FF_FILE_FILTER_GIT_SEMANTICS to enabled.
 func NewFileFilter(path string, logger *zerolog.Logger, options ...FileFilterOption) *FileFilter {
 	filter := &FileFilter{
 		path:            path,
@@ -215,15 +232,28 @@ func NewFileFilterFromConfig(path string, logger *zerolog.Logger, config configu
 	return NewFileFilter(path, logger, allOptions...)
 }
 
-// GetAllFiles traverses a given dir path and fetches all filesToFilter in the directory
+// GetAllFiles traverses a given dir path and fetches all filesToFilter in the directory.
+// Symlinks are never followed or returned, because the file they point to may be outside the directory.
+// With FF_FILE_FILTER_GIT_SEMANTICS, folders named .git are not entered.
 func (fw *FileFilter) GetAllFiles() chan string {
 	var filesCh = make(chan string)
 	go func() {
 		defer close(filesCh)
 
+		gitSemantics := fw.gitSemantics()
 		err := filepath.WalkDir(fw.path, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
+			}
+
+			if d.Type()&fs.ModeSymlink != 0 {
+				// WalkDir does not enter symlinks and treats them differently: SkipDir on a symlink would skip
+				// the rest of its parent folder, so return nil.
+				return nil
+			}
+
+			if gitSemantics && d.IsDir() && d.Name() == gitFolderName {
+				return filepath.SkipDir
 			}
 
 			if !d.IsDir() {
@@ -240,7 +270,8 @@ func (fw *FileFilter) GetAllFiles() chan string {
 	return filesCh
 }
 
-// GetRules builds a list of glob patterns that can be used to filter filesToFilter
+// GetRules builds a list of glob patterns that can be used to filter filesToFilter.
+// Rule files that are symlinks are never read, as GetAllFiles does not return them.
 func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 	variant := fw.metricVariant()
 	start := time.Now()
@@ -272,66 +303,68 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 	return rules, nil
 }
 
-// GetFilteredFiles returns a filtered channel of filepaths from a given channel of filespaths and glob patterns to filter on
+// GetFilteredFiles returns a filtered channel of filepaths from a given channel of filespaths and glob patterns to filter on.
+// With FF_FILE_FILTER_GIT_SEMANTICS, which is on unless the configuration sets it to false, a file inside an excluded
+// folder below the FileFilter's path is filtered out even if a later negation matches it, as in git, and paths with a
+// .git element are filtered out whatever the rules say. Symlinks, and files inside a symlinked folder below the
+// FileFilter's path, are always filtered out.
 func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan string {
 	var filteredFilesCh = make(chan string)
 
 	go func() {
-		ctx := context.Background()
-		availableThreads := semaphore.NewWeighted(fw.max_threads)
-		variant := fw.metricVariant()
 		start := time.Now()
-		var resolvedFileCount atomic.Int64
-		candidateFileCount := 0
-
-		defer close(filteredFilesCh)
 
 		// Building the predicate is part of the run: with FF_GITIGNORE_RESPECT_TRACKED_FILES it
 		// opens the repository and reads the git index, so it is timed alongside the filtering.
-		var isFileExcluded func(string) bool
-		if fw.config.GetBool(FF_GITIGNORE_RESPECT_TRACKED_FILES) {
-			isFileExcluded = fw.trackedFileExclusionPredicate(globs)
-		} else {
-			globPatternMatcher := gitignore.CompileIgnoreLines(globs...)
-			isFileExcluded = func(filePath string) bool {
-				return globPatternMatcher.MatchesPath(filePath)
-			}
-		}
+		folders := fw.newFolderExclusions(globs)
 
-		// iterate the filesToFilter channel
-		for file := range filesCh {
-			candidateFileCount++
-			err := availableThreads.Acquire(ctx, 1)
-			if err != nil {
-				fw.logger.Err(err).Msg("failed to limit threads")
-			}
-			go func(f string) {
-				defer availableThreads.Release(1)
-				// filesToFilter that do not match the glob pattern are filtered
-				if !isFileExcluded(f) {
-					filteredFilesCh <- f
-					resolvedFileCount.Add(1)
-				}
-			}(file)
-		}
-
-		// wait until the last thread is done
-		err := availableThreads.Acquire(ctx, fw.max_threads)
-		if err != nil {
-			fw.logger.Err(err).Msg("failed to wait for all threads")
-		}
-
-		// Record metrics
-		fw.recordSumLazy(variant, metricFilterInputFileCount, func() int {
-			return candidateFileCount
-		})
-		fw.recordSumLazy(variant, metricFilterOutputFileCount, func() int {
-			return int(resolvedFileCount.Load())
-		})
-		fw.recordSumLazy(variant, metricFilterDurationMs, func() int { return int(time.Since(start).Milliseconds()) })
+		var matching sync.WaitGroup
+		defer close(filteredFilesCh)
+		defer matching.Wait()
+		fw.filterFiles(folders.matchAhead(filesCh, fw.max_threads, &matching), folders.isExcluded, filteredFilesCh, start)
 	}()
 
 	return filteredFilesCh
+}
+
+// filterFiles consumes files from filesCh, filters them using isExcluded, and sends
+// non-excluded files to filteredFilesCh. It records metrics.
+func (fw *FileFilter) filterFiles(filesCh <-chan string, isExcluded func(string) bool, filteredFilesCh chan<- string, start time.Time) {
+	ctx := context.Background()
+	availableThreads := semaphore.NewWeighted(fw.max_threads)
+	variant := fw.metricVariant()
+	var resolvedFileCount atomic.Int64
+	candidateFileCount := 0
+
+	for file := range filesCh {
+		candidateFileCount++
+		err := availableThreads.Acquire(ctx, 1)
+		if err != nil {
+			fw.logger.Err(err).Msg("failed to limit threads")
+		}
+		go func(f string) {
+			defer availableThreads.Release(1)
+			if !isExcluded(f) {
+				filteredFilesCh <- f
+				resolvedFileCount.Add(1)
+			}
+		}(file)
+	}
+
+	// wait until the last thread is done
+	err := availableThreads.Acquire(ctx, fw.max_threads)
+	if err != nil {
+		fw.logger.Err(err).Msg("failed to wait for all threads")
+	}
+
+	// Record metrics
+	fw.recordSumLazy(variant, metricFilterInputFileCount, func() int {
+		return candidateFileCount
+	})
+	fw.recordSumLazy(variant, metricFilterOutputFileCount, func() int {
+		return int(resolvedFileCount.Load())
+	})
+	fw.recordSumLazy(variant, metricFilterDurationMs, func() int { return int(time.Since(start).Milliseconds()) })
 }
 
 // buildGlobs iterates a list of ignore filesToFilter and returns a list of glob patterns that can be used to test for ignored filesToFilter
@@ -342,6 +375,7 @@ func (fw *FileFilter) buildGlobs(ignoreFiles []string) ([]string, error) {
 
 	enableMetacharacterFix := fw.config.GetBool(FF_FILE_FILTER_METACHARACTER_FIX)
 	respectGitIgnoreTrackedFiles := fw.config.GetBool(FF_GITIGNORE_RESPECT_TRACKED_FILES)
+	gitSemantics := fw.gitSemantics()
 
 	var globs = make([]string, 0)
 	for _, ignoreFile := range ignoreFiles {
@@ -352,10 +386,10 @@ func (fw *FileFilter) buildGlobs(ignoreFiles []string) ([]string, error) {
 		}
 
 		if filepath.Base(ignoreFile) == ".snyk" { // .snyk files are yaml files and should be parsed differently
-			parsedRules := fw.parseDotSnykFile(content, filepath.Dir(ignoreFile), enableMetacharacterFix)
+			parsedRules := fw.parseDotSnykFile(content, filepath.Dir(ignoreFile), enableMetacharacterFix, gitSemantics)
 			globs = append(globs, parsedRules...)
 		} else { // .gitignore, .dcignore, etc. are just a list of ignore rules
-			parsedRules := parseIgnoreFile(content, filepath.Dir(ignoreFile), enableMetacharacterFix)
+			parsedRules := parseIgnoreFile(content, filepath.Dir(ignoreFile), enableMetacharacterFix, gitSemantics)
 			if filepath.Base(ignoreFile) == ".gitignore" && respectGitIgnoreTrackedFiles {
 				for i, rule := range parsedRules {
 					parsedRules[i] = gitIgnoreGlobPrefix + rule
@@ -368,80 +402,179 @@ func (fw *FileFilter) buildGlobs(ignoreFiles []string) ([]string, error) {
 	return globs, nil
 }
 
-// trackedFileExclusionPredicate builds the exclusion predicate used when
-// FF_GITIGNORE_RESPECT_TRACKED_FILES is enabled. keptCount is incremented for every file that a
-// .gitignore rule would have excluded but that is kept because git tracks it, i.e. it is
-// exempted from the .gitignore rule and not excluded by any other rule (e.g. a .snyk or
-// .dcignore rule).
-func (fw *FileFilter) trackedFileExclusionPredicate(globs []string) func(string) bool {
+type trackedFiles struct {
+	repoRoot string
+	paths    map[string]bool
+}
+
+// ruleMatcher pairs the compiled rules with their negated rules, the only rules that can re-include
+// a file below an excluded folder.
+type ruleMatcher struct {
+	rules     *gitignore.GitIgnore
+	negations *gitignore.GitIgnore // nil when no rule is negated
+}
+
+// compileRuleMatcher returns a ruleMatcher containing rules - all globs compiled; and negations - the "!" globs
+// compiled plus a leading "*" (to match every path), so that negations.MatchesPath(f) is false iff a "!" glob
+// matches f. negations is nil if there are no "!" globs. Negated globs are detected as go-gitignore does.
+func compileRuleMatcher(globs []string) ruleMatcher {
+	rules := gitignore.CompileIgnoreLines(globs...)
+
+	var negated []string
+	for _, glob := range globs {
+		line := strings.TrimRight(glob, "\r")
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		// go-gitignore trims leading spaces before looking for "!", even though git does not.
+		if strings.HasPrefix(strings.TrimLeft(line, " "), "!") {
+			negated = append(negated, glob)
+		}
+	}
+
+	var negations *gitignore.GitIgnore
+	if len(negated) > 0 {
+		negations = gitignore.CompileIgnoreLines(append([]string{"*"}, negated...)...)
+	}
+
+	return ruleMatcher{rules: rules, negations: negations}
+}
+
+// potentiallyReincluded reports whether file, inside an excluded folder, may be re-included by a negation rule.
+// Only needed when FF_FILE_FILTER_GIT_SEMANTICS is false; otherwise nothing can re-include it.
+//
+// go-gitignore compiled patterns always end in "(|/.*)$" or "/(|.*)$", so a non-negated pattern that
+// matches a folder also matches every path below it, and only a negation can re-include the file.
+func (m ruleMatcher) potentiallyReincluded(file string) bool {
+	if strings.ContainsRune(file, '\n') {
+		// "." in the compiled patterns does not match a newline, so we can't confidently say nothing re-includes it.
+		// Leave it to the full matcher.
+		return true
+	}
+	if m.negations == nil {
+		return false
+	}
+	return !m.negations.MatchesPath(filepath.ToSlash(file))
+}
+
+// exclusionPredicate decides whether a file is excluded. Tracked files are matched against other,
+// which leaves out .gitignore rules, when FF_GITIGNORE_RESPECT_TRACKED_FILES applies.
+type exclusionPredicate struct {
+	all          ruleMatcher
+	other        ruleMatcher
+	tracked      *trackedFiles // nil when tracked files are matched like any other file
+	gitSemantics bool          // FF_FILE_FILTER_GIT_SEMANTICS
+}
+
+// newExclusionPredicate builds the predicate GetFilteredFiles applies. With
+// FF_GITIGNORE_RESPECT_TRACKED_FILES, .gitignore rules are exempt for files git tracks.
+func (fw *FileFilter) newExclusionPredicate(globs []string) *exclusionPredicate {
+	gitSemantics := fw.gitSemantics()
+	if !fw.config.GetBool(FF_GITIGNORE_RESPECT_TRACKED_FILES) {
+		return &exclusionPredicate{all: compileRuleMatcher(globs), gitSemantics: gitSemantics}
+	}
+
 	allGlobs := make([]string, 0, len(globs))
 	hasGitignoreGlobs := false
-
 	for _, glob := range globs {
 		if gitignoreGlob, ok := strings.CutPrefix(glob, gitIgnoreGlobPrefix); ok {
 			allGlobs = append(allGlobs, gitignoreGlob)
 			hasGitignoreGlobs = true
 			continue
 		}
-
 		allGlobs = append(allGlobs, glob)
 	}
 
-	otherMatcher := gitignore.CompileIgnoreLines(globs...)
-
-	allMatcher := gitignore.CompileIgnoreLines(allGlobs...)
-	defaultPredicate := func(file string) bool {
-		return allMatcher.MatchesPath(filepath.ToSlash(file))
-	}
+	p := &exclusionPredicate{all: compileRuleMatcher(allGlobs), gitSemantics: gitSemantics}
 
 	if !hasGitignoreGlobs {
-		return defaultPredicate
+		return p
 	}
 
+	tracked := fw.readTrackedFiles()
+	if tracked == nil {
+		return p
+	}
+
+	p.other = compileRuleMatcher(globs)
+	p.tracked = tracked
+	return p
+}
+
+func (p *exclusionPredicate) isTracked(file string) bool {
+	if p.tracked == nil {
+		return false
+	}
+	relativePath, err := filepath.Rel(p.tracked.repoRoot, file)
+	if err != nil {
+		return false
+	}
+	return p.tracked.paths[filepath.ToSlash(relativePath)]
+}
+
+func (p *exclusionPredicate) matcherFor(file string) ruleMatcher {
+	if p.isTracked(file) {
+		return p.other
+	}
+	return p.all
+}
+
+func (p *exclusionPredicate) isExcluded(file string) bool {
+	return p.matcherFor(file).rules.MatchesPath(filepath.ToSlash(file))
+}
+
+func (p *exclusionPredicate) folderState(dir string, parent excludedFolder) excludedFolder {
+	slashDir := filepath.ToSlash(dir)
+	return excludedFolder{
+		byAll:   parent.byAll || p.all.rules.MatchesPath(slashDir),
+		byOther: p.tracked != nil && (parent.byOther || p.other.rules.MatchesPath(slashDir)),
+	}
+}
+
+func (p *exclusionPredicate) excludedByFolder(file string, folder excludedFolder) bool {
+	if !folder.byAll && !folder.byOther {
+		return false
+	}
+	matcher, excluded := p.all, folder.byAll
+	if p.isTracked(file) {
+		matcher, excluded = p.other, folder.byOther
+	}
+	return excluded && (p.gitSemantics || !matcher.potentiallyReincluded(file))
+}
+
+func (fw *FileFilter) readTrackedFiles() *trackedFiles {
 	repo, err := git.PlainOpenWithOptions(fw.path, &git.PlainOpenOptions{
 		DetectDotGit: true,
 	})
 	if err != nil {
 		fw.logger.Debug().Msgf("failed to open git repository: %v", err)
-		return defaultPredicate
+		return nil
 	}
 
 	worktree, err := repo.Worktree()
 	if err != nil {
 		fw.logger.Debug().Msgf("failed to get worktree: %v", err)
-		return defaultPredicate
+		return nil
 	}
 
 	gitIndex, err := repo.Storer.Index()
 	if err != nil {
 		fw.logger.Debug().Msgf("failed to get git index: %v", err)
-		return defaultPredicate
+		return nil
 	}
 
 	repoRoot, err := matchingRepositoryRoot(fw.path, worktree.Filesystem.Root())
 	if err != nil {
 		fw.logger.Debug().Msgf("failed to resolve git repository root: %v", err)
-		return defaultPredicate
+		return nil
 	}
 
-	trackedFiles := make(map[string]bool, len(gitIndex.Entries))
+	paths := make(map[string]bool, len(gitIndex.Entries))
 	for _, entry := range gitIndex.Entries {
-		trackedFiles[entry.Name] = true
+		paths[entry.Name] = true
 	}
 
-	return func(file string) bool {
-		normalizedPath := filepath.ToSlash(file)
-		relativePath, err := filepath.Rel(repoRoot, file)
-		if err != nil {
-			return allMatcher.MatchesPath(normalizedPath)
-		}
-
-		if trackedFiles[filepath.ToSlash(relativePath)] {
-			return otherMatcher.MatchesPath(normalizedPath)
-		}
-
-		return allMatcher.MatchesPath(normalizedPath)
-	}
+	return &trackedFiles{repoRoot: repoRoot, paths: paths}
 }
 
 func matchingRepositoryRoot(scanRoot, worktreeRoot string) (string, error) {
@@ -469,7 +602,7 @@ func matchingRepositoryRoot(scanRoot, worktreeRoot string) (string, error) {
 }
 
 // parseDotSnykFile builds a list of glob patterns from a given .snyk style file
-func (fw *FileFilter) parseDotSnykFile(content []byte, filePath string, enableMetacharacterFix bool) []string {
+func (fw *FileFilter) parseDotSnykFile(content []byte, filePath string, enableMetacharacterFix bool, gitSemantics bool) []string {
 	var rules DotSnykRule
 	err := yaml.Unmarshal(content, &rules)
 	if err != nil {
@@ -516,7 +649,7 @@ func (fw *FileFilter) parseDotSnykFile(content []byte, filePath string, enableMe
 			continue
 		}
 
-		globs = append(globs, parseIgnoreRuleToGlobs(rule.Path, filePath, defaultInvalidRules, enableMetacharacterFix)...)
+		globs = append(globs, parseIgnoreRuleToGlobs(rule.Path, filePath, defaultInvalidRules, enableMetacharacterFix, gitSemantics)...)
 	}
 	return globs
 }
@@ -622,7 +755,7 @@ func parseExpireTime(expiresStr string) (time.Time, error) {
 }
 
 // parseIgnoreFile builds a list of glob patterns from a given .gitignore style file.
-func parseIgnoreFile(content []byte, filePath string, enableMetacharacterFix bool) []string {
+func parseIgnoreFile(content []byte, filePath string, enableMetacharacterFix bool, gitSemantics bool) []string {
 	var ignores []string
 	lines := strings.Split(string(content), "\n")
 
@@ -633,7 +766,7 @@ func parseIgnoreFile(content []byte, filePath string, enableMetacharacterFix boo
 		if strings.HasPrefix(line, "#") || strings.TrimSpace(line) == "" {
 			continue
 		}
-		globs := parseIgnoreRuleToGlobs(line, filePath, invalidRules, enableMetacharacterFix)
+		globs := parseIgnoreRuleToGlobs(line, filePath, invalidRules, enableMetacharacterFix, gitSemantics)
 		ignores = append(ignores, globs...)
 	}
 	return ignores
@@ -698,12 +831,21 @@ func joinGlob(parts ...string) string {
 
 // parseIgnoreRuleToGlobs contains the business logic to build glob patterns from a given ignore file
 // we try to implement the same logic as gitignore pattern format - https://git-scm.com/docs/gitignore#_pattern_format
-func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string, enableMetacharacterFix bool) (globs []string) {
+func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string, enableMetacharacterFix bool, gitSemantics bool) (globs []string) {
 	// Mappings from .gitignore format to glob format:
 	// `/foo/` => `/foo/**` (meaning: Ignore root (not sub) foo dir and its paths underneath.)
 	// `/foo`	=> `/foo/**`, `/foo` (meaning: Ignore root (not sub) file and dir and its paths underneath.)
 	// `foo/` => `**/foo/**` (meaning: Ignore (root/sub) foo dirs and their paths underneath.)
+	// `foo/**` => `**/foo/*/**`, `**/foo/**` without FF_FILE_FILTER_GIT_SEMANTICS (meaning: Ignore the paths underneath (root/sub) foo dirs.)
 	// `foo` => `**/foo/**`, `foo` (meaning: Ignore (root/sub) foo filesToFilter and dirs and their paths underneath.)
+
+	if gitSemantics {
+		rule = trimTrailingWhitespace(rule)
+		// An empty rule or a negation of nothing would otherwise match everything.
+		if rule == "" || rule == "!" {
+			return globs
+		}
+	}
 
 	// If a rule is invalid, we skip it
 	if slices.Contains(invalidRules, strings.TrimSpace(rule)) {
@@ -711,7 +853,7 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 	}
 
 	if !enableMetacharacterFix {
-		return parseIgnoreRuleToGlobsLegacy(rule, filePath)
+		return parseIgnoreRuleToGlobsLegacy(rule, filePath, gitSemantics)
 	}
 
 	prefix := ""
@@ -740,6 +882,8 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 	endingSlash := strings.HasSuffix(rule, slash)
 	endingGlobstar := strings.HasSuffix(rule, all)
 
+	rule = gitSemanticsGlobstar(rule, gitSemantics)
+
 	if startingSlash || startingGlobstar {
 		// case `/foo/`, `/foo` => `{baseDir}/foo/**`
 		// case `**/foo/`, `**/foo` => `{baseDir}/**/foo/**`
@@ -749,8 +893,10 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 		}
 		// case `/foo` => `{baseDir}/foo`
 		// case `**/foo` => `{baseDir}/**/foo`
-		// case `/foo/**` => `{baseDir}/foo/**`
-		// case `**/foo/**` => `{baseDir}/**/foo/**`
+		// case `/foo/**` => `{baseDir}/foo/**` (git semantics off)
+		// case `/foo/*/**` => `{baseDir}/foo/*/**` (git semantics on, rewritten prior)
+		// case `**/foo/**` => `{baseDir}/**/foo/**` (git semantics off)
+		// case `**/foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := prefix + joinGlob(baseDir, escapeIgnoreRuleMetaChars(rule))
 			globs = append(globs, glob)
@@ -762,7 +908,8 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 			globs = append(globs, glob)
 		}
 		// case `foo` => `{baseDir}/**/foo`
-		// case `foo/**` => `{baseDir}/**/foo/**`
+		// case `foo/**` => `{baseDir}/**/foo/**` (git semantics off)
+		// case `foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := prefix + joinGlob(baseDir, all, escapeIgnoreRuleMetaChars(rule))
 			globs = append(globs, glob)
@@ -771,8 +918,31 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 	return globs
 }
 
+// trimTrailingWhitespace removes what git ignores at the end of a rule: one "\r", then trailing spaces unless
+// the last one is escaped with a backslash. It has to run before the rule is classified by its suffix.
+func trimTrailingWhitespace(rule string) string {
+	rule = strings.TrimSuffix(rule, "\r")
+	trimmed := strings.TrimRight(rule, " ")
+	trailingBackslashes := len(trimmed) - len(strings.TrimRight(trimmed, `\`))
+	if trimmed != rule && trailingBackslashes%2 == 1 {
+		return trimmed + " "
+	}
+	return trimmed
+}
+
+// gitSemanticsGlobstar rewrites a rule ending in /** to match only what is inside a folder, not the folder itself.
+// That keeps the folder from being pruned, so a later negation can re-include a file inside it.
+func gitSemanticsGlobstar(rule string, gitSemantics bool) string {
+	const all = "**"
+	const slash = "/"
+	if gitSemantics && (rule == all || strings.HasSuffix(rule, slash+all)) {
+		return strings.TrimSuffix(rule, all) + "*" + slash + all
+	}
+	return rule
+}
+
 // parseIgnoreRuleToGlobsLegacy to be removed in future releases.
-func parseIgnoreRuleToGlobsLegacy(rule string, filePath string) (globs []string) {
+func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics bool) (globs []string) {
 	prefix := ""
 	const negation = "!"
 	const slash = "/"
@@ -794,6 +964,8 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string) (globs []string)
 	endingSlash := strings.HasSuffix(rule, slash)
 	endingGlobstar := strings.HasSuffix(rule, all)
 
+	rule = gitSemanticsGlobstar(rule, gitSemantics)
+
 	if startingSlash || startingGlobstar {
 		// case `/foo/`, `/foo` => `{baseDir}/foo/**`
 		// case `**/foo/`, `**/foo` => `{baseDir}/**/foo/**`
@@ -803,8 +975,10 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string) (globs []string)
 		}
 		// case `/foo` => `{baseDir}/foo`
 		// case `**/foo` => `{baseDir}/**/foo`
-		// case `/foo/**` => `{baseDir}/foo/**`
-		// case `**/foo/**` => `{baseDir}/**/foo/**`
+		// case `/foo/**` => `{baseDir}/foo/**` (git semantics off)
+		// case `/foo/*/**` => `{baseDir}/foo/*/**` (git semantics on, rewritten prior)
+		// case `**/foo/**` => `{baseDir}/**/foo/**` (git semantics off)
+		// case `**/foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := filepath.ToSlash(prefix + filepath.Join(baseDir, rule))
 			globs = append(globs, escapeSpecialGlobCharsLegacy(glob))
@@ -816,7 +990,8 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string) (globs []string)
 			globs = append(globs, escapeSpecialGlobCharsLegacy(glob))
 		}
 		// case `foo` => `{baseDir}/**/foo`
-		// case `foo/**` => `{baseDir}/**/foo/**`
+		// case `foo/**` => `{baseDir}/**/foo/**` (git semantics off)
+		// case `foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := filepath.ToSlash(prefix + filepath.Join(baseDir, all, rule))
 			globs = append(globs, escapeSpecialGlobCharsLegacy(glob))
