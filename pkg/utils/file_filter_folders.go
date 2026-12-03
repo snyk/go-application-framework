@@ -26,6 +26,7 @@ type folderExclusions struct {
 	filter     *FileFilter
 	mu         sync.Mutex
 	folders    map[string]func() excludedFolder
+	reported   sync.Map // skipped symlinks this run has reported
 }
 
 func (fw *FileFilter) newFolderExclusions(root string, rules []string) *folderExclusions {
@@ -86,7 +87,7 @@ func (e *folderExclusions) excludedByFolder(file string) bool {
 	if folder.linked != "" {
 		// Reported here, not where the folder is memoized, so the handler never runs inside a sync.Once that
 		// other workers wait on. One report for the topmost symlinked folder stands for every file below it.
-		e.filter.reportSkippedSymlink(filepath.FromSlash(folder.linked))
+		e.reportSkippedSymlink(filepath.FromSlash(folder.linked))
 		return true
 	}
 	return e.predicate.excludedByFolder(file, folder)
@@ -102,8 +103,14 @@ func (e *folderExclusions) isExcluded(file string) bool {
 	if !isSymlink(file) {
 		return false
 	}
-	e.filter.reportSkippedSymlink(file)
+	e.reportSkippedSymlink(file)
 	return true
+}
+
+func (e *folderExclusions) reportSkippedSymlink(path string) {
+	if _, reported := e.reported.LoadOrStore(filepath.Clean(path), struct{}{}); !reported {
+		e.filter.reportSkippedSymlink(path)
+	}
 }
 
 // inGitFolder reports whether a path element of slashPath is .git.

@@ -60,7 +60,7 @@ func readAndTranscode(path, name string, transcode ContentTranscoder) ([]byte, e
 		return nil, err
 	}
 	if current.Mode()&os.ModeSymlink != 0 {
-		return nil, uploadrevision.NewSymlinkError(name)
+		return nil, &utils.SymlinkError{Path: path}
 	}
 	if !current.Mode().IsRegular() {
 		return nil, uploadrevision.NewSpecialFileError(name, current.Mode())
@@ -151,7 +151,7 @@ func createUploadFile(
 	}
 
 	if info.Mode()&os.ModeSymlink != 0 {
-		return uploadrevision.UploadFile{}, &SkippedFile{Path: relPath, Reason: uploadrevision.NewSymlinkError(relPath)}
+		return uploadrevision.UploadFile{}, &SkippedFile{Path: relPath, Reason: &utils.SymlinkError{Path: path}}
 	}
 
 	// Reading a device file would never return, so this has to be decided before the read.
