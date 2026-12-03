@@ -33,9 +33,10 @@ type scopedGlob struct {
 	scopeIndex int // index into scopes, -1 when the glob can match any path
 }
 
-// globLiteralEnd lists the characters at which a glob stops being matched literally by go-gitignore: glob
-// syntax, escapes, regex metacharacters it passes through, and U+FFFD, which also matches invalid UTF-8.
-const globLiteralEnd = `*?[\+()}$^` + "\uFFFD"
+// literalPrefixTerminators lists the characters that end the literal prefix of a glob, i.e. the part that
+// go-gitignore matches character by character: glob syntax, escapes, regex metacharacters it passes
+// through, and U+FFFD, which also matches invalid UTF-8.
+const literalPrefixTerminators = `*?[\+()}$^` + "\uFFFD"
 
 func newScopedMatcher(globs []string) *scopedMatcher {
 	m := &scopedMatcher{
@@ -69,12 +70,14 @@ func newScopedMatcher(globs []string) *scopedMatcher {
 	return m
 }
 
-// globPattern trims glob as go-gitignore does before it compiles a line. Comments give an empty pattern.
+// globPattern trims glob as go-gitignore does before it compiles a line, even where git does not, so that
+// negation and scopes follow what the library matches. Comments give an empty pattern.
 func globPattern(glob string) (pattern string, negated bool) {
 	pattern = strings.TrimRight(glob, "\r")
 	if strings.HasPrefix(pattern, "#") {
 		return "", false
 	}
+	// go-gitignore trims leading spaces before looking for "!", although git keeps them.
 	return strings.CutPrefix(strings.Trim(pattern, " "), "!")
 }
 
@@ -91,7 +94,7 @@ func scopeOfGlob(glob string) string {
 		return ""
 	}
 
-	literalEnd := strings.IndexAny(pattern, globLiteralEnd)
+	literalEnd := strings.IndexAny(pattern, literalPrefixTerminators)
 	if literalEnd == -1 {
 		literalEnd = len(pattern)
 	}
