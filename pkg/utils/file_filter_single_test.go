@@ -152,7 +152,7 @@ func TestIsFileAllowed_SymlinkedFile(t *testing.T) {
 					assert.False(t, allowed)
 				}
 			}
-			skipped.requireReportedOnce(t, link, broken)
+			skipped.requireReportedOnce(t, link, link, broken, broken)
 		})
 	}
 }
