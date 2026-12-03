@@ -78,7 +78,12 @@ func TestScopedMatcher_MatchesPlainGitignore(t *testing.T) {
 	assert.Equal(t, []string{"repo/a", ".java"}, actual.globs[4].required) // "/**/" in globs[4] compiles to "(/|/.+/)"
 	assert.Nil(t, actual.globs[14].regexp(), "go-gitignore drops globs[14], which does not compile")
 	assert.Nil(t, actual.globs[14].required)
-	assert.Equal(t, []int{0, 1, 2, 3, 8, 9, 11, 12, 13, 14}, actual.globIndicesFor("/repo/main/"), "unscoped globs and globs scoped to /repo/")
+	applicable := actual.globsFor("/repo/main/")
+	expectedIndices := []int{0, 1, 2, 3, 8, 9, 11, 12, 13, 14}
+	require.Len(t, applicable, len(expectedIndices), "unscoped globs and globs scoped to /repo/")
+	for i, index := range expectedIndices {
+		assert.Same(t, &actual.globs[index], applicable[i])
+	}
 
 	for path, want := range paths {
 		t.Run(path, func(t *testing.T) {
