@@ -7,24 +7,16 @@ import (
 	"slices"
 )
 
-// IsFileAllowed reports whether the rules allow the file that is the FileFilter's path, without walking any
-// folder, for single-file callers such as an editor's file-changed event. It is a point-in-time check, as the
-// file may change after the call, and safe for concurrent use.
+// IsFileAllowed reports whether the rules allow the file at the FileFilter's path, without walking a folder.
+// The rule files named in ruleFiles apply from the file's folder up to the folder that contains .git, or only in
+// the file's folder without a .git. As in GetRules, a name that is not a plain file name never matches, and the
+// default rules and options apply. Nearer rules take precedence and globs come first, as with GetFilteredFiles.
 //
-// The rule files named in ruleFiles apply from the file's folder and every folder above it, up to and including
-// the folder that contains .git, the boundary. Without a .git, only the file's folder applies. The FileFilter cannot
-// tell where such a project starts, so a rule file in a folder above, such as the project's root .snyk, is not applied.
-// Rules nearer to the file take precedence; globs come first, as with GetFilteredFiles. WithConfig flags,
-// WithDotSnykSections and the default rules apply as in GetRules. FF_GITIGNORE_RESPECT_TRACKED_FILES makes a call
-// with .gitignore rules open the repository and read the git index.
-//
-// Symlinks are never followed. A path that is itself a symlink, also a broken one, returns a *SymlinkError with
-// its absolute path. Rule files that are symlinks or not regular files are skipped. The boundary folder, or the
-// file's own folder without a .git, and the folders above it may be symlinks, although GetFilteredFiles would
-// reject such a root; a symlinked project root that contains .git is a boundary itself, so its files are judged by
-// its rules. A file below a symlinked folder below the boundary is not allowed. Skipped symlinks are reported by
-// absolute path, once per FileFilter, see WithSkippedPathHandler. The path is made absolute first, resolving ".."
-// lexically. It returns an error if the path cannot be stat'ed or is a directory, or if a rule file cannot be read.
+// The path is made absolute, resolving ".." lexically. A path that is a symlink returns a *SymlinkError, rule files
+// that are symlinks are skipped, and a file below a symlinked folder below the boundary is not allowed. The boundary
+// and the folders above it may be symlinks, which without a .git means every folder in the file's path. Skipped
+// symlinks are reported on every call, see WithSkippedPathHandler. It returns an error if the path cannot be stat'ed
+// or is a directory, or if a rule file cannot be read.
 func (fw *FileFilter) IsFileAllowed(ruleFiles []string, globs []string) (bool, error) {
 	defer fw.flushSkippedSymlinkCount()
 	file, err := filepath.Abs(fw.path)
@@ -44,6 +36,7 @@ func (fw *FileFilter) IsFileAllowed(ruleFiles []string, globs []string) (bool, e
 	}
 	root, dirs := ruleFolders(filepath.Dir(file))
 	rootIndex, names := slices.Index(dirs, root), slices.Sorted(slices.Values(ruleFiles))
+	names = slices.DeleteFunc(names, func(name string) bool { return filepath.Base(name) != name })
 	var ruleFilePaths []string
 	for i, dir := range dirs {
 		if i > rootIndex && isSymlink(dir) {
