@@ -30,8 +30,10 @@ import (
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-// scopedMatcher must match go-gitignore exactly. The comparison tests in file_filter_scopes_test.go check
-// this port against the go-gitignore version in go.mod.
+// The literal prefilter in file_filter_scopes.go needs each glob's regular expression, and go-gitignore
+// does not expose it. scopedMatcher must match go-gitignore exactly, so every go-gitignore bump in go.mod
+// needs getPatternFromLine re-ported here, and globPattern and scopeOfGlob checked against the new version.
+// The comparison tests in file_filter_scopes_test.go check this port against go-gitignore itself.
 var (
 	globEscapedHashOrBang  = regexp.MustCompile(`^(\#|\!)`)
 	globNeedsLeadingSlash  = regexp.MustCompile(`([^\/+])/.*\*\.`)
