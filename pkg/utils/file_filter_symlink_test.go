@@ -108,12 +108,35 @@ func TestGetAllFiles_SkipsSymlinks(t *testing.T) {
 			fileFilter := NewFileFilter(root, &logger, option, WithSkippedPathHandler(skipped.handle), WithMetrics(recorder))
 
 			files := drainFilteredFiles(t, fileFilter.GetAllFiles())
-			drainFilteredFiles(t, fileFilter.GetAllFiles())
 
 			assert.ElementsMatch(t, []string{filepath.Join(root, "real.js"), filepath.Join(root, "real-dir", "file.js")}, files)
 			reported := []string{filepath.Join(root, "linked_vuln.js"), filepath.Join(root, "inside-link.js"), filepath.Join(root, "linked-dir")}
 			skipped.requireReportedOnce(t, reported...)
 			requireLoggedAndCounted(t, &logs, recorder, reported...)
+		})
+	}
+}
+
+func TestFileFilter_ReportsSkippedSymlinksOnEveryScan(t *testing.T) {
+	for name, option := range gitSemanticsStates() {
+		t.Run(name, func(t *testing.T) {
+			root := createSymlinkTree(t)
+			skipped := &skippedRecorder{}
+			recorder := newMetricsRecorder(t)
+			var logs bytes.Buffer
+			logger := zerolog.New(zerolog.SyncWriter(&logs))
+			fileFilter := NewFileFilter(root, &logger, option, WithSkippedPathHandler(skipped.handle), WithMetrics(recorder))
+			reported := []string{filepath.Join(root, "linked_vuln.js"), filepath.Join(root, "inside-link.js"), filepath.Join(root, "linked-dir")}
+
+			for scan := 1; scan <= 2; scan++ {
+				rules, err := fileFilter.GetRules([]string{".gitignore"})
+				require.NoError(t, err)
+				drainFilteredFiles(t, fileFilter.GetFilteredFiles(fileFilter.GetAllFiles(), rules))
+
+				skipped.requireReportedOnce(t, slices.Repeat(reported, scan)...)
+				assert.Equal(t, scan*len(reported), recordedMetrics(t, recorder)[metricVariantLegacy].ints["symlinks.skippedCount"])
+				assert.Len(t, strings.Split(strings.TrimSpace(logs.String()), "\n"), scan*len(reported))
+			}
 		})
 	}
 }
@@ -154,6 +177,7 @@ func TestGetFilteredFiles_ExcludesSymlinks(t *testing.T) {
 			fileFilter := NewFileFilter(root, &logger, option, WithSkippedPathHandler(skipped.handle), WithMetrics(recorder))
 			globs := []string{"**/.git/**"}
 			sep := string(os.PathSeparator)
+			perCase := NewFileFilter(root, &log.Logger, option)
 
 			cases := []struct {
 				input string
@@ -179,7 +203,7 @@ func TestGetFilteredFiles_ExcludesSymlinks(t *testing.T) {
 					expected = append(expected, tc.input)
 				}
 				t.Run(filepath.Base(tc.input), func(t *testing.T) {
-					got := drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel([]string{tc.input}), globs))
+					got := drainFilteredFiles(t, perCase.GetFilteredFiles(filesChannel([]string{tc.input}), globs))
 					assert.Equal(t, tc.kept, len(got) == 1, "%s returned %q", tc.input, got)
 				})
 			}
@@ -204,8 +228,9 @@ func TestGetFilteredFiles_ReportsSymlinkOnceUnderConcurrency(t *testing.T) {
 			fileFilter := NewFileFilter(root, &log.Logger, option, WithSkippedPathHandler(skipped.handle), WithThreadNumber(8))
 
 			assert.Empty(t, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), nil)))
+			assert.Empty(t, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), nil)))
 
-			skipped.requireReportedOnce(t, link, filepath.Join(root, "linked-dir"))
+			skipped.requireReportedOnce(t, link, filepath.Join(root, "linked-dir"), link, filepath.Join(root, "linked-dir"))
 		})
 	}
 }
@@ -240,7 +265,7 @@ func TestGetRules_SymlinkedRoot(t *testing.T) {
 					assert.Nil(t, globs)
 					skipped.requireReportedOnce(t, symlinkErr.Path)
 					drainFilteredFiles(t, fileFilter.GetAllFiles())
-					skipped.requireReportedOnce(t, symlinkErr.Path)
+					skipped.requireReportedOnce(t, symlinkErr.Path, symlinkErr.Path)
 				})
 			}
 		})
@@ -259,10 +284,10 @@ func TestGetAllFiles_SymlinkedRoot(t *testing.T) {
 
 					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetAllFiles()))
 					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetAllFiles()))
-					skipped.requireReportedOnce(t, tc.root)
+					skipped.requireReportedOnce(t, tc.root, tc.root)
 
 					lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
-					require.Len(t, lines, 1, logs.String())
+					require.Len(t, lines, 2, logs.String())
 					var entry map[string]any
 					require.NoError(t, json.Unmarshal([]byte(lines[0]), &entry))
 					assert.Equal(t, "warn", entry["level"])
@@ -287,7 +312,7 @@ func TestGetFilteredFiles_SymlinkedRoot(t *testing.T) {
 					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), nil)))
 					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), nil)))
 
-					skipped.requireReportedOnce(t, tc.root)
+					skipped.requireReportedOnce(t, tc.root, tc.root)
 				})
 			}
 		})
