@@ -18,6 +18,7 @@ import (
 
 	uploadrevision2 "github.com/snyk/go-application-framework/internal/api/fileupload/uploadrevision"
 	"github.com/snyk/go-application-framework/pkg/apiclients/fileupload"
+	"github.com/snyk/go-application-framework/pkg/utils"
 )
 
 func setupOptionsTest(
@@ -196,11 +197,11 @@ func Test_CreateRevisionFromChan_Options(t *testing.T) {
 		res, err := client.CreateRevisionFromChan(ctx, paths, dir.Name())
 		require.ErrorIs(t, err, fileupload.ErrNoFilesProvided)
 
-		var symlinkErr *fileupload.SymlinkError
+		var symlinkErr *utils.SymlinkError
 		require.Len(t, res.SkippedFiles, 1)
 		assert.Equal(t, "link.go", res.SkippedFiles[0].Path)
 		require.ErrorAs(t, res.SkippedFiles[0].Reason, &symlinkErr)
-		assert.Equal(t, "link.go", symlinkErr.FilePath)
+		assert.Equal(t, link, symlinkErr.Path)
 
 		var specialFileErr *fileupload.SpecialFileError
 		assert.NotErrorAs(t, res.SkippedFiles[0].Reason, &specialFileErr)
@@ -219,9 +220,10 @@ func Test_CreateRevisionFromChan_Options(t *testing.T) {
 		res, err := client.CreateRevisionFromChan(ctx, paths, dir.Name())
 		require.ErrorIs(t, err, fileupload.ErrNoFilesProvided)
 
-		var symlinkErr *fileupload.SymlinkError
+		var symlinkErr *utils.SymlinkError
 		require.Len(t, res.SkippedFiles, 1)
 		require.ErrorAs(t, res.SkippedFiles[0].Reason, &symlinkErr)
+		assert.Equal(t, link, symlinkErr.Path)
 
 		var fileAccessErr *fileupload.FileAccessError
 		assert.NotErrorAs(t, res.SkippedFiles[0].Reason, &fileAccessErr)

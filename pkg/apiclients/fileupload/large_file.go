@@ -185,7 +185,7 @@ func openLargeFile(path, name string, maxSize int64) (*os.File, int64, error) {
 		return nil, 0, uploadrevision.NewFileAccessError(name, err)
 	}
 	if pre.Mode()&os.ModeSymlink != 0 {
-		return nil, 0, uploadrevision.NewSymlinkError(name)
+		return nil, 0, &utils.SymlinkError{Path: path}
 	}
 	if !pre.Mode().IsRegular() {
 		return nil, 0, uploadrevision.NewSpecialFileError(name, pre.Mode())

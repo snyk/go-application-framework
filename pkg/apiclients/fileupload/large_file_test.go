@@ -19,6 +19,7 @@ import (
 
 	uploadrevision2 "github.com/snyk/go-application-framework/internal/api/fileupload/uploadrevision"
 	"github.com/snyk/go-application-framework/pkg/apiclients/fileupload"
+	"github.com/snyk/go-application-framework/pkg/utils"
 )
 
 const (
@@ -208,9 +209,9 @@ func Test_CreateRevisionFromLargeFile_Validation(t *testing.T) {
 			require.ErrorIs(t, err, fileupload.ErrNoFilesProvided)
 			require.Len(t, res.SkippedFiles, 1)
 			assert.Equal(t, "link", res.SkippedFiles[0].Path)
-			var symlinkErr *fileupload.SymlinkError
+			var symlinkErr *utils.SymlinkError
 			require.ErrorAs(t, res.SkippedFiles[0].Reason, &symlinkErr)
-			assert.Equal(t, "link", symlinkErr.FilePath)
+			assert.Equal(t, link, symlinkErr.Path)
 			assert.Zero(t, rec.uploads)
 		})
 	}
