@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/snyk/error-catalog-golang-public/cli"
+	"github.com/snyk/error-catalog-golang-public/snyk_errors"
 )
 
 // SymlinkError reports that Path, as the caller passed it, is a symbolic link, which Snyk never follows.
@@ -15,13 +18,15 @@ func (e *SymlinkError) Error() string {
 	return fmt.Sprintf("%s is a symbolic link. Snyk does not follow symbolic links; pass the real path instead.", e.Path)
 }
 
-// CheckNotSymlink returns a *SymlinkError if the last element of path is a symbolic link, also when path ends in
+// checkNotSymlink returns a CLI validation failure error from the error catalog, with the path as meta and a
+// *SymlinkError as cause, if the last element of path is a symbolic link, also when path ends in
 // separators or "." elements. Only the last element counts: a path through a symlinked parent folder is allowed.
 // A path that cannot be stat'ed, for example because it does not exist, is not reported, as it cannot be read either.
 // Windows junctions (mount points) are not symbolic links to Go and are not reported.
-func CheckNotSymlink(path string) error {
+func checkNotSymlink(path string) error {
 	if isSymlink(trimTrailingElements(path)) {
-		return &SymlinkError{Path: path}
+		cause := &SymlinkError{Path: path}
+		return cli.NewValidationFailureError(cause.Error(), snyk_errors.WithMeta("path", path), snyk_errors.WithCause(cause))
 	}
 	return nil
 }
