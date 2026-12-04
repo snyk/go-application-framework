@@ -410,31 +410,26 @@ type trackedFiles struct {
 // ruleMatcher pairs the compiled rules with their negated rules, the only rules that can re-include
 // a file below an excluded folder.
 type ruleMatcher struct {
-	rules     *gitignore.GitIgnore
+	rules     *scopedMatcher
 	negations *gitignore.GitIgnore // nil when no rule is negated
 }
 
 // compileRuleMatcher returns a ruleMatcher containing rules - all globs compiled; and negations - the "!" globs
-// compiled plus a leading "*" (to match every path), so that negations.MatchesPath(f) is false iff a "!" glob
-// matches f. negations is nil if there are no "!" globs. Negated globs are detected as go-gitignore does.
+// compiled plus matchEveryPath, so that negations.MatchesPath(f) is false iff a "!" glob matches f. negations is
+// nil if there are no "!" globs. Negated globs are detected as go-gitignore does.
 func compileRuleMatcher(globs []string) ruleMatcher {
-	rules := gitignore.CompileIgnoreLines(globs...)
+	rules := newScopedMatcher(globs)
 
 	var negated []string
 	for _, glob := range globs {
-		line := strings.TrimRight(glob, "\r")
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		// go-gitignore trims leading spaces before looking for "!", even though git does not.
-		if strings.HasPrefix(strings.TrimLeft(line, " "), "!") {
+		if _, isNegated := globPattern(glob); isNegated {
 			negated = append(negated, glob)
 		}
 	}
 
 	var negations *gitignore.GitIgnore
 	if len(negated) > 0 {
-		negations = gitignore.CompileIgnoreLines(append([]string{"*"}, negated...)...)
+		negations = gitignore.CompileIgnoreLines(append([]string{matchEveryPath}, negated...)...)
 	}
 
 	return ruleMatcher{rules: rules, negations: negations}
