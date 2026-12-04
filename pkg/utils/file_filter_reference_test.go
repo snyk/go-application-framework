@@ -170,6 +170,7 @@ func referenceMatcher(globs []string) func(path string) bool {
 		}
 	}
 	return func(path string) bool {
+		path = filepath.ToSlash(path)
 		for i := len(rules) - 1; i >= 0; i-- {
 			if rules[i].expr.MatchString(path) {
 				return !rules[i].negated
