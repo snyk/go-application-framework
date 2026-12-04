@@ -1259,6 +1259,7 @@ func Test_defaultFuncOrganization_CloneWithoutAccessFailsInsteadOfUsingEngineCre
 func Test_auth_oauth(t *testing.T) {
 	mockCtl := gomock.NewController(t)
 	config := configuration.NewWithOpts()
+	config.SetStorage(configuration.NewJsonStorage(filepath.Join(t.TempDir(), "snyk.json")))
 	engine := CreateAppEngineWithOptions(WithConfiguration(config))
 	assert.NotNil(t, engine)
 
@@ -1280,6 +1281,7 @@ func Test_auth_oauth(t *testing.T) {
 		mockInvocationContext.EXPECT().GetConfiguration().Return(invocationConfig).AnyTimes()
 		mockInvocationContext.EXPECT().GetEnhancedLogger().Return(logger).AnyTimes()
 		mockInvocationContext.EXPECT().GetAnalytics().Return(analytics).AnyTimes()
+		mockInvocationContext.EXPECT().Context().Return(t.Context()).AnyTimes()
 		mockInvocationContext.EXPECT().GetEngine().Return(engine).AnyTimes()
 
 		mockAuthenticator := pkgMocks.NewMockAuthenticator(mockCtl)
@@ -1317,6 +1319,7 @@ func Test_auth_oauth(t *testing.T) {
 		mockInvocationContext.EXPECT().GetConfiguration().Return(invocationConfig).AnyTimes()
 		mockInvocationContext.EXPECT().GetEnhancedLogger().Return(logger).AnyTimes()
 		mockInvocationContext.EXPECT().GetAnalytics().Return(analytics).AnyTimes()
+		mockInvocationContext.EXPECT().Context().Return(t.Context()).AnyTimes()
 
 		// First authentication with US token
 		mockAuthenticator := pkgMocks.NewMockAuthenticator(mockCtl)
