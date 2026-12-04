@@ -1909,6 +1909,55 @@ func Test_AddPreInvokeHook_ErrorsForEngineWithoutPreInvokeHookSupport(t *testing
 	assert.ErrorContains(t, err, "does not support pre-invoke hooks")
 }
 
+// The hooks wait for each other so both roots are in flight; a shared base would carry both values.
+func Test_PreInvokeHook_ConcurrentRootsKeepTheirBaseStacksIndependent(t *testing.T) {
+	server, probes := newProbeServer(t)
+	var arrived atomic.Int32
+	bothAdded := make(chan struct{})
+	callbacks := map[string]Callback{}
+	for _, name := range []string{"a", "b"} {
+		callbacks["base-root-"+name] = func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			assert.NoError(t, probeFetch(ictx, server.URL, "/root-"+name))
+			return ictx.GetEngine().Invoke(NewWorkflowIdentifier("base-nested-" + name))
+		}
+		callbacks["base-nested-"+name] = func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			return nil, probeFetch(ictx, server.URL, "/nested-"+name)
+		}
+	}
+	engine := NewWorkFlowEngine(configuration.NewInMemory())
+	registerWorkflows(t, engine, callbacks)
+	addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) {
+		setup.GetNetworkAccess().AddHeaderField(probeSetupHeader, strings.TrimPrefix(setup.GetWorkflowIdentifier().Host, "base-root-"))
+		if arrived.Add(1) == 2 {
+			close(bothAdded)
+		}
+		select {
+		case <-bothAdded:
+		case <-time.After(5 * time.Second):
+			t.Error("the other root did not add its header within 5 seconds")
+		}
+	})
+	require.NoError(t, engine.Init())
+	addNetworkProbes(engine)
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, name := range []string{"a", "b"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = engine.Invoke(NewWorkflowIdentifier("base-root-" + name))
+		}()
+	}
+	wg.Wait()
+
+	require.NoError(t, errors.Join(errs...))
+	assert.Equal(t, probeSeenWithSetup("a"), probes.get("/root-a"))
+	assert.Equal(t, probeSeenWithSetup("b"), probes.get("/root-b"))
+	assert.Equal(t, probeSeenWithSetup("a"), probes.get("/nested-a"))
+	assert.Equal(t, probeSeenWithSetup("b"), probes.get("/nested-b"))
+}
+
 // Run with -race: a configuration read can happen while the configuration is being replaced.
 func Test_Engine_GetConfigurationConcurrentWithSetConfigurationDoesNotRace(t *testing.T) {
 	engine := NewWorkFlowEngine(configuration.NewWithOpts())
