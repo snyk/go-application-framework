@@ -220,9 +220,7 @@ func TestIsFileAllowed_SymlinkedFile(t *testing.T) {
 				filter := singleFileFilter(file, option, WithSkippedPathHandler(skipped.handle))
 				for range 2 {
 					allowed, err := filter.IsFileAllowed("", singleFileRuleFiles, nil)
-					var symlinkErr *SymlinkError
-					require.ErrorAs(t, err, &symlinkErr)
-					assert.Equal(t, file, symlinkErr.Path)
+					requireSymlinkCatalogError(t, err, file)
 					assert.False(t, allowed)
 				}
 			}

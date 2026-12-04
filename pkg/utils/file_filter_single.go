@@ -16,18 +16,19 @@ import (
 // Nearer rules take precedence and globs come first, as with GetFilteredFiles. With
 // FF_GITIGNORE_RESPECT_TRACKED_FILES, .gitignore rules read the git index, also of a repository above projectRoot.
 //
-// The path and projectRoot are made absolute, resolving ".." lexically. A path that is a symlink returns a
-// *SymlinkError, rule files that are symlinks are skipped, and a file below a symlinked folder below the boundary is
-// not allowed. The boundary and the folders above it may be symlinks, which without projectRoot or .git means every
-// folder in the file's path. Skipped symlinks are reported on every call, see WithSkippedPathHandler. It returns an
-// error if the path cannot be stat'ed, is a directory or is not inside projectRoot, or if a rule file cannot be read.
+// The path and projectRoot are made absolute, resolving ".." lexically. A path that is a symlink returns a catalog
+// validation error wrapping a *SymlinkError, rule files that are symlinks are skipped, and a file below a symlinked
+// folder below the boundary is not allowed. The boundary and the folders above it may be symlinks, which without
+// projectRoot or .git means every folder in the file's path. Skipped symlinks are reported on every call, see
+// WithSkippedPathHandler. It returns an error if the path cannot be stat'ed, is a directory or is not inside
+// projectRoot, or if a rule file cannot be read.
 func (fw *FileFilter) IsFileAllowed(projectRoot string, ruleFiles []string, globs []string) (bool, error) {
 	defer fw.flushSkippedSymlinkCount()
 	file, err := filepath.Abs(fw.path)
 	if err != nil {
 		return false, err
 	}
-	if err = CheckNotSymlink(file); err != nil {
+	if err = checkNotSymlink(file); err != nil {
 		fw.reportSkippedSymlink(file)
 		return false, err
 	}
