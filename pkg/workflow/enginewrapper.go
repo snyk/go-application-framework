@@ -13,33 +13,35 @@ import (
 	"github.com/snyk/go-application-framework/pkg/ui"
 )
 
-// engineWrapper is the engine that an invocation reaches through its context, and the one that its post-invoke hooks get.
+// engineWrapper is the engine that an invocation reaches through its context, and the engine that its hooks receive.
 // It is scoped to an invocation tree: values that are not global for an engine but for an Invoke Chain are cached here, so
 // they are preserved for subsequent invocations without explicitly specifying them.
 //
-// Its network access is the invocationBase of the tree, not the network access of the engine. Headers that a workflow adds
+// Its network access is the invocationBase of the tree, not the network access of the engine, and a hook engine returns a
+// guarded view of it (see networkAccessGuard). Headers that a workflow adds
 // through it reach the nested workflows of its own tree only: not the engine network access, and not other trees. A logger
 // set through it is set on the engine too, as EngineImpl.SetLogger does, so later roots log to it; it is also set on the
-// tree. Its configuration is the one of the profile of the invocation, or else the engine's. SetConfiguration through it
-// panics.
+// tree. SetConfiguration through it panics.
+//
+// Its configuration is the profile of the invocation when the invocation runs on one, else the engine's. A hook engine
+// replaces it with the configuration of the invocation (see EngineImpl.hookEngine), so the hooks see the configuration that
+// the invocation runs with.
 type engineWrapper struct {
 	WrappedEngine                   Engine
 	defaultInstrumentationCollector analytics.InstrumentationCollector
 	defaultCtxFunc                  func() context.Context
-	// config replaces the engine's own when the invocation runs on a profile; nil otherwise.
+	// config replaces the engine's own: the profile's for a scoped engine, the invocation's for a hook engine. nil means the
+	// engine's own.
 	config configuration.Configuration
 	// invocationBase is the base network stack of the invocation tree. The engine sets it on every wrapper it builds for an
 	// invocation, and nested invocations derive their network access from it.
 	invocationBase networking.NetworkAccess
-}
-
-// invocationProfile returns the profile that a nested invocation through this wrapper keeps, or nil when the invocation
-// runs on the engine's own configuration.
-func (e *engineWrapper) invocationProfile() *engineWrapper {
-	if e.config == nil {
-		return nil
-	}
-	return &engineWrapper{config: e.config}
+	// networkAccess is the network access that GetNetworkAccess returns, when it is not the base: the guarded view of a hook
+	// engine. Nested invocations still derive from invocationBase, so the guard does not reach them. nil means invocationBase.
+	networkAccess networking.NetworkAccess
+	// treeProfile is the profile that nested invocations through this wrapper keep, nil when the tree runs on the engine's
+	// own configuration. It is kept apart from config, which a hook engine sets to the configuration of its invocation.
+	treeProfile *engineWrapper
 }
 
 var _ Engine = (*engineWrapper)(nil)
@@ -73,7 +75,7 @@ func (e *engineWrapper) Invoke(id Identifier, opts ...EngineInvokeOption) ([]Dat
 	}
 	opts = append([]EngineInvokeOption{
 		withNested(),
-		withInvocationProfile(e.invocationProfile()),
+		withInvocationProfile(e.treeProfile),
 		withInvocationBase(e.invocationBase),
 	}, opts...)
 
@@ -120,9 +122,13 @@ func (e *engineWrapper) GetAnalytics() analytics.Analytics {
 	return e.WrappedEngine.GetAnalytics()
 }
 
-// GetNetworkAccess returns the base network stack of the invocation tree, see engineWrapper. Without a base, which only a
-// wrapper that the engine did not build has, it returns the network access of the engine.
+// GetNetworkAccess returns the view of the network access of the invocation tree, see engineWrapper: the guarded view of a hook
+// engine, else the base network stack of the tree. Without a base, which only a wrapper that the engine did not build has, it
+// returns the network access of the engine.
 func (e *engineWrapper) GetNetworkAccess() networking.NetworkAccess {
+	if e.networkAccess != nil {
+		return e.networkAccess
+	}
 	if e.invocationBase != nil {
 		return e.invocationBase
 	}

@@ -83,8 +83,7 @@ type engineRuntimeConfig struct {
 	skipPostInvokeHooks bool
 	// skipPreInvokeHooks skips the pre-invoke hooks of this invocation only.
 	skipPreInvokeHooks bool
-	// invocationProfile is the configuration and network access of the profile the invocation runs on, nil for the
-	// engine's own.
+	// invocationProfile is the configuration of the profile the invocation runs on, nil for the engine's own.
 	invocationProfile *engineWrapper
 	// invocationBase is the base network stack of the invocation tree: the root creates it, and every workflow of the tree
 	// derives its own network access from it.
@@ -434,7 +433,7 @@ func (e *EngineImpl) Invoke(
 	if !options.nested {
 		e.mu.Lock()
 		e.applyInvocationDefaults(&options)
-		options.invocationBase = e.rootNetworkBase(&options)
+		options.invocationBase = CreateNetworkAccess(e.networkAccess, options.config)
 		e.mu.Unlock()
 	}
 
@@ -537,18 +536,6 @@ func (e *EngineImpl) applyInvocationDefaults(options *engineRuntimeConfig) {
 	options.config = e.config.Clone()
 }
 
-// rootNetworkBase returns the base network stack of a root invocation: a clone of the network access of the engine, bound to
-// the configuration that the engine reports to the root, which is the configuration of its profile or else the engine's.
-// The nested invocations of the root derive from it, and so does the network access that the root reaches through its
-// engine. The caller holds the engine lock.
-func (e *EngineImpl) rootNetworkBase(options *engineRuntimeConfig) networking.NetworkAccess {
-	config := e.config
-	if options.invocationProfile != nil {
-		config = options.invocationProfile.config
-	}
-	return CreateNetworkAccess(e.networkAccess, config)
-}
-
 // invocationAnalytics returns the analytics of an invocation, with the instrumentation collector of the caller if it
 // gave one. The caller holds the engine lock.
 func (e *EngineImpl) invocationAnalytics(id Identifier, ic analytics.InstrumentationCollector) analytics.Analytics {
@@ -573,21 +560,34 @@ func invocationNetworkAccess(id Identifier, base networking.NetworkAccess, confi
 	return localNetworkAccess
 }
 
-// scopedEngine returns the engine that an invocation reaches through its context, and that its hooks receive. Its
-// configuration is that of the invocation's profile, which the hooks share, so both views of a profile agree. It reports
-// ctxFunc as its default context and carries the base network stack of the invocation, which it returns from
-// GetNetworkAccess, so Invoke calls through it are nested and derive from that base.
+// scopedEngine returns the engine that an invocation reaches through its context. Its configuration is that of the
+// invocation's profile, if it runs on one. It reports ctxFunc as its default context and carries the base network stack of
+// the invocation, which it returns from GetNetworkAccess, so Invoke calls through it are nested and derive from that base.
 func (e *EngineImpl) scopedEngine(options *engineRuntimeConfig, ctxFunc func() context.Context) *engineWrapper {
 	scoped := &engineWrapper{
 		WrappedEngine:                   e,
 		defaultInstrumentationCollector: options.ic,
 		defaultCtxFunc:                  ctxFunc,
 		invocationBase:                  options.invocationBase,
+		treeProfile:                     options.invocationProfile,
 	}
 	if options.invocationProfile != nil {
 		scoped.config = options.invocationProfile.config
 	}
 	return scoped
+}
+
+// hookEngine returns the engine that the hooks of an invocation receive. It is scoped as scopedEngine does, but its
+// configuration is the invocation's own (options.config), and its GetNetworkAccess is the view given, a guarded one. The
+// tree keeps its unguarded base, so Invoke calls through the hook engine derive their network access from the base.
+func (e *EngineImpl) hookEngine(
+	options *engineRuntimeConfig,
+	ctxFunc func() context.Context,
+	view networking.NetworkAccess,
+) *engineWrapper {
+	hooks := e.scopedEngine(options, ctxFunc)
+	hooks.config, hooks.networkAccess = options.config, view
+	return hooks
 }
 
 // withExtensionName keeps an extension name that is already set, so a nested workflow's attribution survives the outer one.
@@ -604,8 +604,8 @@ func withExtensionName(err error, extensionName string) error {
 	return catalogErr
 }
 
-// firePostInvokeHooks runs the hooks of the engine for an invocation with the given options. The profile of the invocation
-// replaces the engine's configuration and network access for the hooks, if it has one.
+// firePostInvokeHooks runs the hooks of the engine for an invocation with the given options. The hooks receive the
+// configuration of the invocation (options.config) and a guarded view of its base network access (options.invocationBase).
 func (e *EngineImpl) firePostInvokeHooks(
 	ctx context.Context,
 	id Identifier,
@@ -643,7 +643,7 @@ func (e *EngineImpl) firePostInvokeHooks(
 	defer cancel()
 
 	// Nested invocations made through hookEngine must be bound by the same timeout.
-	hookEngine := e.scopedEngine(options, func() context.Context { return boundedHookCtx })
+	hookEngine := e.hookEngine(options, func() context.Context { return boundedHookCtx }, guardNetworkAccess(options.invocationBase))
 
 	var wg sync.WaitGroup
 	var completedCount atomic.Int32
@@ -689,7 +689,7 @@ func (e *EngineImpl) firePreInvokeHooks(ctx context.Context, id Identifier, opti
 	e.mu.RUnlock()
 
 	setup := newInvokeSetup(id, options.config, options.invocationBase)
-	hookEngine := e.scopedEngine(options, func() context.Context { return ctx })
+	hookEngine := e.hookEngine(options, func() context.Context { return ctx }, setup.GetNetworkAccess())
 	for _, hook := range hooks {
 		runPreInvokeHook(ctx, hook, hookEngine, setup, logger)
 	}
