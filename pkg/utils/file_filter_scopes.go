@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-// scopedMatcher gives the same result as gitignore.CompileIgnoreLines(globs...).MatchesPath, but
+// scopedMatcher gives the same result as referenceMatcher (go-gitignore semantics, see file_filter_regexp.go), but
 // evaluates each path only against the globs that can match it. It is safe for concurrent use.
 // go-gitignore matches a pattern only where its literal leading directories appear in the path: at the
 // start if the pattern starts with "/", else at the start or after any "/" (a superset, as go-gitignore
@@ -85,7 +85,7 @@ func globPattern(glob string) (pattern string, negated bool) {
 // This is a conservative safety net: if the leading folders contain any of literalPrefixTerminators, or a
 // construct that could make them optional, we cannot be sure which paths the glob may match. It then gets
 // no scope ("") and is checked against every path, or keeps only the folders before the first such character.
-// TestScopedMatcher_MatchesPlainGitignoreForGeneratedGlobs checks this against go-gitignore on upgrades.
+// TestScopedMatcher_MatchesReferenceForGeneratedGlobs checks the scopes against referenceMatcher.
 func scopeOfGlob(glob string) string {
 	pattern, _ := globPattern(glob)
 	// go-gitignore strips one more leading "#" or "!", and compiles a leading "/**/" to an optional
