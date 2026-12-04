@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -48,6 +49,42 @@ func (*EmptyStorage) Lock(context.Context, time.Duration) error {
 }
 
 func (*EmptyStorage) Unlock() error {
+	return nil
+}
+
+const (
+	// Nothing is stored under storageCheckKey, so deleting it rewrites the file unchanged.
+	storageCheckKey        = "storage-check"
+	storageCheckTimeout    = 10 * time.Second
+	storageCheckRetryDelay = 100 * time.Millisecond
+)
+
+// ErrNoStorage means the configuration has no storage on purpose and keeps its values in memory.
+var ErrNoStorage = errors.New("the configuration has no storage")
+
+// CheckStorage returns an error that says how to fix it when config cannot persist values, or ErrNoStorage when config
+// has no storage on purpose.
+func CheckStorage(ctx context.Context, config Configuration) error {
+	storage := config.GetStorage()
+	_, empty := storage.(*EmptyStorage)
+	switch {
+	case storage == nil && IsPinned(config):
+		return errors.New("the configured configuration file cannot be used. Point the configuration at a file that can be read and written, then try again.")
+	case storage == nil && len(config.GetFiles()) > 0:
+		return errors.New("the home directory could not be determined. Set the HOME environment variable (USERPROFILE on Windows) to an absolute path, then try again.")
+	case storage == nil || empty:
+		return ErrNoStorage
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, storageCheckTimeout)
+	defer cancel()
+	if err := storage.Lock(ctx, storageCheckRetryDelay); err != nil {
+		return fmt.Errorf("the configuration storage cannot be locked: %w", err)
+	}
+	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
+	if err := storage.Set(storageCheckKey, keyDeleted); err != nil {
+		return fmt.Errorf("the configuration file cannot be read and written: %w", err)
+	}
 	return nil
 }
 
