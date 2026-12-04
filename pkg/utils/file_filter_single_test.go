@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"fmt"
 	"io/fs"
 	"path/filepath"
 	"testing"
@@ -142,6 +143,25 @@ func TestIsFileAllowed_SymlinkedProjectRoot(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, allowed)
 	requireAllowedIn(t, alias, filepath.Join(alias, "a", "main.go"))
+}
+
+func TestIsFileAllowed_ProjectRootAndFileUseDifferentSpellingsOfTheSameFolder(t *testing.T) {
+	tree := singleFileTree(t, map[string]string{"real/.gitignore": "*.log\n", "real/a/debug.log": "x", "real/a/main.go": "x"})
+	alias := filepath.Join(tree, "alias")
+	symlinkOrSkip(t, "real", alias)
+	realDir := filepath.Join(tree, "real")
+
+	for name, tc := range map[string]struct{ root, file string }{
+		"real file, aliased root": {root: alias, file: filepath.Join(realDir, "a", "%s")},
+		"aliased file, real root": {root: realDir, file: filepath.Join(alias, "a", "%s")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			allowed, err := singleFileFilter(fmt.Sprintf(tc.file, "debug.log")).IsFileAllowed(tc.root, singleFileRuleFiles, nil)
+			require.NoError(t, err)
+			assert.False(t, allowed)
+			requireAllowedIn(t, tc.root, fmt.Sprintf(tc.file, "main.go"))
+		})
+	}
 }
 
 func TestIsFileAllowed_GlobsRelativeAndErrors(t *testing.T) {

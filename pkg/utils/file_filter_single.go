@@ -19,7 +19,8 @@ import (
 // The path and projectRoot are made absolute, resolving ".." lexically. A path that is a symlink returns a catalog
 // validation error wrapping a *SymlinkError, rule files that are symlinks are skipped, and a file below a symlinked
 // folder below the boundary is not allowed. The boundary and the folders above it may be symlinks, which without
-// projectRoot or .git means every folder in the file's path. Skipped symlinks are reported on every call, see
+// projectRoot or .git means every folder in the file's path. projectRoot may name the project through a symlink that
+// the file's path does not use, or the other way round, as long as both name the same folder. Skipped symlinks are reported on every call, see
 // WithSkippedPathHandler. It returns an error if the path cannot be stat'ed, is a directory or is not inside
 // projectRoot, or if a rule file cannot be read.
 func (fw *FileFilter) IsFileAllowed(projectRoot string, ruleFiles []string, globs []string) (bool, error) {
@@ -73,6 +74,8 @@ func (fw *FileFilter) IsFileAllowed(projectRoot string, ruleFiles []string, glob
 }
 
 // absProjectRoot returns projectRoot made absolute, or "" if it is empty, and an error if it does not contain dir.
+// If dir is not below projectRoot by name, the nearest folder above dir that is the same folder as projectRoot is
+// returned instead, so that the boundary matches the spelling of dir, as when one of them goes through a symlink.
 func absProjectRoot(projectRoot, dir string) (string, error) {
 	if projectRoot == "" {
 		return "", nil
@@ -81,10 +84,25 @@ func absProjectRoot(projectRoot, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if rel, err := filepath.Rel(projectRoot, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("the folder %s is not inside the project root %s", dir, projectRoot)
+	if isBelow(projectRoot, dir) {
+		return projectRoot, nil
 	}
-	return projectRoot, nil
+	if rootInfo, err := os.Stat(projectRoot); err == nil && rootInfo.IsDir() {
+		for current := dir; ; current = filepath.Dir(current) {
+			if info, err := os.Stat(current); err == nil && os.SameFile(rootInfo, info) {
+				return current, nil
+			}
+			if filepath.Dir(current) == current {
+				break
+			}
+		}
+	}
+	return "", fmt.Errorf("the folder %s is not inside the project root %s", dir, projectRoot)
+}
+
+func isBelow(root, dir string) bool {
+	rel, err := filepath.Rel(root, dir)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // ruleFolders returns the folder that bounds the rules of dir, which is projectRoot or, without it, the folder
