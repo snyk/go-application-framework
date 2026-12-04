@@ -255,14 +255,18 @@ func TestGetFilteredFiles_MatchesReference(t *testing.T) {
 	}
 }
 
+const (
+	reducedRandomTreeCount = 25
+	fullRandomTreeCount    = 150
+)
+
 // randomTreeCount is lower under the race detector and -short because matching every file against
-// compiled gitignore regexes is much slower there. Run without -race and -short for the full depth;
-// trees with a seed of 25 or higher only exist there.
+// compiled gitignore regexes is much slower there. Run without -race and -short for the full depth.
 func randomTreeCount() uint64 {
 	if raceEnabled || testing.Short() {
-		return 25
+		return reducedRandomTreeCount
 	}
-	return 150
+	return fullRandomTreeCount
 }
 
 func TestGetFilteredFiles_MatchesReferenceOnRandomTrees(t *testing.T) {
