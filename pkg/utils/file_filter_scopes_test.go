@@ -3,11 +3,11 @@ package utils
 import (
 	"math/rand/v2"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
-	gitignore "github.com/sabhiram/go-gitignore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -36,7 +36,7 @@ func TestScopeOfGlob(t *testing.T) {
 	}
 }
 
-func TestScopedMatcher_MatchesPlainGitignore(t *testing.T) {
+func TestScopedMatcher_MatchesExpectedPaths(t *testing.T) {
 	t.Parallel()
 	globs := []string{
 		"**/.git/**",
@@ -69,14 +69,13 @@ func TestScopedMatcher_MatchesPlainGitignore(t *testing.T) {
 		"/repo/bin":             true,
 		"/repo/padded/z.go":     true,
 		"/other/y":              true,  // "x|y" is an alternation, "y" matches anywhere
-		"/repo/\nd/\nz.go":      true,  // "." in go-gitignore's expressions does not match "\n"
-		"/repo/(x":              false, // "(" without ")" does not compile, so go-gitignore drops the glob
+		"/repo/\nd/\nz.go":      true,  // "." in the expressions does not match "\n"
+		"/repo/(x":              false, // "(" without ")" does not compile, so the glob is dropped
 		"main.go":               false,
 	}
-	expected := gitignore.CompileIgnoreLines(globs...)
 	actual := newScopedMatcher(globs)
 	assert.Equal(t, []string{"repo/a", ".java"}, actual.globs[4].required) // "/**/" in globs[4] compiles to "(/|/.+/)"
-	assert.Nil(t, actual.globs[14].regexp(), "go-gitignore drops globs[14], which does not compile")
+	assert.Nil(t, actual.globs[14].regexp(), "globs[14] does not compile, so it is dropped")
 	assert.Nil(t, actual.globs[14].required)
 	applicable := actual.globsFor("/repo/main/")
 	expectedIndices := []int{0, 1, 2, 3, 8, 9, 11, 12, 13, 14}
@@ -89,19 +88,18 @@ func TestScopedMatcher_MatchesPlainGitignore(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			// Parallel subtests share actual, so -race also checks concurrent use.
 			t.Parallel()
-			assert.Equal(t, want, expected.MatchesPath(path))
 			assert.Equal(t, want, actual.MatchesPath(path))
 		})
 	}
 }
 
-func TestScopedMatcher_MatchesPlainGitignoreForGeneratedGlobs(t *testing.T) {
+func TestScopedMatcher_MatchesReferenceForGeneratedGlobs(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	names := []string{"a", "b", "ab", "bin", "foo", "x.txt", "a(b)", "a+b", "c d", "*.txt", "?", "[ab]", "**", "a/b", "foo/**", "foo/*/**", "**/foo", "a|b", "a/{0}b", "a#$~", "a\nb"}
 	bases := []string{".", "/repo", "/repo/a", "repo/a", " a", "a ", "/r(x)", "/r+x", "//srv/share"}
 	pick := func(s []string) string { return s[r.IntN(len(s))] }
 
-	matched, compared := 0, 0
+	matched := 0
 	for i := range 2000 {
 		var globs []string
 		for range 1 + r.IntN(6) {
@@ -117,7 +115,7 @@ func TestScopedMatcher_MatchesPlainGitignoreForGeneratedGlobs(t *testing.T) {
 			globs = append(globs, parseIgnoreRuleToGlobs(rule, pick(bases), defaultInvalidRules, i%2 == 0, i/2%2 == 0)...)
 		}
 
-		expected := gitignore.CompileIgnoreLines(globs...)
+		reference := referenceMatcher(globs)
 		actual := newScopedMatcher(globs)
 		for range 20 {
 			var parts []string
@@ -128,35 +126,65 @@ func TestScopedMatcher_MatchesPlainGitignoreForGeneratedGlobs(t *testing.T) {
 				parts = append(parts, strings.Trim(pick(names), "/*?[]!"))
 			}
 			path := strings.Join(parts, "/")
-			want, how := expected.MatchesPathHow(path)
+			want := reference(path)
 			require.Equal(t, want, actual.MatchesPath(path), "path %q, globs %q", path, globs)
-			if how != nil {
-				compared++
-				expr, negated := globRegexp(how.Line)
-				require.Equal(t, how.Pattern.String(), expr, "glob %q", how.Line)
-				require.False(t, negated, "glob %q", how.Line)
-			}
 			if want {
 				matched++
 			}
 		}
 	}
 	assert.Greater(t, matched, 1000)
-	assert.GreaterOrEqual(t, compared, matched, "every matching path is checked against the port")
 }
 
-func TestScopedMatcher_MatchesPlainGitignoreForEdgeGlobs(t *testing.T) {
-	for _, globs := range [][]string{
-		{"/a/**", "!"}, {"!"}, {"#/a/**", "  ", "\r", "/a"}, {"/a/**", "! /a/b", "!!a", "\\#b"},
-		{"a\uFFFDb", "/r/a\uFFFDb/x"}, // regexps match U+FFFD on invalid UTF-8 bytes
+func TestScopedMatcher_MatchesEdgeGlobs(t *testing.T) {
+	paths := []string{"a", "/a", "/a/b", "/a/c", "!a", "#b", "/a/#b", "a\xffb", "/r/a\xffb/x"}
+	for _, tc := range []struct {
+		globs   []string
+		ignored []string
+	}{
+		{globs: []string{"/a/**", "!"}, ignored: []string{"a"}},
+		{globs: []string{"!"}},
+		{globs: []string{"#/a/**", "  ", "\r", "/a"}, ignored: []string{"a", "/a", "/a/b", "/a/c", "/a/#b"}},
+		{globs: []string{"/a/**", "! /a/b", "!!a", "\\#b"}, ignored: []string{"#b", "/a/#b"}},
+		{globs: []string{"a\uFFFDb", "/r/a\uFFFDb/x"}, ignored: []string{"a\xffb", "/r/a\xffb/x"}}, // regexps match U+FFFD on invalid UTF-8 bytes
 	} {
-		expected := gitignore.CompileIgnoreLines(globs...)
-		actual := newScopedMatcher(globs)
-		for _, path := range []string{"a", "/a", "/a/b", "/a/c", "!a", "#b", "/a/#b", "a\xffb", "/r/a\xffb/x"} {
-			assert.Equal(t, expected.MatchesPath(path), actual.MatchesPath(path), "path %q, globs %q", path, globs)
+		actual := newScopedMatcher(tc.globs)
+		for _, path := range tc.ignored {
+			require.Contains(t, paths, path)
+		}
+		for _, path := range paths {
+			assert.Equal(t, slices.Contains(tc.ignored, path), actual.MatchesPath(path), "path %q, globs %q", path, tc.globs)
 		}
 	}
-	assert.True(t, newScopedMatcher([]string{"a\uFFFDb"}).MatchesPath("a\xffb"))
+}
+
+func TestGlobRegexp(t *testing.T) {
+	for glob, expected := range map[string]string{
+		"**/":     `^(|.*/)(|.*/)(|/.*)$`,
+		"/**":     `^(|.*/)(|/.*)(|/.*)$`,
+		"/**/":    `^(|.*/)(|.*/)(|/.*)$`,
+		"*":       `^(|.*/)([^/]*)(|/.*)$`,
+		"?":       `^(|.*/)\?(|/.*)$`,
+		".":       `^(|.*/)\.(|/.*)$`,
+		`\#foo`:   `^(|.*/)\#foo(|/.*)$`,
+		`a\*`:     `^(|.*/)a\*(|/.*)$`,
+		"[ab]":    `^(|.*/)[ab](|/.*)$`,
+		"a/":      `^(|.*/)a/(|.*)$`,
+		"/a/b/":   `^(|/)a/b/(|.*)$`,
+		"foo/*.x": `^(|/)foo/([^/]*)\.x(|/.*)$`,
+		"a/*.txt": `^(|/)a/([^/]*)\.txt(|/.*)$`,
+		"a/*x":    `^(|.*/)a/([^/]*)x(|/.*)$`,
+		"foo/**x": `^(|.*/)foo(|/.*)x(|/.*)$`,
+		"a**/b":   `^(|.*/)a(|.*/)b(|/.*)$`,
+		"/a/**/b": `^(|/)a(/|/.+/)b(|/.*)$`,
+	} {
+		expr, negated := globRegexp(glob)
+		assert.Equal(t, expected, expr, glob)
+		assert.False(t, negated, glob)
+	}
+	expr, negated := globRegexp("!foo")
+	assert.Equal(t, `^(|.*/)foo(|/.*)$`, expr)
+	assert.True(t, negated)
 }
 
 func TestRequiredLiterals(t *testing.T) {
