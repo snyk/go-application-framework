@@ -296,6 +296,24 @@ func IsPinned(config Configuration) bool {
 	return ok && ev.pinnedFile != ""
 }
 
+// StorageLocation returns where config persists values, as a file URL. It is nil when config has no file storage of this
+// package: it is in memory, its pinned file could not be used, or its storage was replaced with SetStorage.
+func StorageLocation(config Configuration) *url.URL {
+	if config == nil {
+		return nil
+	}
+	js, ok := config.GetStorage().(*JsonStorage)
+	if !ok || !filepath.IsAbs(js.path) {
+		return nil
+	}
+	p := filepath.ToSlash(js.path)
+	if !strings.HasPrefix(p, "/") {
+		// a Windows path C:/dir is the URL path /C:/dir
+		p = "/" + p
+	}
+	return &url.URL{Scheme: "file", Path: p}
+}
+
 // WithCachingEnabled can be used to enable TTL based caching. Use NoCacheExpiration to keep values cached indefinitely.
 func WithCachingEnabled(cacheDuration time.Duration) Opts {
 	return func(c Configuration) {
