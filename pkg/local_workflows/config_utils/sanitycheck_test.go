@@ -107,7 +107,7 @@ func Test_CheckSanity_IgnoredWorkingDirectoryFile(t *testing.T) {
 		reported bool
 	}{
 		{name: "only_in_the_working_directory", reported: true},
-		{name: "configstore_file_in_use", store: true},
+		{name: "configstore_file_in_use", store: true, reported: true},
 		{
 			name: "existing_file_pinned",
 			opt: func(t *testing.T, _ string) configuration.Opts {

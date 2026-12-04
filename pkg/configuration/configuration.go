@@ -110,6 +110,9 @@ type extendedViper struct {
 	pinnedFile string
 	// pinRejected is true when pinnedFile cannot name a configuration file, see validatePinnedFile.
 	pinRejected bool
+	// loadErr is why the configuration has no storage although it asked for one: it wraps ErrPinnedFileUnusable or
+	// ErrNoHomeDirectory. It is nil otherwise.
+	loadErr error
 
 	// persistedKeys stores the keys that need to be persisted to storage when Set is called.
 	// Only specific keys are persisted, so viper's native functionality is not used.
@@ -155,10 +158,10 @@ func ImmutableDefaultValueFunction(defaultValue interface{}) DefaultValueFunctio
 func basePath() (string, error) {
 	homedir, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("home directory could not be determined: %w", err)
+		return "", fmt.Errorf("%w: %w", ErrNoHomeDirectory, err)
 	}
 	if !filepath.IsAbs(homedir) {
-		return "", fmt.Errorf("home directory could not be determined: %q is not an absolute path", homedir)
+		return "", fmt.Errorf("%w: %q is not an absolute path", ErrNoHomeDirectory, homedir)
 	}
 
 	return filepath.Join(homedir, ".config", "configstore"), nil
@@ -260,9 +263,10 @@ func WithFiles(files ...string) Opts {
 // WithPinnedFile pins the configuration to one absolute file. The file is read and written as JSON, and it is also the
 // storage, whose lock file sits next to it. A missing file is created by the first persisted write, and an empty or blank
 // file is an empty configuration. Unlike WithFiles, nothing is searched, and a problem is reported: NewWithOpts logs it
-// and gives an in-memory configuration without storage, Derive returns it. A corrupt or unreadable file is never
-// overwritten. The path is cleaned lexically but not checked for trust, so it must not come from user input such as an
-// IDE setting or a request parameter. When WithPinnedFile is given, WithFiles is ignored.
+// and gives an in-memory configuration without storage, Derive and CheckStorage return it, and it matches
+// ErrPinnedFileUnusable. A corrupt or unreadable file is never overwritten. The path is cleaned lexically but not checked
+// for trust, so it must not come from user input such as an IDE setting or a request parameter. When WithPinnedFile is
+// given, WithFiles is ignored.
 func WithPinnedFile(path string) Opts {
 	return func(c Configuration) {
 		ev, ok := c.(*extendedViper)
@@ -290,6 +294,24 @@ func PinnedFile(config Configuration) string {
 func IsPinned(config Configuration) bool {
 	ev, ok := config.(*extendedViper)
 	return ok && ev.pinnedFile != ""
+}
+
+// StorageLocation returns where config persists values, as a file URL. It is nil when config has no file storage of this
+// package: it is in memory, its pinned file could not be used, or its storage was replaced with SetStorage.
+func StorageLocation(config Configuration) *url.URL {
+	if config == nil {
+		return nil
+	}
+	js, ok := config.GetStorage().(*JsonStorage)
+	if !ok || !filepath.IsAbs(js.path) {
+		return nil
+	}
+	p := filepath.ToSlash(js.path)
+	if !strings.HasPrefix(p, "/") {
+		// a Windows path C:/dir is the URL path /C:/dir
+		p = "/" + p
+	}
+	return &url.URL{Scheme: "file", Path: p}
 }
 
 // WithCachingEnabled can be used to enable TTL based caching. Use NoCacheExpiration to keep values cached indefinitely.
@@ -377,7 +399,12 @@ func createViperDefaultConfig(opts ...Opts) (*extendedViper, error) {
 func (ev *extendedViper) loadFiles() error {
 	if ev.pinnedFile != "" {
 		ev.configFiles = nil
-		return ev.pinFile()
+		err := ev.pinFile()
+		if err != nil {
+			err = fmt.Errorf("%w: %w", ErrPinnedFileUnusable, err)
+		}
+		ev.loadErr = err
+		return err
 	}
 	if len(ev.configFiles) > 0 {
 		ev.configType = jsonFile
@@ -412,7 +439,12 @@ func (ev *extendedViper) pinFile() error {
 	}
 	if err != nil {
 		ev.useMemory()
-		return fmt.Errorf("configuration file %s is not used: %w", path, err)
+		var parseErr viper.ConfigParseError
+		if errors.As(err, &parseErr) {
+			return fmt.Errorf("%s is not valid JSON: %w", path, parseErr.Unwrap())
+		}
+		// a read error names the path
+		return err
 	}
 	return nil
 }
@@ -452,12 +484,13 @@ func validatePinnedFile(path string) error {
 func readConfigFilesIntoViper(files []string, config *extendedViper) {
 	configPath, err := basePath()
 	if err != nil {
-		// The working directory is never a source of configuration (CLI-1124), so nothing is read or stored. Values set
+		// The working directory is never a source of configuration, so nothing is read or stored. Values set
 		// with PersistInStorage are then kept in memory only, and are lost when the process exits. The configuration has no
 		// injected logger here, so the standard logger reports it; it is repeated for each configuration created with
-		// WithFiles. A caller that persists values must check GetStorage() == nil and report an error instead.
+		// WithFiles. A caller that persists values must call CheckStorage, which returns err, and report an error instead.
 		log.Printf("configuration: continuing in memory without configuration files, %v", err)
 		config.configType = inMemory
+		config.loadErr = err
 		return
 	}
 	config.storage = config.createFileStorage(configPath)
@@ -485,7 +518,7 @@ func readConfigFilesIntoViper(files []string, config *extendedViper) {
 // explicit MACHINE_ID, are not visible; Set what is needed.
 //
 // Persisted keys are copied, so a Set of one of them writes to the storage of the result. Without a storage, for example
-// without WithPinnedFile, Set changes memory only; check GetStorage() != nil.
+// without WithPinnedFile, Set changes memory only; CheckStorage tells why.
 //
 // A cache enabled on base is enabled on the result, with the TTL of base, unless opts enable a cache. Values are not
 // carried over, so a cache that base has turned off with its CONFIG_CACHE_DISABLED value is enabled on the result.
@@ -650,6 +683,7 @@ func (ev *extendedViper) Clone() Configuration {
 		panic("cloned configuration is of different type")
 	}
 	evClone.ignoredEnvVars = slices.Clone(ev.ignoredEnvVars)
+	evClone.loadErr = ev.loadErr
 
 	for k, v := range ev.alternativeKeys {
 		clone.AddAlternativeKeys(k, v)
