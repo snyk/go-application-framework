@@ -20,9 +20,9 @@ import (
 // validation error wrapping a *SymlinkError, rule files that are symlinks are skipped, and a file below a symlinked
 // folder below the boundary is not allowed. The boundary and the folders above it may be symlinks, which without
 // projectRoot or .git means every folder in the file's path. projectRoot may name the project through a symlink that
-// the file's path does not use, or the other way round, as long as both name the same folder. Skipped symlinks are reported on every call, see
-// WithSkippedPathHandler. It returns an error if the path cannot be stat'ed, is a directory or is not inside
-// projectRoot, or if a rule file cannot be read.
+// the file's path does not use, or the other way round, as long as both name the same folder. Skipped symlinks are
+// logged and counted by WithMetrics on every call. It returns an error if the path cannot be stat'ed, is a directory
+// or is not inside projectRoot, or if a rule file cannot be read.
 func (fw *FileFilter) IsFileAllowed(projectRoot string, ruleFiles []string, globs []string) (bool, error) {
 	defer fw.flushSkippedSymlinkCount()
 	file, err := filepath.Abs(fw.path)

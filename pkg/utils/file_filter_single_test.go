@@ -1,12 +1,14 @@
 package utils
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
 	"path/filepath"
 	"testing"
 
 	"github.com/go-git/go-git/v5"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,13 +26,22 @@ func singleFileTree(t *testing.T, files map[string]string) string {
 }
 
 func singleFileFilter(file string, options ...FileFilterOption) *FileFilter {
+	return singleFileFilterLogging(file, &log.Logger, options...)
+}
+
+func singleFileFilterLogging(file string, logger *zerolog.Logger, options ...FileFilterOption) *FileFilter {
 	sections := WithDotSnykSections([]DotSnykExcludeSectionName{DotSnykExcludeGlobal, DotSnykExcludeSecrets})
-	return NewFileFilter(file, &log.Logger, append(options, sections)...)
+	return NewFileFilter(file, logger, append(options, sections)...)
 }
 
 func requireAllowed(t *testing.T, want bool, file string, options ...FileFilterOption) {
 	t.Helper()
-	allowed, err := singleFileFilter(file, options...).IsFileAllowed("", singleFileRuleFiles, nil)
+	requireAllowedLogging(t, want, file, &log.Logger, options...)
+}
+
+func requireAllowedLogging(t *testing.T, want bool, file string, logger *zerolog.Logger, options ...FileFilterOption) {
+	t.Helper()
+	allowed, err := singleFileFilterLogging(file, logger, options...).IsFileAllowed("", singleFileRuleFiles, nil)
 	require.NoError(t, err)
 	assert.Equal(t, want, allowed, file)
 }
@@ -211,18 +222,21 @@ func TestIsFileAllowed_ThroughDirectorySymlink(t *testing.T) {
 				symlinkOrSkip(t, filepath.Join("real", "sub"), filepath.Join(root, "ln"))
 				requireAllowed(t, true, root+"/ln/../x.go", option)
 				if marker != ".git/HEAD" {
-					skipped := &skippedRecorder{}
-					requireAllowed(t, true, filepath.Join(alias, "main.go"), option, WithSkippedPathHandler(skipped.handle))
-					requireAllowed(t, false, filepath.Join(alias, "debug.log"), option, WithSkippedPathHandler(skipped.handle))
-					requireAllowed(t, marker == "not-git", filepath.Join(alias, "sub", "debug.log"), option, WithSkippedPathHandler(skipped.handle))
-					skipped.requireReportedOnce(t)
+					var logs bytes.Buffer
+					logger := zerolog.New(zerolog.SyncWriter(&logs))
+					requireAllowedLogging(t, true, filepath.Join(alias, "main.go"), &logger, option)
+					requireAllowedLogging(t, false, filepath.Join(alias, "debug.log"), &logger, option)
+					requireAllowedLogging(t, marker == "not-git", filepath.Join(alias, "sub", "debug.log"), &logger, option)
+					assert.Empty(t, logs.String())
 					continue
 				}
 				// The rule file behind a symlinked folder below the boundary must not even be opened.
 				lockPath(t, filepath.Join(root, "real", ".gitignore"), 0o644)
-				skipped := &skippedRecorder{}
-				requireAllowed(t, false, filepath.Join(alias, "main.go"), option, WithSkippedPathHandler(skipped.handle))
-				skipped.requireReportedOnce(t, alias)
+				recorder := newMetricsRecorder(t)
+				var logs bytes.Buffer
+				logger := zerolog.New(zerolog.SyncWriter(&logs))
+				requireAllowedLogging(t, false, filepath.Join(alias, "main.go"), &logger, option, WithMetrics(recorder))
+				requireLoggedAndCounted(t, &logs, recorder, alias)
 			}
 		})
 	}
@@ -235,16 +249,18 @@ func TestIsFileAllowed_SymlinkedFile(t *testing.T) {
 			link, broken := filepath.Join(root, "link.go"), filepath.Join(root, "broken.go")
 			symlinkOrSkip(t, "real.go", link)
 			symlinkOrSkip(t, "missing.go", broken)
-			skipped := &skippedRecorder{}
+			recorder := newMetricsRecorder(t)
+			var logs bytes.Buffer
+			logger := zerolog.New(zerolog.SyncWriter(&logs))
 			for _, file := range []string{link, broken} {
-				filter := singleFileFilter(file, option, WithSkippedPathHandler(skipped.handle))
+				filter := singleFileFilterLogging(file, &logger, option, WithMetrics(recorder))
 				for range 2 {
 					allowed, err := filter.IsFileAllowed("", singleFileRuleFiles, nil)
 					requireSymlinkCatalogError(t, err, file)
 					assert.False(t, allowed)
 				}
 			}
-			skipped.requireReportedOnce(t, link, link, broken, broken)
+			requireLoggedAndCounted(t, &logs, recorder, link, link, broken, broken)
 		})
 	}
 }
@@ -269,10 +285,11 @@ func TestIsFileAllowed_SkipsSymlinkedRuleFile(t *testing.T) {
 			rules := filepath.Join(singleFileTree(t, map[string]string{"rules": "*.js\n"}), "rules")
 			ruleLink := filepath.Join(root, ".gitignore")
 			symlinkOrSkip(t, rules, ruleLink)
-			skipped, recorder := &skippedRecorder{}, newMetricsRecorder(t)
-			requireAllowed(t, true, filepath.Join(root, "a.js"), option, WithSkippedPathHandler(skipped.handle), WithMetrics(recorder))
-			skipped.requireReportedOnce(t, ruleLink)
-			assert.Equal(t, 1, recordedMetrics(t, recorder)[metricVariantLegacy].ints["symlinks.skippedCount"])
+			recorder := newMetricsRecorder(t)
+			var logs bytes.Buffer
+			logger := zerolog.New(zerolog.SyncWriter(&logs))
+			requireAllowedLogging(t, true, filepath.Join(root, "a.js"), &logger, option, WithMetrics(recorder))
+			requireLoggedAndCounted(t, &logs, recorder, ruleLink)
 		})
 	}
 }
