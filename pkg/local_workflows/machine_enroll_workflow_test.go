@@ -79,6 +79,7 @@ func newEnrollEnvWithRuntimeInfo(t *testing.T, withRuntimeInfo bool) *enrollEnv 
 		engine.SetRuntimeInfo(runtimeinfo.New())
 	}
 	require.NoError(t, InitMachineEnrollWorkflow(engine))
+	require.NoError(t, InitAuthEnrollOIDCWorkflow(engine))
 	require.NoError(t, engine.Init())
 	return &enrollEnv{home: home, server: server, engine: engine, config: config}
 }

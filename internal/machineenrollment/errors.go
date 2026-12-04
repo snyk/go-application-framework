@@ -21,6 +21,7 @@ const (
 	CodeIdentifiersAmbiguous = "identifiers_ambiguous"
 	CodeMachineDeprovisioned = "machine_deprovisioned"
 	CodeMachineEnrolled      = "machine_enrolled"
+	CodeOIDCNotTrusted       = "oidc_not_trusted"
 )
 
 // Errors for the typed enrollment errors, for use with errors.Is.
@@ -34,6 +35,8 @@ var (
 	// ErrMachineEnrolled: a fleet key can't enroll a machine that has an active client. An admin has to
 	// issue a device token to re-enroll it.
 	ErrMachineEnrolled = &EnrollmentError{Code: CodeMachineEnrolled}
+	// ErrOIDCNotTrusted: the OIDC token is valid, but no trust policy matches its claims.
+	ErrOIDCNotTrusted = &EnrollmentError{Code: CodeOIDCNotTrusted}
 )
 
 // hints say what to do about an error code.
@@ -42,6 +45,7 @@ var hints = map[string]string{
 	CodeIdentifiersAmbiguous: "ask an admin which machine holds which identifier",
 	CodeMachineDeprovisioned: "the machine is retired and can't enroll again",
 	CodeMachineEnrolled:      "the machine is enrolled already: ask an admin for a device token to enroll it again",
+	CodeOIDCNotTrusted:       "the token is valid, but no trust policy matches this job: ask an admin to add a policy for the CI provider's issuer and this repository or workflow",
 }
 
 // EnrollmentError is an error response of the enrollment service. Match one of the typed
