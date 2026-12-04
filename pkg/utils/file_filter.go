@@ -280,7 +280,7 @@ func (fw *FileFilter) GetAllFiles() chan string {
 
 // GetRules builds a list of glob patterns that can be used to filter filesToFilter.
 // Rule files that are symlinks are never read, as GetAllFiles does not return them.
-// If the root itself is a symlink, it returns a CLI validation failure error from the error catalog that wraps a *SymlinkError.
+// It returns a catalog validation error wrapping a *SymlinkError if the root itself is a symlink.
 func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 	if err := checkNotSymlink(fw.path); err != nil {
 		return nil, err
