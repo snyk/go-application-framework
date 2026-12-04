@@ -2,6 +2,7 @@ package utils
 
 import (
 	"bytes"
+	"fmt"
 	"io/fs"
 	"path/filepath"
 	"testing"
@@ -24,8 +25,8 @@ func singleFileTree(t *testing.T, files map[string]string) string {
 	return root
 }
 
-func singleFileFilter(file string) *FileFilter {
-	return singleFileFilterLogging(file, &log.Logger)
+func singleFileFilter(file string, options ...FileFilterOption) *FileFilter {
+	return singleFileFilterLogging(file, &log.Logger, options...)
 }
 
 func singleFileFilterLogging(file string, logger *zerolog.Logger, options ...FileFilterOption) *FileFilter {
@@ -155,6 +156,25 @@ func TestIsFileAllowed_SymlinkedProjectRoot(t *testing.T) {
 	requireAllowedIn(t, alias, filepath.Join(alias, "a", "main.go"))
 }
 
+func TestIsFileAllowed_ProjectRootAndFileUseDifferentSpellingsOfTheSameFolder(t *testing.T) {
+	tree := singleFileTree(t, map[string]string{"real/.gitignore": "*.log\n", "real/a/debug.log": "x", "real/a/main.go": "x"})
+	alias := filepath.Join(tree, "alias")
+	symlinkOrSkip(t, "real", alias)
+	realDir := filepath.Join(tree, "real")
+
+	for name, tc := range map[string]struct{ root, file string }{
+		"real file, aliased root": {root: alias, file: filepath.Join(realDir, "a", "%s")},
+		"aliased file, real root": {root: realDir, file: filepath.Join(alias, "a", "%s")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			allowed, err := singleFileFilter(fmt.Sprintf(tc.file, "debug.log")).IsFileAllowed(tc.root, singleFileRuleFiles, nil)
+			require.NoError(t, err)
+			assert.False(t, allowed)
+			requireAllowedIn(t, tc.root, fmt.Sprintf(tc.file, "main.go"))
+		})
+	}
+}
+
 func TestIsFileAllowed_GlobsRelativeAndErrors(t *testing.T) {
 	root := singleFileTree(t, map[string]string{"a.txt": "x", "b.go": "x", "b": "x", "c.txt": "x", "x.txt": "x", ".gitignore": "b\n!a.txt\nx.txt\n", ".snyk": "exclude:\n  global:\n    - '!x.txt'\n"})
 	for _, names := range [][]string{singleFileRuleFiles, {".snyk", ".gitignore"}} {
@@ -180,7 +200,7 @@ func TestIsFileAllowed_GlobsRelativeAndErrors(t *testing.T) {
 func TestIsFileAllowed_IgnoresRuleFileNamesWithSeparator(t *testing.T) {
 	root := singleFileTree(t, map[string]string{"outside.ign": "*.txt\n", "proj/a.txt": "x"})
 	names := []string{"../outside.ign", filepath.Join("..", "outside.ign")}
-	allowed, err := singleFileFilter(filepath.Join(root, "proj", "a.txt")).IsFileAllowed(names, nil)
+	allowed, err := singleFileFilter(filepath.Join(root, "proj", "a.txt")).IsFileAllowed("", names, nil)
 	require.NoError(t, err)
 	assert.True(t, allowed)
 }

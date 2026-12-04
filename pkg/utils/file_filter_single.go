@@ -9,28 +9,20 @@ import (
 )
 
 // IsFileAllowed reports whether the rules allow the file at the FileFilter's path, without walking a folder.
-// The rule files named in ruleFiles apply from the file's folder up to the folder that contains .git, or only in
-// the file's folder without a .git. As in GetRules, a name that is not a plain file name never matches, and the
-// default rules and options apply. Nearer rules take precedence and globs come first, as with GetFilteredFiles.
+// The rule files named in ruleFiles apply from the file's folder up to and including the boundary. With projectRoot,
+// which must contain the file, the boundary is projectRoot, as for the path of a folder scan, and a .git below it
+// does not bound the rules. Without projectRoot, it is the folder that contains .git, or the file's folder without a
+// .git. As in GetRules, a name that is not a plain file name never matches, and the default rules and options apply.
+// Nearer rules take precedence and globs come first, as with GetFilteredFiles. With
+// FF_GITIGNORE_RESPECT_TRACKED_FILES, .gitignore rules read the git index, also of a repository above projectRoot.
 //
-// The rule files named in ruleFiles apply from the file's folder and every folder above it, up to and including
-// the boundary. With projectRoot, the boundary is projectRoot, where the project starts like the path of a folder
-// scan: it must lexically contain the file, rules above it never apply, and a .git below it does not bound the
-// rules, as a folder scan reads the rule files of nested repositories too. Without projectRoot, the boundary is the
-// folder that contains .git, or the file's own folder if there is none, and the rule files in a folder above, such as
-// the project's root .snyk, are not applied. Rules nearer to the file take precedence; globs come first, as with
-// GetFilteredFiles. WithConfig flags, WithDotSnykSections and the default rules apply as in GetRules.
-// FF_GITIGNORE_RESPECT_TRACKED_FILES makes a call with .gitignore rules open the repository, also one above
-// projectRoot as a folder scan does, and read the git index.
-//
-// Symlinks are never followed. A path that is itself a symlink, also a broken one, returns a catalog validation error
-// wrapping a *SymlinkError with its absolute path. Rule files that are symlinks or not regular files are skipped. The
-// boundary folder and the folders above it may be symlinks, although GetFilteredFiles would reject such a root; a
-// symlinked folder that contains .git, without projectRoot, is a boundary itself, so its files are judged by its
-// rules. A file below a symlinked folder below the boundary is not allowed. Skipped symlinks are logged and counted
-// by WithMetrics on every call. The path is made absolute first, resolving ".." lexically, as is projectRoot. It
-// returns an error if the path cannot be stat'ed, is a directory or is not inside projectRoot, or if a rule file
-// cannot be read.
+// The path and projectRoot are made absolute, resolving ".." lexically. A path that is a symlink returns a catalog
+// validation error wrapping a *SymlinkError, rule files that are symlinks are skipped, and a file below a symlinked
+// folder below the boundary is not allowed. The boundary and the folders above it may be symlinks, which without
+// projectRoot or .git means every folder in the file's path. projectRoot may name the project through a symlink that
+// the file's path does not use, or the other way round, as long as both name the same folder. Skipped symlinks are
+// logged and counted by WithMetrics on every call. It returns an error if the path cannot be stat'ed, is a directory
+// or is not inside projectRoot, or if a rule file cannot be read.
 func (fw *FileFilter) IsFileAllowed(projectRoot string, ruleFiles []string, globs []string) (bool, error) {
 	defer fw.flushSkippedSymlinkCount()
 	file, err := filepath.Abs(fw.path)
@@ -82,6 +74,8 @@ func (fw *FileFilter) IsFileAllowed(projectRoot string, ruleFiles []string, glob
 }
 
 // absProjectRoot returns projectRoot made absolute, or "" if it is empty, and an error if it does not contain dir.
+// If dir is not below projectRoot by name, the nearest folder above dir that is the same folder as projectRoot is
+// returned instead, so that the boundary matches the spelling of dir, as when one of them goes through a symlink.
 func absProjectRoot(projectRoot, dir string) (string, error) {
 	if projectRoot == "" {
 		return "", nil
@@ -90,10 +84,25 @@ func absProjectRoot(projectRoot, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if rel, err := filepath.Rel(projectRoot, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("the folder %s is not inside the project root %s", dir, projectRoot)
+	if isBelow(projectRoot, dir) {
+		return projectRoot, nil
 	}
-	return projectRoot, nil
+	if rootInfo, err := os.Stat(projectRoot); err == nil && rootInfo.IsDir() {
+		for current := dir; ; current = filepath.Dir(current) {
+			if info, err := os.Stat(current); err == nil && os.SameFile(rootInfo, info) {
+				return current, nil
+			}
+			if filepath.Dir(current) == current {
+				break
+			}
+		}
+	}
+	return "", fmt.Errorf("the folder %s is not inside the project root %s", dir, projectRoot)
+}
+
+func isBelow(root, dir string) bool {
+	rel, err := filepath.Rel(root, dir)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // ruleFolders returns the folder that bounds the rules of dir, which is projectRoot or, without it, the folder
