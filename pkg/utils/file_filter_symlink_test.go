@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,8 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/snyk/go-application-framework/internal/metrics"
 )
 
 func symlinkOrSkip(t *testing.T, target, link string) {
@@ -49,14 +52,69 @@ func gitSemanticsStates() map[string]FileFilterOption {
 	}
 }
 
+// requireLoggedAndCounted decodes the logs as JSON, as zerolog escapes the backslashes of Windows paths.
+func requireLoggedAndCounted(t *testing.T, logs *bytes.Buffer, recorder *metrics.RecorderFake, expected ...string) {
+	t.Helper()
+	requireSkippedReported(t, logs, recorder, "debug", expected...)
+}
+
+func requireRootLoggedAndCounted(t *testing.T, logs *bytes.Buffer, recorder *metrics.RecorderFake, root string, times int) {
+	t.Helper()
+	requireSkippedReported(t, logs, recorder, "warn", slices.Repeat([]string{root}, times)...)
+}
+
+func requireSkippedReported(t *testing.T, logs *bytes.Buffer, recorder *metrics.RecorderFake, level string, expected ...string) {
+	t.Helper()
+
+	var logged, want []string
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var entry struct{ Level, Error string }
+		require.NoError(t, json.Unmarshal([]byte(line), &entry))
+		assert.Equal(t, level, entry.Level)
+		logged = append(logged, entry.Error)
+	}
+	for _, path := range expected {
+		want = append(want, (&SymlinkError{Path: path}).Error())
+	}
+	assert.ElementsMatch(t, want, logged)
+	assert.Equal(t, len(expected), recordedMetrics(t, recorder)[metricVariantLegacy].ints["symlinks.skippedCount"])
+}
+
 func TestGetAllFiles_SkipsSymlinks(t *testing.T) {
 	for name, option := range gitSemanticsStates() {
 		t.Run(name, func(t *testing.T) {
 			root := createSymlinkTree(t)
+			recorder := newMetricsRecorder(t)
+			var logs bytes.Buffer
+			logger := zerolog.New(zerolog.SyncWriter(&logs))
+			fileFilter := NewFileFilter(root, &logger, option, WithMetrics(recorder))
 
-			files := drainFilteredFiles(t, NewFileFilter(root, &log.Logger, option).GetAllFiles())
+			files := drainFilteredFiles(t, fileFilter.GetAllFiles())
 
 			assert.ElementsMatch(t, []string{filepath.Join(root, "real.js"), filepath.Join(root, "real-dir", "file.js")}, files)
+			reported := []string{filepath.Join(root, "linked_vuln.js"), filepath.Join(root, "inside-link.js"), filepath.Join(root, "linked-dir")}
+			requireLoggedAndCounted(t, &logs, recorder, reported...)
+		})
+	}
+}
+
+func TestFileFilter_ReportsSkippedSymlinksOnEveryScan(t *testing.T) {
+	for name, option := range gitSemanticsStates() {
+		t.Run(name, func(t *testing.T) {
+			root := createSymlinkTree(t)
+			recorder := newMetricsRecorder(t)
+			var logs bytes.Buffer
+			logger := zerolog.New(zerolog.SyncWriter(&logs))
+			fileFilter := NewFileFilter(root, &logger, option, WithMetrics(recorder))
+			reported := []string{filepath.Join(root, "linked_vuln.js"), filepath.Join(root, "inside-link.js"), filepath.Join(root, "linked-dir")}
+
+			for scan := 1; scan <= 2; scan++ {
+				rules, err := fileFilter.GetRules([]string{".gitignore"})
+				require.NoError(t, err)
+				drainFilteredFiles(t, fileFilter.GetFilteredFiles(fileFilter.GetAllFiles(), rules))
+
+				requireLoggedAndCounted(t, &logs, recorder, slices.Repeat(reported, scan)...)
+			}
 		})
 	}
 }
@@ -69,13 +127,17 @@ func TestGetRules_IgnoresSymlinkedRuleFile(t *testing.T) {
 			createFileInPath(t, rules, []byte("*.js\n"))
 			symlinkOrSkip(t, rules, filepath.Join(root, ".gitignore"))
 			createFileInPath(t, filepath.Join(root, "a.js"), []byte("x"))
-			fileFilter := NewFileFilter(root, &log.Logger, option)
+			recorder := newMetricsRecorder(t)
+			var logs bytes.Buffer
+			logger := zerolog.New(zerolog.SyncWriter(&logs))
+			fileFilter := NewFileFilter(root, &logger, option, WithMetrics(recorder))
 
 			globs, err := fileFilter.GetRules([]string{".gitignore"})
 			require.NoError(t, err)
 
 			assert.Equal(t, []string{"**/.git/**"}, globs)
 			assert.Equal(t, []string{filepath.Join(root, "a.js")}, drainFilteredFiles(t, fileFilter.GetFilteredFiles(fileFilter.GetAllFiles(), globs)))
+			requireLoggedAndCounted(t, &logs, recorder, filepath.Join(root, ".gitignore"))
 		})
 	}
 }
@@ -84,8 +146,15 @@ func TestGetFilteredFiles_ExcludesSymlinks(t *testing.T) {
 	for name, option := range gitSemanticsStates() {
 		t.Run(name, func(t *testing.T) {
 			root := createSymlinkTree(t)
-			fileFilter := NewFileFilter(root, &log.Logger, option)
+			createFileInPath(t, filepath.Join(root, "real-dir", "nested", "deep.js"), []byte("x"))
+			symlinkOrSkip(t, "nested", filepath.Join(root, "real-dir", "nested-link"))
+			recorder := newMetricsRecorder(t)
+			var logs bytes.Buffer
+			logger := zerolog.New(zerolog.SyncWriter(&logs))
+			fileFilter := NewFileFilter(root, &logger, option, WithMetrics(recorder))
 			globs := []string{"**/.git/**"}
+			sep := string(os.PathSeparator)
+			perCase := NewFileFilter(root, &log.Logger, option)
 
 			cases := []struct {
 				input string
@@ -97,6 +166,10 @@ func TestGetFilteredFiles_ExcludesSymlinks(t *testing.T) {
 				{input: filepath.Join(root, "inside-link.js")},
 				{input: filepath.Join(root, "linked-dir")},
 				{input: filepath.Join(root, "linked-dir", "file.js")},
+				{input: filepath.Join(root, "linked-dir", "nested", "deep.js")},
+				{input: filepath.Join(root, "linked-dir", "nested-link", "deep.js")},
+				{input: root + sep + "." + sep + "linked-dir" + sep + "file.js"},
+				{input: root + sep + sep + "inside-link.js"},
 				{input: filepath.Join(root, "missing.js"), kept: true},
 			}
 
@@ -107,12 +180,35 @@ func TestGetFilteredFiles_ExcludesSymlinks(t *testing.T) {
 					expected = append(expected, tc.input)
 				}
 				t.Run(filepath.Base(tc.input), func(t *testing.T) {
-					got := drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel([]string{tc.input}), globs))
+					got := drainFilteredFiles(t, perCase.GetFilteredFiles(filesChannel([]string{tc.input}), globs))
 					assert.Equal(t, tc.kept, len(got) == 1, "%s returned %q", tc.input, got)
 				})
 			}
 
 			assert.ElementsMatch(t, expected, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), globs)))
+			// A file below symlinked folders is reported as the topmost one, once, however many of its files are offered
+			// and however unclean the paths are.
+			reported := []string{filepath.Join(root, "linked_vuln.js"), filepath.Join(root, "inside-link.js"), filepath.Join(root, "linked-dir")}
+			requireLoggedAndCounted(t, &logs, recorder, reported...)
+		})
+	}
+}
+
+func TestGetFilteredFiles_ReportsSymlinkOnceUnderConcurrency(t *testing.T) {
+	for name, option := range gitSemanticsStates() {
+		t.Run(name, func(t *testing.T) {
+			root := createSymlinkTree(t)
+			link := filepath.Join(root, "inside-link.js")
+			inputs := slices.Repeat([]string{link, filepath.Join(root, "linked-dir", "file.js")}, 50)
+			recorder := newMetricsRecorder(t)
+			var logs bytes.Buffer
+			logger := zerolog.New(zerolog.SyncWriter(&logs))
+			fileFilter := NewFileFilter(root, &logger, option, WithMetrics(recorder), WithThreadNumber(8))
+
+			assert.Empty(t, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), nil)))
+			assert.Empty(t, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), nil)))
+
+			requireLoggedAndCounted(t, &logs, recorder, link, filepath.Join(root, "linked-dir"), link, filepath.Join(root, "linked-dir"))
 		})
 	}
 }
@@ -138,10 +234,18 @@ func TestGetRules_SymlinkedRoot(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for _, tc := range symlinkedRoots(t) {
 				t.Run(tc.name, func(t *testing.T) {
-					globs, err := NewFileFilter(tc.root, &log.Logger, option).GetRules([]string{".gitignore"})
+					recorder := newMetricsRecorder(t)
+					var logs bytes.Buffer
+					logger := zerolog.New(zerolog.SyncWriter(&logs))
+					fileFilter := NewFileFilter(tc.root, &logger, option, WithMetrics(recorder))
+
+					globs, err := fileFilter.GetRules([]string{".gitignore"})
 
 					requireSymlinkCatalogError(t, err, tc.root)
 					assert.Nil(t, globs)
+					requireRootLoggedAndCounted(t, &logs, recorder, tc.root, 1)
+					drainFilteredFiles(t, fileFilter.GetAllFiles())
+					requireRootLoggedAndCounted(t, &logs, recorder, tc.root, 2)
 				})
 			}
 		})
@@ -153,19 +257,43 @@ func TestGetAllFiles_SymlinkedRoot(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for _, tc := range symlinkedRoots(t) {
 				t.Run(tc.name, func(t *testing.T) {
+					recorder := newMetricsRecorder(t)
 					var logs bytes.Buffer
 					logger := zerolog.New(&logs)
-					fileFilter := NewFileFilter(tc.root, &logger, option)
+					fileFilter := NewFileFilter(tc.root, &logger, option, WithMetrics(recorder))
 
 					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetAllFiles()))
 					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetAllFiles()))
+					requireRootLoggedAndCounted(t, &logs, recorder, tc.root, 2)
 
 					lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
-					require.Len(t, lines, 1, logs.String())
+					require.Len(t, lines, 2, logs.String())
 					var entry map[string]any
 					require.NoError(t, json.Unmarshal([]byte(lines[0]), &entry))
 					assert.Equal(t, "warn", entry["level"])
-					assert.Equal(t, tc.root, entry["path"])
+					assert.Equal(t, "skipping files of symlinked root", entry["message"])
+					assert.Equal(t, tc.root+" is a symbolic link. Snyk does not follow symbolic links; pass the real path instead.", entry["error"])
+				})
+			}
+		})
+	}
+}
+
+func TestGetFilteredFiles_SymlinkedRoot(t *testing.T) {
+	for name, option := range gitSemanticsStates() {
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range symlinkedRoots(t) {
+				t.Run(tc.name, func(t *testing.T) {
+					recorder := newMetricsRecorder(t)
+					var logs bytes.Buffer
+					logger := zerolog.New(zerolog.SyncWriter(&logs))
+					fileFilter := NewFileFilter(tc.root, &logger, option, WithMetrics(recorder))
+					inputs := []string{filepath.Join(tc.root, "secret.js"), filepath.Join(tc.root, "other.js")}
+
+					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), nil)))
+					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), nil)))
+
+					requireRootLoggedAndCounted(t, &logs, recorder, tc.root, 2)
 				})
 			}
 		})
