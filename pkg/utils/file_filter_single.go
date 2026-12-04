@@ -12,11 +12,11 @@ import (
 // the file's folder without a .git. As in GetRules, a name that is not a plain file name never matches, and the
 // default rules and options apply. Nearer rules take precedence and globs come first, as with GetFilteredFiles.
 //
-// The path is made absolute, resolving ".." lexically. A path that is a symlink returns a *SymlinkError, rule files
-// that are symlinks are skipped, and a file below a symlinked folder below the boundary is not allowed. The boundary
-// and the folders above it may be symlinks, which without a .git means every folder in the file's path. Skipped
-// symlinks are reported on every call, see WithSkippedPathHandler. It returns an error if the path cannot be stat'ed
-// or is a directory, or if a rule file cannot be read.
+// The path is made absolute, resolving ".." lexically. A path that is a symlink returns a catalog validation error
+// wrapping a *SymlinkError, rule files that are symlinks are skipped, and a file below a symlinked folder below the
+// boundary is not allowed. The boundary and the folders above it may be symlinks, which without a .git means every
+// folder in the file's path. Skipped symlinks are reported on every call, see WithSkippedPathHandler. It returns an
+// error if the path cannot be stat'ed or is a directory, or if a rule file cannot be read.
 func (fw *FileFilter) IsFileAllowed(ruleFiles []string, globs []string) (bool, error) {
 	defer fw.flushSkippedSymlinkCount()
 	file, err := filepath.Abs(fw.path)
