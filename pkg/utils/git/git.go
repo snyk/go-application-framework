@@ -181,9 +181,10 @@ func NormalizeGitURL(rawUrl string) string {
 	}
 }
 
-// normalizeURLPath normalizes the path of a URL by adding a ".git" suffix if it doesn't exist
-// and removing any leading "/" characters.
+// normalizeURLPath normalizes the path of a URL by removing any trailing "/" characters, adding a
+// ".git" suffix if it doesn't exist and removing any leading "/" characters.
 func normalizeURLPath(path string) string {
+	path = strings.TrimRight(path, "/")
 	if !strings.HasSuffix(path, ".git") {
 		path = path + ".git"
 	}

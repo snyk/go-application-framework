@@ -179,13 +179,6 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		if err != nil {
 			return nil, err
 		}
-
-		orgName := config.GetString(configuration.ORGANIZATION_SLUG)
-
-		uiErr := userInterface.Output(getIgnoreRequestDetailsStructure(expireStr, userName, orgName, ignoreType, reason))
-		if uiErr != nil {
-			logger.Warn().Err(uiErr).Send()
-		}
 	} else {
 		if findingsId == "" {
 			return nil, cli.NewEmptyFlagOptionError("The finding-id is required. Provide it using the --finding-id flag.")
@@ -208,6 +201,24 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		}
 	}
 
+	openSource := isOpenSourceIssueId(findingsId)
+	if openSource {
+		repoUrl = git.NormalizeGitURL(repoUrl)
+		// a URL can pass the checks above and still be empty once normalized
+		if repoUrl == "" {
+			return nil, cli.NewEmptyFlagOptionError("The remote repository URL could not be automatically detected. Provide it using the --remote-repo-url flag.")
+		}
+	}
+
+	if interactive {
+		orgName := config.GetString(configuration.ORGANIZATION_SLUG)
+
+		uiErr := userInterface.Output(getIgnoreRequestDetailsStructure(expireStr, userName, orgName, findingsId, repoUrl, ignoreType, reason))
+		if uiErr != nil {
+			logger.Warn().Err(uiErr).Send()
+		}
+	}
+
 	branchName, branchNameErr := git.BranchNameFromDir(config.GetString(configuration.INPUT_DIRECTORY))
 	if branchNameErr != nil {
 		logger.Warn().Err(branchNameErr).Send()
@@ -218,7 +229,12 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		return nil, err
 	}
 
-	payload := createPayload(repoUrl, branchName, expire, ignoreType, reason, findingsId)
+	var payload policyApi.CreatePolicyPayload
+	if openSource {
+		payload = createOpenSourcePayload(repoUrl, expire, ignoreType, reason, findingsId)
+	} else {
+		payload = createPayload(repoUrl, branchName, expire, ignoreType, reason, findingsId)
+	}
 	response, err := sendCreateIgnore(invocationCtx, payload, orgUuid)
 
 	if err != nil {
@@ -247,9 +263,11 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	return output, err
 }
 
-func getIgnoreRequestDetailsStructure(expire, userName, orgName, ignoreType, reason string) string {
+// getIgnoreRequestDetailsStructure returns the details of an ignore request shown before it is sent. The repository URL
+// is shown without git credentials, since it can be a remote such as https://user:token@host/org/repo.
+func getIgnoreRequestDetailsStructure(expire, userName, orgName, findingsId, repoUrl, ignoreType, reason string) string {
 	requestedOn := time.Now().Format(time.DateOnly)
-	return fmt.Sprintf("\n  Organization:  %s\n  Requested on:  %s\n  Requested by:  %s\n  Expiration:    %s\n  Ignore type:   %s\n  Reason:        %s", orgName, requestedOn, userName, expire, ignoreType, reason)
+	return fmt.Sprintf("\n  Organization:  %s\n  Requested on:  %s\n  Requested by:  %s\n  Finding ID:    %s\n  Repository:    %s\n  Expiration:    %s\n  Ignore type:   %s\n  Reason:        %s", orgName, requestedOn, userName, findingsId, git.StripGitCredentials(repoUrl), expire, ignoreType, reason)
 }
 
 func getExpireValue(expiryString string) (*time.Time, error) {
@@ -311,6 +329,26 @@ func createPayload(repoUrl string, branchName string, expire *time.Time, ignoreT
 		LogicalOperator: policyApi.PolicyCreateAnd,
 	}
 	payload.Data.Type = policyApi.CreatePolicyPayloadDataTypePolicy
+	return payload
+}
+
+// createOpenSourcePayload returns the payload of an ignore for an Open Source issue in every branch and every project of
+// a repository. Unlike a Snyk Code payload it has no meta: the repository is a condition, and there is no branch to record.
+func createOpenSourcePayload(repoUrl string, expire *time.Time, ignoreType string, reason string, snykId string) policyApi.CreatePolicyPayload {
+	payload := createPayload(repoUrl, "", expire, ignoreType, reason, snykId)
+	payload.Data.Meta = nil
+	payload.Data.Attributes.ConditionsGroup.Conditions = []policyApi.PolicyCreateCondition{
+		{
+			Field:    policyApi.PolicyCreateSnykID,
+			Operator: policyApi.PolicyCreateIncludes,
+			Value:    snykId,
+		},
+		{
+			Field:    policyApi.PolicyCreateRepositoryURL,
+			Operator: policyApi.PolicyCreateIncludes,
+			Value:    repoUrl,
+		},
+	}
 	return payload
 }
 
