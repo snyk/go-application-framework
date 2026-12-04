@@ -2,8 +2,10 @@ package utils
 
 import (
 	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -73,7 +75,8 @@ func TestScopedMatcher_MatchesExpectedPaths(t *testing.T) {
 	}
 	actual := newScopedMatcher(globs)
 	assert.Equal(t, []string{"repo/a", ".java"}, actual.globs[4].required) // "/**/" in globs[4] compiles to "(/|/.+/)"
-	assert.Nil(t, actual.globs[14].regexp, "globs[14] does not compile, so it is dropped")
+	assert.Nil(t, actual.globs[14].regexp(), "globs[14] does not compile, so it is dropped")
+	assert.Nil(t, actual.globs[14].required)
 	applicable := actual.globsFor("/repo/main/")
 	expectedIndices := []int{0, 1, 2, 3, 8, 9, 11, 12, 13, 14}
 	require.Len(t, applicable, len(expectedIndices), "unscoped globs and globs scoped to /repo/")
@@ -195,5 +198,27 @@ func TestRequiredLiterals(t *testing.T) {
 		`^(|.*/)a\x{FFFD}b(|/.*)$`:               nil,
 	} {
 		assert.Equal(t, expected, requiredLiterals(expr), expr)
+	}
+}
+
+func TestLazyRegexp(t *testing.T) {
+	assert.Nil(t, lazyRegexp("")())
+	assert.Nil(t, lazyRegexp("^(x")())
+	compiled := lazyRegexp("^a$")
+	assert.True(t, compiled().MatchString("a"))
+	assert.False(t, compiled().MatchString("ab"))
+	assert.Same(t, compiled(), compiled())
+}
+
+func TestLazyRegexp_CompilesOnceForConcurrentCallers(t *testing.T) {
+	compiled := lazyRegexp("^a$")
+	results := make([]*regexp.Regexp, 8)
+	var callers sync.WaitGroup
+	for i := range results {
+		callers.Go(func() { results[i] = compiled() })
+	}
+	callers.Wait()
+	for _, result := range results {
+		assert.Same(t, results[0], result)
 	}
 }
