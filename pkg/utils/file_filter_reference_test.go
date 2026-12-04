@@ -4,11 +4,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/go-git/go-git/v5"
-	gitignore "github.com/sabhiram/go-gitignore"
 )
 
 // referenceExclusionPredicate is the exclusion predicate GetFilteredFiles had before excluded-folder
@@ -18,9 +18,9 @@ func (fw *FileFilter) referenceExclusionPredicate(globs []string) func(file, tar
 	if fw.config.GetBool(FF_GITIGNORE_RESPECT_TRACKED_FILES) {
 		return fw.referenceTrackedFileExclusionPredicate(globs)
 	}
-	globPatternMatcher := gitignore.CompileIgnoreLines(globs...)
+	globPatternMatcher := referenceMatcher(globs)
 	return func(_, target string) bool {
-		return globPatternMatcher.MatchesPath(target)
+		return globPatternMatcher(target)
 	}
 }
 
@@ -41,11 +41,11 @@ func (fw *FileFilter) referenceTrackedFileExclusionPredicate(globs []string) fun
 		allGlobs = append(allGlobs, glob)
 	}
 
-	otherMatcher := gitignore.CompileIgnoreLines(globs...)
+	otherMatcher := referenceMatcher(globs)
 
-	allMatcher := gitignore.CompileIgnoreLines(allGlobs...)
+	allMatcher := referenceMatcher(allGlobs)
 	defaultPredicate := func(_, target string) bool {
-		return allMatcher.MatchesPath(filepath.ToSlash(target))
+		return allMatcher(filepath.ToSlash(target))
 	}
 
 	if !hasGitignoreGlobs {
@@ -87,14 +87,14 @@ func (fw *FileFilter) referenceTrackedFileExclusionPredicate(globs []string) fun
 		normalizedPath := filepath.ToSlash(target)
 		relativePath, err := filepath.Rel(repoRoot, file)
 		if err != nil {
-			return allMatcher.MatchesPath(normalizedPath)
+			return allMatcher(normalizedPath)
 		}
 
 		if trackedFiles[filepath.ToSlash(relativePath)] {
-			return otherMatcher.MatchesPath(normalizedPath)
+			return otherMatcher(normalizedPath)
 		}
 
-		return allMatcher.MatchesPath(normalizedPath)
+		return allMatcher(normalizedPath)
 	}
 }
 
@@ -152,6 +152,31 @@ func referenceIsLinked(root, file string) bool {
 		}
 	}
 	return false
+}
+
+// referenceMatcher reports whether globs ignore a path, with the semantics of go-gitignore: the last glob that
+// matches decides, and a negated glob re-includes. It runs every glob's expression from globRegexp on the path,
+// without the scope and literal shortcuts scopedMatcher takes, so tests can use it to check those shortcuts.
+func referenceMatcher(globs []string) func(path string) bool {
+	type rule struct {
+		expr    *regexp.Regexp
+		negated bool
+	}
+	var rules []rule
+	for _, glob := range globs {
+		expr, negated := globRegexp(glob)
+		if compiled, err := regexp.Compile(expr); expr != "" && err == nil {
+			rules = append(rules, rule{compiled, negated})
+		}
+	}
+	return func(path string) bool {
+		for i := len(rules) - 1; i >= 0; i-- {
+			if rules[i].expr.MatchString(path) {
+				return !rules[i].negated
+			}
+		}
+		return false
+	}
 }
 
 func filesChannel(files []string) chan string {
