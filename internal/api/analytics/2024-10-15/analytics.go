@@ -203,7 +203,15 @@ type Persona struct {
 type Platform struct {
 	Arch string `json:"arch"`
 
-	// Configuration Client network and security configuration values.
+	// Configuration Client network and security configuration values as a free-form map,
+	// similar to `interaction.extension`.
+	//
+	// Only strings, integers, and boolean values are allowed.
+	//
+	// In this API version the analytics sink still persists the known keys
+	// `proxy`, `extra_ca_certs`, `insecure_https`, `network_request_attempts`,
+	// and `fips`. Other keys are accepted on the wire for forward compatibility
+	// but are not persisted yet.
 	Configuration *PlatformConfiguration `json:"configuration,omitempty"`
 	Os            string                 `json:"os"`
 
@@ -211,23 +219,16 @@ type Platform struct {
 	Osname *string `json:"osname,omitempty"`
 }
 
-// PlatformConfiguration Client network and security configuration values.
-type PlatformConfiguration struct {
-	// ExtraCaCerts Whether extra CA certificates are configured.
-	ExtraCaCerts *bool `json:"extra_ca_certs,omitempty"`
-
-	// Fips Whether FIPS mode is configured.
-	Fips *bool `json:"fips,omitempty"`
-
-	// InsecureHttps Whether insecure HTTPS is configured.
-	InsecureHttps *bool `json:"insecure_https,omitempty"`
-
-	// NetworkRequestAttempts The configured number of network request attempts.
-	NetworkRequestAttempts *int `json:"network_request_attempts,omitempty"`
-
-	// Proxy Whether an HTTP proxy is in use.
-	Proxy *bool `json:"proxy,omitempty"`
-}
+// PlatformConfiguration Client network and security configuration values as a free-form map,
+// similar to `interaction.extension`.
+//
+// Only strings, integers, and boolean values are allowed.
+//
+// In this API version the analytics sink still persists the known keys
+// `proxy`, `extra_ca_certs`, `insecure_https`, `network_request_attempts`,
+// and `fips`. Other keys are accepted on the wire for forward compatibility
+// but are not persisted yet.
+type PlatformConfiguration map[string]interface{}
 
 // QueryVersion Requested API version
 type QueryVersion = string
