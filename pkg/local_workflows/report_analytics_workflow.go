@@ -242,29 +242,26 @@ func addPlatformConfiguration(rt *api.Runtime, config configuration.Configuratio
 	if rt.Platform == nil {
 		rt.Platform = &api.Platform{Os: runtime.GOOS, Arch: runtime.GOARCH}
 	}
-	if rt.Platform.Configuration == nil {
+	if rt.Platform.Configuration == nil || *rt.Platform.Configuration == nil {
 		rt.Platform.Configuration = &api.PlatformConfiguration{}
 	}
-	platformConfig := rt.Platform.Configuration
-	if platformConfig.InsecureHttps == nil {
-		platformConfig.InsecureHttps = new(config.GetBool(configuration.INSECURE_HTTPS))
+	platformConfig := *rt.Platform.Configuration
+	setIfAbsent := func(key string, value func() any) {
+		if _, found := platformConfig[key]; !found {
+			platformConfig[key] = value()
+		}
 	}
-	if platformConfig.Fips == nil {
-		platformConfig.Fips = new(config.GetBool(configuration.FIPS_ENABLED))
-	}
-	if platformConfig.NetworkRequestAttempts == nil {
-		// the retry middleware makes a single attempt when the setting is below 1
-		platformConfig.NetworkRequestAttempts = new(max(config.GetInt(middleware.ConfigurationKeyRequestAttempts), 1))
-	}
-	if platformConfig.ExtraCaCerts == nil {
-		platformConfig.ExtraCaCerts = new(config.GetString(configuration.ADD_TRUSTED_CA_FILE) != "")
-	}
-	if platformConfig.Proxy == nil {
+	setIfAbsent("insecure_https", func() any { return config.GetBool(configuration.INSECURE_HTTPS) })
+	setIfAbsent("fips", func() any { return config.GetBool(configuration.FIPS_ENABLED) })
+	// the retry middleware makes a single attempt when the setting is below 1
+	setIfAbsent("network_request_attempts", func() any { return max(config.GetInt(middleware.ConfigurationKeyRequestAttempts), 1) })
+	setIfAbsent("extra_ca_certs", func() any { return config.GetString(configuration.ADD_TRUSTED_CA_FILE) != "" })
+	if _, found := platformConfig["proxy"]; !found {
 		proxied, err := isProxied(config.GetString(configuration.API_URL))
 		if err != nil {
 			logger.Printf("Leaving out the proxy configuration: %v", err)
 		} else {
-			platformConfig.Proxy = &proxied
+			platformConfig["proxy"] = proxied
 		}
 	}
 }

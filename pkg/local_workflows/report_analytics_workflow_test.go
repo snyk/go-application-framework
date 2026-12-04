@@ -200,6 +200,18 @@ func Test_ReportAnalytics_ReportAnalyticsEntryPoint_keepsPlatformConfigurationOf
 	require.NoError(t, err)
 }
 
+func Test_ReportAnalytics_ReportAnalyticsEntryPoint_keepsUnknownPlatformConfigurationKeysOfTheProducer(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	payload := testWithPlatformConfiguration(testGetAnalyticsV2PayloadString(), `{"custom_flag": "enabled", "custom_count": 7, "custom_switch": true}`)
+	expected := testEnriched(testGetAnalyticsV2PayloadString(),
+		`{"custom_count": 7, "custom_flag": "enabled", "custom_switch": true, "extra_ca_certs": false, "fips": false, "insecure_https": false, "network_request_attempts": 1, "proxy": false}`)
+	invocationCtx := testReportAnalyticsInvocationContext(t, ctrl, testGetMockHTTPClient(t, expected), nil)
+
+	_, err := reportAnalyticsEntrypoint(invocationCtx, []workflow.Data{testPayload(payload)})
+
+	require.NoError(t, err)
+}
+
 func Test_ReportAnalytics_ReportAnalyticsEntryPoint_addsPlatformWhenMissing(t *testing.T) {
 	interaction := `"interaction": {"id": "urn:snyk:interaction:8c846423-de44-4117-9d6d-2fca77f982a8", "status": "succeeded",
 		"target": {"id": "pkg:filesystem/abc/file"}, "timestamp_ms": 1693569600000, "type": "Scan done"}`
@@ -393,6 +405,9 @@ func Test_ReportAnalytics_ReportAnalyticsEntryPoint_rejectsInvalidInput(t *testi
 		"platform configuration is not object": testWithPlatformConfiguration(testGetAnalyticsV2PayloadString(), `5`),
 		"proxy not boolean":                    testWithPlatformConfiguration(testGetAnalyticsV2PayloadString(), `{"proxy": "yes"}`),
 		"network request attempts not integer": testWithPlatformConfiguration(testGetAnalyticsV2PayloadString(), `{"network_request_attempts": 1.5}`),
+		"unknown key is object":                testWithPlatformConfiguration(testGetAnalyticsV2PayloadString(), `{"custom": {"a": "b"}}`),
+		"unknown key is array":                 testWithPlatformConfiguration(testGetAnalyticsV2PayloadString(), `{"custom": [1]}`),
+		"unknown key is null":                  testWithPlatformConfiguration(testGetAnalyticsV2PayloadString(), `{"custom": null}`),
 		"osname not string":                    strings.Replace(testGetAnalyticsV2PayloadString(), `"os":`, `"osname": 15, "os":`, 1),
 		"persona not object":                   strings.Replace(testGetAnalyticsV2PayloadString(), `"results":`, `"persona": "claude_code", "results":`, 1),
 		"persona interactive mode not string":  strings.Replace(testGetAnalyticsV2PayloadString(), `"results":`, `"persona": {"interactive_mode": 6}, "results":`, 1),
