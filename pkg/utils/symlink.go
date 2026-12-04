@@ -18,9 +18,8 @@ func (e *SymlinkError) Error() string {
 	return fmt.Sprintf("%s is a symbolic link. Snyk does not follow symbolic links; pass the real path instead.", e.Path)
 }
 
-// checkNotSymlink returns a CLI validation failure error from the error catalog, with the path as meta and a
-// *SymlinkError as cause, if the last element of path is a symbolic link, also when path ends in
-// separators or "." elements. Only the last element counts: a path through a symlinked parent folder is allowed.
+// checkNotSymlink returns a catalog validation error wrapping a *SymlinkError if the last element of path is a
+// symbolic link, also when path ends in separators or "." elements. Only the last element counts: a path through a symlinked parent folder is allowed.
 // A path that cannot be stat'ed, for example because it does not exist, is not reported, as it cannot be read either.
 // Windows junctions (mount points) are not symbolic links to Go and are not reported.
 func checkNotSymlink(path string) error {

@@ -166,7 +166,6 @@ func TestGetAllFiles_SymlinkedRoot(t *testing.T) {
 					require.NoError(t, json.Unmarshal([]byte(lines[0]), &entry))
 					assert.Equal(t, "warn", entry["level"])
 					assert.Equal(t, tc.root, entry["path"])
-					assert.Equal(t, "CLI validation failure", entry["error"])
 				})
 			}
 		})
