@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	cli_error "github.com/snyk/error-catalog-golang-public/cli"
+	"github.com/snyk/error-catalog-golang-public/snyk_errors"
 	"github.com/spf13/pflag"
 
 	"github.com/snyk/go-application-framework/internal/api"
@@ -184,7 +185,7 @@ func configEnvironmentWorkflowEntryPoint(invocationCtx workflow.InvocationContex
 	}
 
 	if storageErr := configuration.CheckStorage(invocationCtx.Context(), config); storageErr != nil && !errors.Is(storageErr, configuration.ErrNoStorage) {
-		return result, cli_error.NewConfigNotPersistedError(fmt.Sprintf("The environment is not changed because it cannot be stored: %s", storageErr))
+		return result, cli_error.NewConfigNotPersistedError(fmt.Sprintf("The environment is not changed because it cannot be stored: %s", storageErrorDetail(storageErr)), snyk_errors.WithCause(storageErr))
 	}
 
 	config.Unset(configuration.ORGANIZATION)
