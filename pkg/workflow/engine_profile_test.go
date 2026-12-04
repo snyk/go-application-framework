@@ -932,12 +932,11 @@ func Test_Engine_Profile_NestedInvocationFromHookAfterFailedSelectionKeepsTheEng
 	assert.Equal(t, probeSeenWithoutLocal(), probes.get("/nested"))
 }
 
-// Test_Engine_Profile_NestedWorkflowOfNamedRootDoesNotSeeHeaderAddedThroughTheEngineAccessor checks that a header that a named
-// root adds through the engine accessor does not reach the workflows it invokes. The accessor reports the profile network
-// access, which the nested workflows do not derive from. The root also fetches through the accessor itself, a positive
-// control: the header must reach that request, so the absence in the nested request is not caused by a no-op accessor.
-// This pins existing behavior.
-func Test_Engine_Profile_NestedWorkflowOfNamedRootDoesNotSeeHeaderAddedThroughTheEngineAccessor(t *testing.T) {
+// Test_Engine_Profile_NestedWorkflowOfNamedRootSeesHeaderAddedThroughTheEngineAccessor checks that a header that a named root
+// adds through the engine accessor reaches the workflows it invokes. The accessor reports the base network stack of the
+// root, which the nested workflows derive from, and not the network access of the engine. The root also fetches through the
+// accessor itself, a positive control: the header must reach that request too.
+func Test_Engine_Profile_NestedWorkflowOfNamedRootSeesHeaderAddedThroughTheEngineAccessor(t *testing.T) {
 	env := newProfileEnv(t)
 	env.writeProfile("machine", "machine-value")
 	env.selectProfile("machine")
@@ -961,5 +960,64 @@ func Test_Engine_Profile_NestedWorkflowOfNamedRootDoesNotSeeHeaderAddedThroughTh
 
 	require.NoError(t, err)
 	assert.Equal(t, probeSeen{Engine: "engine-value", Late: "late-value", Middleware: "yes"}, probes.get("/root"), "positive control")
-	assert.Equal(t, probeSeenWithoutLocal(), probes.get("/nested"))
+	assert.Equal(t, probeSeen{Engine: "engine-value", Late: "late-value", Middleware: "yes"}, probes.get("/nested"))
+}
+
+// Test_Engine_Profile_NestedWorkflowUsesTheRootBaseStack checks, for each kind of root, that the nested workflows derive
+// their network access from the base stack that the root took at its start: a header that the root adds to the network
+// access of the engine object itself, while it runs, does not reach them. The header added through the engine accessor of
+// the root does reach them, see Test_Engine_Profile_NestedWorkflowOfNamedRootSeesHeaderAddedThroughTheEngineAccessor.
+func Test_Engine_Profile_NestedWorkflowUsesTheRootBaseStack(t *testing.T) {
+	tests := []struct {
+		name    string
+		profile string
+		opts    []EngineInvokeOption
+		// failed is set for a selection that fails: the root runs no workflow, and a post-invoke hook invokes the nested one.
+		failed bool
+	}{
+		{name: "default profile"},
+		{name: "named profile", profile: "machine"},
+		{name: "WithConfig root", opts: []EngineInvokeOption{WithConfig(configuration.NewInMemory())}},
+		{name: "failed selection", profile: "../escape", failed: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newProfileEnv(t)
+			env.writeProfile("machine", "machine-value")
+			env.selectProfile(tc.profile)
+			server, probes := newProbeServer(t)
+			addNetworkProbes(env.engine)
+			env.register("probe-nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				return nil, probeFetch(ictx, server.URL, "/nested")
+			})
+			addLateHeader := func() {
+				env.engine.GetNetworkAccess().AddHeaderField(probeLateHeader, "late-value")
+			}
+
+			var nestedErr error
+			root := "probe-root"
+			if tc.failed {
+				root = "leaf"
+				env.failureHook = func(e Engine) {
+					addLateHeader()
+					_, nestedErr = e.Invoke(NewWorkflowIdentifier("probe-nested"))
+				}
+			} else {
+				env.register("probe-root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+					addLateHeader()
+					return ictx.GetEngine().Invoke(NewWorkflowIdentifier("probe-nested"))
+				})
+			}
+
+			_, err := env.engine.Invoke(NewWorkflowIdentifier(root), tc.opts...)
+
+			if tc.failed {
+				assertCatalogCode(t, err, codeInvalidName)
+				require.NoError(t, nestedErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, probeSeenWithoutLocal(), probes.get("/nested"))
+		})
+	}
 }
