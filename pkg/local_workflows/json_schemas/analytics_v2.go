@@ -264,7 +264,14 @@ const AnalyticsV2EventSchema = `{
     },
     "PlatformConfiguration": {
       "type": "object",
-      "description": "Client network and security configuration values.",
+      "description": "Client network and security configuration values as a free-form map, similar to the interaction extension.\n\nOnly strings, integers, and boolean values are allowed. The keys below are typed explicitly.\n",
+      "additionalProperties": {
+        "type": [
+          "string",
+          "integer",
+          "boolean"
+        ]
+      },
       "properties": {
         "extra_ca_certs": {
           "type": "boolean"
