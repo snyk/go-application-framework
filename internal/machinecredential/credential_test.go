@@ -181,6 +181,53 @@ func TestCheckStorage_ReportsAnUnwritableStorage(t *testing.T) {
 	require.ErrorIs(t, err, writeErr)
 }
 
+func TestCheckStorage_ClassifiesAFailedLockAfterTheCheck(t *testing.T) {
+	tests := map[string]struct {
+		lockErr error
+		want    error
+		message string
+	}{
+		"deadline": {
+			lockErr: context.DeadlineExceeded,
+			want:    configuration.ErrStorageBusy,
+			message: "the configuration storage is busy: context deadline exceeded",
+		},
+		"canceled": {
+			lockErr: context.Canceled,
+			want:    context.Canceled,
+			message: "the configuration storage cannot be locked: context canceled",
+		},
+		"another reason": {
+			lockErr: errors.New("read-only file system"),
+			want:    configuration.ErrStorageUnwritable,
+			message: "the configuration storage cannot be locked or written: read-only file system",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			storage := mocks.NewMockStorage(gomock.NewController(t))
+			config := configuration.NewWithOpts()
+			config.SetStorage(storage)
+			gomock.InOrder(
+				storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil),
+				storage.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil),
+				storage.EXPECT().Unlock().Return(nil),
+				storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(tc.lockErr),
+			)
+
+			err := machinecredential.CheckStorage(t.Context(), config)
+
+			assert.EqualError(t, err, tc.message)
+			for _, target := range []error{configuration.ErrStorageBusy, configuration.ErrStorageUnwritable, context.Canceled, context.DeadlineExceeded} {
+				assert.Equal(t, errors.Is(tc.want, target), errors.Is(err, target), "errors.Is(err, %q)", target)
+			}
+			if !errors.Is(tc.lockErr, context.DeadlineExceeded) {
+				assert.ErrorIs(t, err, tc.lockErr, "the lock error is wrapped")
+			}
+		})
+	}
+}
+
 func TestCheckStorage_RefusesAConfigurationWithoutStorage(t *testing.T) {
 	config := configuration.NewWithOpts()
 	config.SetStorage(nil)
