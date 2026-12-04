@@ -5,9 +5,28 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/snyk/error-catalog-golang-public/snyk_errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func symlinkMessage(path string) string {
+	return path + " is a symbolic link. Snyk does not follow symbolic links; pass the real path instead."
+}
+
+func requireSymlinkCatalogError(t *testing.T, err error, path string) {
+	t.Helper()
+
+	var catalogErr snyk_errors.Error
+	require.ErrorAs(t, err, &catalogErr)
+	assert.Equal(t, "SNYK-CLI-0010", catalogErr.ErrorCode)
+	assert.Equal(t, path, catalogErr.Meta["path"])
+	assert.Equal(t, symlinkMessage(path), catalogErr.Detail)
+
+	var symlinkErr *SymlinkError
+	require.ErrorAs(t, err, &symlinkErr)
+	assert.Equal(t, path, symlinkErr.Path)
+}
 
 func TestCheckNotSymlink(t *testing.T) {
 	dir := t.TempDir()
@@ -40,16 +59,13 @@ func TestCheckNotSymlink(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CheckNotSymlink(tc.path)
+			err := checkNotSymlink(tc.path)
 
 			if !tc.isSymlink {
 				assert.NoError(t, err)
 				return
 			}
-			var symlinkErr *SymlinkError
-			require.ErrorAs(t, err, &symlinkErr)
-			assert.Equal(t, tc.path, symlinkErr.Path)
-			assert.Equal(t, tc.path+" is a symbolic link. Snyk does not follow symbolic links; pass the real path instead.", err.Error())
+			requireSymlinkCatalogError(t, err, tc.path)
 		})
 	}
 }

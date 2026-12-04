@@ -140,9 +140,7 @@ func TestGetRules_SymlinkedRoot(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					globs, err := NewFileFilter(tc.root, &log.Logger, option).GetRules([]string{".gitignore"})
 
-					var symlinkErr *SymlinkError
-					require.ErrorAs(t, err, &symlinkErr)
-					assert.Equal(t, tc.root, symlinkErr.Path)
+					requireSymlinkCatalogError(t, err, tc.root)
 					assert.Nil(t, globs)
 				})
 			}
@@ -167,7 +165,8 @@ func TestGetAllFiles_SymlinkedRoot(t *testing.T) {
 					var entry map[string]any
 					require.NoError(t, json.Unmarshal([]byte(lines[0]), &entry))
 					assert.Equal(t, "warn", entry["level"])
-					assert.Equal(t, tc.root+" is a symbolic link. Snyk does not follow symbolic links; pass the real path instead.", entry["error"])
+					assert.Equal(t, tc.root, entry["path"])
+					assert.Equal(t, "CLI validation failure", entry["error"])
 				})
 			}
 		})
