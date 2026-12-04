@@ -261,13 +261,11 @@ func TestGetRules_SymlinkedRoot(t *testing.T) {
 
 					globs, err := fileFilter.GetRules([]string{".gitignore"})
 
-					var symlinkErr *SymlinkError
-					require.ErrorAs(t, err, &symlinkErr)
-					assert.Equal(t, tc.root, symlinkErr.Path)
+					requireSymlinkCatalogError(t, err, tc.root)
 					assert.Nil(t, globs)
-					skipped.requireReportedOnce(t, symlinkErr.Path)
+					skipped.requireReportedOnce(t, tc.root)
 					drainFilteredFiles(t, fileFilter.GetAllFiles())
-					skipped.requireReportedOnce(t, symlinkErr.Path, symlinkErr.Path)
+					skipped.requireReportedOnce(t, tc.root, tc.root)
 				})
 			}
 		})
