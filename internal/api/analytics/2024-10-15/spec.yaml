@@ -529,23 +529,17 @@ components:
       - arch
       type: object
     PlatformConfiguration:
-      description: Client network and security configuration values.
-      properties:
-        extra_ca_certs:
-          description: Whether extra CA certificates are configured.
-          type: boolean
-        fips:
-          description: Whether FIPS mode is configured.
-          type: boolean
-        insecure_https:
-          description: Whether insecure HTTPS is configured.
-          type: boolean
-        network_request_attempts:
-          description: The configured number of network request attempts.
-          type: integer
-        proxy:
-          description: Whether an HTTP proxy is in use.
-          type: boolean
+      additionalProperties: true
+      description: |
+        Client network and security configuration values as a free-form map,
+        similar to `interaction.extension`.
+
+        Only strings, integers, and boolean values are allowed.
+
+        In this API version the analytics sink still persists the known keys
+        `proxy`, `extra_ca_certs`, `insecure_https`, `network_request_attempts`,
+        and `fips`. Other keys are accepted on the wire for forward compatibility
+        but are not persisted yet.
       type: object
     QueryVersion:
       description: Requested API version
