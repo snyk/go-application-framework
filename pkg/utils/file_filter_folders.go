@@ -85,8 +85,7 @@ func (e *folderExclusions) excludedByFolder(file string) bool {
 	}
 	folder := e.of(dir)
 	if folder.linked != "" {
-		// Reported here, not where the folder is memoized, so the handler never runs inside a sync.Once that
-		// other workers wait on. One report for the topmost symlinked folder stands for every file below it.
+		// One report for the topmost symlinked folder stands for every file below it.
 		e.reportSkippedSymlink(filepath.FromSlash(folder.linked))
 		return true
 	}
