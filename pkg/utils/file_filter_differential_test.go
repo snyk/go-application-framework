@@ -144,6 +144,14 @@ func TestGetFilteredFiles_MatchesReference(t *testing.T) {
 			},
 		},
 		{
+			name: "negation re-including a folder inside an excluded folder",
+			files: map[string]string{
+				".gitignore":             "dist/\n!node_modules/\n",
+				"dist/node_modules/a.js": "x",
+				"src/a.js":               "x",
+			},
+		},
+		{
 			name: "negation from a folder whose name has regex metacharacters",
 			files: map[string]string{
 				".gitignore":      "ab/\n",
@@ -247,14 +255,29 @@ func TestGetFilteredFiles_MatchesReference(t *testing.T) {
 	}
 }
 
+const (
+	reducedRandomTreeCount = 25
+	fullRandomTreeCount    = 150
+)
+
+// randomTreeCount is lower under the race detector and -short because matching every file against
+// compiled gitignore regexes is much slower there. Run without -race and -short for the full depth.
+func randomTreeCount() uint64 {
+	if raceEnabled || testing.Short() {
+		return reducedRandomTreeCount
+	}
+	return fullRandomTreeCount
+}
+
 func TestGetFilteredFiles_MatchesReferenceOnRandomTrees(t *testing.T) {
-	const iterations = 150
+	t.Parallel()
 	folderNames := []string{"node_modules", "dist", "src", "a", "X", "keep", "a(b)", "ab"}
 	fileNames := []string{"a.js", "keep.js", "b.log", "c.tmp", "keep", "x.config.js"}
 	ruleLines := []string{"node_modules/", "dist/", "*.log", "!keep.js", "!*.log", "X/**", "!X/keep", "!node_modules/", "/a", "!keep", "**/dist/**", "*.tmp", "!a/keep.js", "ab/"}
-	rng := rand.New(rand.NewPCG(1, 2))
 
-	randomTree := func() map[string]string {
+	// every tree has its own seed, so a failing tree can be rebuilt from its index
+	randomTree := func(seed uint64) map[string]string {
+		rng := rand.New(rand.NewPCG(seed, 2))
 		files := map[string]string{}
 		var addFolder func(dir string, depth int)
 		addFolder = func(dir string, depth int) {
@@ -287,26 +310,30 @@ func TestGetFilteredFiles_MatchesReferenceOnRandomTrees(t *testing.T) {
 		return files
 	}
 
-	for i := range iterations {
-		files := randomTree()
-		for _, combination := range differentialFlagCombinations {
-			t.Run(fmt.Sprintf("tree=%d/%s", i, combination.name), func(t *testing.T) {
-				root := t.TempDir()
-				for path, content := range files {
-					if isFolderIn(files, path) {
-						continue
-					}
-					createFileInPath(t, filepath.Join(root, path), []byte(content))
+	for seed := range randomTreeCount() {
+		files := randomTree(seed)
+		t.Run(fmt.Sprintf("tree=%d", seed), func(t *testing.T) {
+			t.Parallel()
+			// the filter only reads the tree, so all flag combinations share it
+			root := t.TempDir()
+			for path, content := range files {
+				if isFolderIn(files, path) {
+					continue
 				}
-				t.Cleanup(func() {
-					if t.Failed() {
-						t.Logf("tree: %q", files)
-					}
-				})
-
-				assertMatchesReference(t, root, combination.flags)
+				createFileInPath(t, filepath.Join(root, path), []byte(content))
+			}
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Logf("seed %d, tree: %q", seed, files)
+				}
 			})
-		}
+
+			for _, combination := range differentialFlagCombinations {
+				t.Run(combination.name, func(t *testing.T) {
+					assertMatchesReference(t, root, combination.flags)
+				})
+			}
+		})
 	}
 }
 
