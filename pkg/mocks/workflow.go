@@ -86,6 +86,71 @@ func (mr *MockInvokeOutputMockRecorder) GetWorkflowIdentifier() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetWorkflowIdentifier", reflect.TypeOf((*MockInvokeOutput)(nil).GetWorkflowIdentifier))
 }
 
+// MockInvokeSetup is a mock of InvokeSetup interface.
+type MockInvokeSetup struct {
+	ctrl     *gomock.Controller
+	recorder *MockInvokeSetupMockRecorder
+}
+
+// MockInvokeSetupMockRecorder is the mock recorder for MockInvokeSetup.
+type MockInvokeSetupMockRecorder struct {
+	mock *MockInvokeSetup
+}
+
+// NewMockInvokeSetup creates a new mock instance.
+func NewMockInvokeSetup(ctrl *gomock.Controller) *MockInvokeSetup {
+	mock := &MockInvokeSetup{ctrl: ctrl}
+	mock.recorder = &MockInvokeSetupMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockInvokeSetup) EXPECT() *MockInvokeSetupMockRecorder {
+	return m.recorder
+}
+
+// GetConfiguration mocks base method.
+func (m *MockInvokeSetup) GetConfiguration() configuration.Configuration {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetConfiguration")
+	ret0, _ := ret[0].(configuration.Configuration)
+	return ret0
+}
+
+// GetConfiguration indicates an expected call of GetConfiguration.
+func (mr *MockInvokeSetupMockRecorder) GetConfiguration() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetConfiguration", reflect.TypeOf((*MockInvokeSetup)(nil).GetConfiguration))
+}
+
+// GetNetworkAccess mocks base method.
+func (m *MockInvokeSetup) GetNetworkAccess() networking.NetworkAccess {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetNetworkAccess")
+	ret0, _ := ret[0].(networking.NetworkAccess)
+	return ret0
+}
+
+// GetNetworkAccess indicates an expected call of GetNetworkAccess.
+func (mr *MockInvokeSetupMockRecorder) GetNetworkAccess() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetNetworkAccess", reflect.TypeOf((*MockInvokeSetup)(nil).GetNetworkAccess))
+}
+
+// GetWorkflowIdentifier mocks base method.
+func (m *MockInvokeSetup) GetWorkflowIdentifier() workflow.Identifier {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetWorkflowIdentifier")
+	ret0, _ := ret[0].(workflow.Identifier)
+	return ret0
+}
+
+// GetWorkflowIdentifier indicates an expected call of GetWorkflowIdentifier.
+func (mr *MockInvokeSetupMockRecorder) GetWorkflowIdentifier() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetWorkflowIdentifier", reflect.TypeOf((*MockInvokeSetup)(nil).GetWorkflowIdentifier))
+}
+
 // MockData is a mock of Data interface.
 type MockData struct {
 	ctrl     *gomock.Controller
@@ -1067,4 +1132,41 @@ func (m *MockPostInvokeHookRegistrar) AddPostInvokeHook(hook workflow.PostInvoke
 func (mr *MockPostInvokeHookRegistrarMockRecorder) AddPostInvokeHook(hook interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddPostInvokeHook", reflect.TypeOf((*MockPostInvokeHookRegistrar)(nil).AddPostInvokeHook), hook)
+}
+
+// MockPreInvokeHookRegistrar is a mock of PreInvokeHookRegistrar interface.
+type MockPreInvokeHookRegistrar struct {
+	ctrl     *gomock.Controller
+	recorder *MockPreInvokeHookRegistrarMockRecorder
+}
+
+// MockPreInvokeHookRegistrarMockRecorder is the mock recorder for MockPreInvokeHookRegistrar.
+type MockPreInvokeHookRegistrarMockRecorder struct {
+	mock *MockPreInvokeHookRegistrar
+}
+
+// NewMockPreInvokeHookRegistrar creates a new mock instance.
+func NewMockPreInvokeHookRegistrar(ctrl *gomock.Controller) *MockPreInvokeHookRegistrar {
+	mock := &MockPreInvokeHookRegistrar{ctrl: ctrl}
+	mock.recorder = &MockPreInvokeHookRegistrarMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockPreInvokeHookRegistrar) EXPECT() *MockPreInvokeHookRegistrarMockRecorder {
+	return m.recorder
+}
+
+// AddPreInvokeHook mocks base method.
+func (m *MockPreInvokeHookRegistrar) AddPreInvokeHook(hook workflow.PreInvokeHook) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AddPreInvokeHook", hook)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// AddPreInvokeHook indicates an expected call of AddPreInvokeHook.
+func (mr *MockPreInvokeHookRegistrarMockRecorder) AddPreInvokeHook(hook interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddPreInvokeHook", reflect.TypeOf((*MockPreInvokeHookRegistrar)(nil).AddPreInvokeHook), hook)
 }

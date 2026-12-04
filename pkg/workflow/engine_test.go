@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1495,6 +1496,191 @@ func Test_PostInvokeHook_WithoutPostInvokeHooksLeavesNestedInvocationsAlone(t *t
 	assert.Equal(t, 1, hookCalls)
 }
 
+// registerWorkflows registers the callbacks by name; the engine is not initialized yet.
+func registerWorkflows(t *testing.T, engine Engine, callbacks map[string]Callback) {
+	t.Helper()
+	for name, callback := range callbacks {
+		_, err := engine.Register(NewWorkflowIdentifier(name), ConfigurationOptionsFromFlagset(pflag.NewFlagSet("", pflag.ContinueOnError)), callback)
+		require.NoError(t, err)
+	}
+}
+
+func addPreInvokeHook(t *testing.T, e Engine, hook PreInvokeHook) {
+	t.Helper()
+	assert.NoError(t, AddPreInvokeHook(e, hook))
+}
+
+func noopCallback(InvocationContext, []Data) ([]Data, error) { return nil, nil }
+
+func Test_PreInvokeHook_FiresOncePerRootAndNotForNested(t *testing.T) {
+	engine := NewWorkFlowEngine(configuration.NewInMemory())
+	outerId, innerId := NewWorkflowIdentifier("pre-outer"), NewWorkflowIdentifier("pre-inner")
+	registerWorkflows(t, engine, map[string]Callback{
+		"pre-outer": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			return ictx.GetEngine().Invoke(innerId)
+		},
+		"pre-inner": noopCallback,
+	})
+	var fired []string
+	addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) {
+		fired = append(fired, setup.GetWorkflowIdentifier().String())
+	})
+	require.NoError(t, engine.Init())
+
+	_, err := engine.Invoke(outerId)
+	require.NoError(t, err)
+	assert.Equal(t, []string{outerId.String()}, fired, "the nested invocation must not fire the hook")
+
+	_, err = engine.Invoke(innerId)
+	require.NoError(t, err)
+	assert.Equal(t, []string{outerId.String(), innerId.String()}, fired, "each root invocation fires the hook once")
+}
+
+func Test_PreInvokeHook_RunsBeforeTheRootWorkflowInRegistrationOrder(t *testing.T) {
+	server, probes := newProbeServer(t)
+	var order []string
+	engine := NewWorkFlowEngine(configuration.NewInMemory())
+	registerWorkflows(t, engine, map[string]Callback{
+		"order-root": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			order = append(order, "root")
+			assert.NoError(t, probeFetch(ictx, server.URL, "/root"))
+			return ictx.GetEngine().Invoke(NewWorkflowIdentifier("order-nested"))
+		},
+		"order-nested": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			return nil, probeFetch(ictx, server.URL, "/nested")
+		},
+	})
+	addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) {
+		order = append(order, "first")
+		setup.GetNetworkAccess().AddHeaderField(probeSetupHeader, "first")
+	})
+	addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) {
+		order = append(order, "second")
+		setup.GetNetworkAccess().AddHeaderField(probeSetupHeader, "second")
+	})
+	require.NoError(t, engine.Init())
+	addNetworkProbes(engine)
+
+	_, err := engine.Invoke(NewWorkflowIdentifier("order-root"))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"first", "second", "root"}, order)
+	assert.Equal(t, probeSeenWithSetup("first,second"), probes.get("/root"))
+	assert.Equal(t, probeSeenWithSetup("first,second"), probes.get("/nested"))
+}
+
+func Test_PreInvokeHook_SeesTheConfigurationOfTheInvocation(t *testing.T) {
+	engineConfig := configuration.NewInMemory()
+	engineConfig.Set(probeConfigKey, "engine-value")
+	withConfig := configuration.NewInMemory()
+	withConfig.Set(probeConfigKey, "with-config-value")
+	engine := NewWorkFlowEngine(engineConfig)
+	registerWorkflows(t, engine, map[string]Callback{"pre-conf": noopCallback})
+	var configs []configuration.Configuration
+	addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) {
+		configs = append(configs, setup.GetConfiguration())
+	})
+	require.NoError(t, engine.Init())
+
+	_, err := engine.Invoke(NewWorkflowIdentifier("pre-conf"))
+	require.NoError(t, err)
+	_, err = engine.Invoke(NewWorkflowIdentifier("pre-conf"), WithConfig(withConfig))
+	require.NoError(t, err)
+
+	require.Len(t, configs, 2)
+	assert.Equal(t, "engine-value", configs[0].GetString(probeConfigKey), "a root without a configuration gets the engine's")
+	assert.Same(t, withConfig, configs[1], "a root with WithConfig gets that configuration")
+}
+
+func Test_PreInvokeHook_WithoutPreInvokeHooksSkipsOnlyThatRoot(t *testing.T) {
+	tests := map[string]struct {
+		opts              []EngineInvokeOption
+		wantPre, wantPost int
+	}{
+		"no option":            {wantPre: 1, wantPost: 1},
+		"without pre":          {opts: []EngineInvokeOption{WithoutPreInvokeHooks()}, wantPre: 0, wantPost: 1},
+		"without post":         {opts: []EngineInvokeOption{WithoutPostInvokeHooks()}, wantPre: 1, wantPost: 0},
+		"without pre and post": {opts: []EngineInvokeOption{WithoutPreInvokeHooks(), WithoutPostInvokeHooks()}, wantPre: 0, wantPost: 0},
+		"without pre with config and context": {
+			opts: []EngineInvokeOption{
+				WithoutPreInvokeHooks(),
+				WithConfig(configuration.NewInMemory()),
+				WithContext(context.Background()),
+			},
+			wantPre:  0,
+			wantPost: 1,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			engine := NewWorkFlowEngine(configuration.NewInMemory())
+			registerWorkflows(t, engine, map[string]Callback{"pre-skip": noopCallback})
+			var preCalls, postCalls int
+			addPreInvokeHook(t, engine, func(context.Context, Engine, InvokeSetup) { preCalls++ })
+			addPostInvokeHook(t, engine, func(context.Context, Engine, InvokeOutput) { postCalls++ })
+			require.NoError(t, engine.Init())
+
+			_, err := engine.Invoke(NewWorkflowIdentifier("pre-skip"), tc.opts...)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantPre, preCalls, "the option applies to its own root")
+			assert.Equal(t, tc.wantPost, postCalls, "the post-invoke hooks follow their own option")
+
+			_, err = engine.Invoke(NewWorkflowIdentifier("pre-skip"))
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantPre+1, preCalls, "the next root fires the pre-invoke hooks")
+			assert.Equal(t, tc.wantPost+1, postCalls, "the next root fires the post-invoke hooks")
+		})
+	}
+}
+
+// Test_PreInvokeHook_SetupNetworkAccessRejectsAddErrorHandler checks that a recovered panic leaves the other hooks and the root running.
+func Test_PreInvokeHook_SetupNetworkAccessRejectsAddErrorHandler(t *testing.T) {
+	var logs bytes.Buffer
+	logger := zerolog.New(&logs)
+	var ran []string
+	errHost := errors.New("host error handler")
+	engine, wfId := setupHookTestEngine(t, "pre-error-handler", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+		ran = append(ran, "root")
+		handled := ictx.GetNetworkAccess().GetErrorHandler()(errors.New("request failed"), ictx.Context())
+		assert.ErrorIs(t, handled, errHost, "the invocation keeps the error handler of the host")
+		return nil, nil
+	})
+	engine.GetNetworkAccess().AddErrorHandler(func(error, context.Context) error { return errHost })
+	engine.SetLogger(&logger)
+	addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) {
+		setup.GetNetworkAccess().AddErrorHandler(func(err error, _ context.Context) error { return err })
+	})
+	addPreInvokeHook(t, engine, func(context.Context, Engine, InvokeSetup) { ran = append(ran, "second") })
+	require.NoError(t, engine.Init())
+
+	_, err := engine.Invoke(wfId)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"second", "root"}, ran, "the hook after the panicking one and the root still run")
+	assert.Contains(t, logs.String(), "AddErrorHandler is not supported in a pre-invoke hook")
+}
+
+func Test_PreInvokeHook_IgnoredAfterInit(t *testing.T) {
+	engine, wfId := setupHookTestEngine(t, "pre-after-init", nil)
+	require.NoError(t, engine.Init())
+	var fired bool
+
+	err := AddPreInvokeHook(engine, func(context.Context, Engine, InvokeSetup) { fired = true })
+	assert.ErrorContains(t, err, "after Init")
+
+	_, invokeErr := engine.Invoke(wfId)
+	require.NoError(t, invokeErr)
+	assert.False(t, fired)
+}
+
+func Test_AddPreInvokeHook_ErrorsForEngineWithoutPreInvokeHookSupport(t *testing.T) {
+	engine := &engineWrapper{WrappedEngine: NewWorkFlowEngine(configuration.NewInMemory())}
+
+	err := AddPreInvokeHook(engine, func(context.Context, Engine, InvokeSetup) {})
+
+	assert.ErrorContains(t, err, "does not support pre-invoke hooks")
+}
+
 // Run with -race: a configuration read can happen while the configuration is being replaced.
 func Test_Engine_GetConfigurationConcurrentWithSetConfigurationDoesNotRace(t *testing.T) {
 	engine := NewWorkFlowEngine(configuration.NewWithOpts())
@@ -1515,10 +1701,7 @@ func Test_Engine_GetConfigurationConcurrentWithSetConfigurationDoesNotRace(t *te
 func setupErrorAttributionEngine(t *testing.T, callbacks map[string]Callback) Engine {
 	t.Helper()
 	engine := NewWorkFlowEngine(configuration.NewWithOpts())
-	for name, callback := range callbacks {
-		_, err := engine.Register(NewWorkflowIdentifier(name), ConfigurationOptionsFromFlagset(pflag.NewFlagSet("", pflag.ContinueOnError)), callback)
-		require.NoError(t, err)
-	}
+	registerWorkflows(t, engine, callbacks)
 	require.NoError(t, engine.Init())
 	return engine
 }
@@ -1699,17 +1882,30 @@ const (
 	probeLateHeader       = "X-Probe-Late"
 	probeMiddlewareHeader = "X-Probe-Middleware"
 	probeConfigKey        = "probe-key"
+	// Headers that pre-invoke hooks set through their setup.
+	probeSetupHeader           = "X-Probe-Setup"
+	probeSetupMiddlewareHeader = "X-Probe-Setup-Middleware"
 )
 
 // probeSeen is what the probe server received for one request. Absent headers are empty.
 type probeSeen struct {
 	Engine, Local, Late, Middleware string
+	Setup, SetupMiddleware          string
 }
 
 // probeSeenWithoutLocal is what a request carries from a workflow that adds no local header of its own.
 func probeSeenWithoutLocal() probeSeen {
 	return probeSeen{Engine: "engine-value", Middleware: "yes"}
 }
+
+func probeSeenWithSetup(setup string) probeSeen {
+	seen := probeSeenWithoutLocal()
+	seen.Setup = setup
+	return seen
+}
+
+// probeSetupMiddleware sets probeSetupMiddlewareHeader on each request.
+var probeSetupMiddleware = headerMiddleware(probeSetupMiddlewareHeader)
 
 type probeRoundTripFunc func(*http.Request) (*http.Response, error)
 
@@ -1720,13 +1916,18 @@ func (f probeRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 func addNetworkProbes(engine Engine) {
 	networkAccess := engine.GetNetworkAccess()
 	networkAccess.AddHeaderField(probeEngineHeader, "engine-value")
-	networkAccess.AddMiddleware(func(next http.RoundTripper) http.RoundTripper {
+	networkAccess.AddMiddleware(headerMiddleware(probeMiddlewareHeader))
+}
+
+// headerMiddleware sets header to "yes" on each request it passes on.
+func headerMiddleware(header string) func(http.RoundTripper) http.RoundTripper {
+	return func(next http.RoundTripper) http.RoundTripper {
 		return probeRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 			clone := r.Clone(r.Context())
-			clone.Header.Set(probeMiddlewareHeader, "yes")
+			clone.Header.Set(header, "yes")
 			return next.RoundTrip(clone)
 		})
-	})
+	}
 }
 
 // probeLog holds what the probe server received, per request path.
@@ -1742,10 +1943,12 @@ func newProbeServer(t *testing.T) (*httptest.Server, *probeLog) {
 		probes.mu.Lock()
 		defer probes.mu.Unlock()
 		probes.seen[r.URL.Path] = probeSeen{
-			Engine:     r.Header.Get(probeEngineHeader),
-			Local:      r.Header.Get(probeLocalHeader),
-			Late:       r.Header.Get(probeLateHeader),
-			Middleware: r.Header.Get(probeMiddlewareHeader),
+			Engine:          r.Header.Get(probeEngineHeader),
+			Local:           r.Header.Get(probeLocalHeader),
+			Late:            r.Header.Get(probeLateHeader),
+			Middleware:      r.Header.Get(probeMiddlewareHeader),
+			Setup:           strings.Join(r.Header.Values(probeSetupHeader), ","),
+			SetupMiddleware: r.Header.Get(probeSetupMiddlewareHeader),
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
