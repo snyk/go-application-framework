@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -130,6 +131,8 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	if err != nil {
 		return nil, err
 	}
+	// surrounding whitespace is not part of the URL, so a URL of only whitespace is handled as an empty one
+	repoUrl = strings.TrimSpace(repoUrl)
 
 	expireStr, err := config.GetStringWithError(ExpirationKey)
 	if err != nil {
@@ -179,6 +182,8 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		if err != nil {
 			return nil, err
 		}
+		// the answer to the prompt is trimmed too, isValidRepoUrl has rejected one that is only whitespace
+		repoUrl = strings.TrimSpace(repoUrl)
 	} else {
 		if findingsId == "" {
 			return nil, cli.NewEmptyFlagOptionError("The finding-id is required. Provide it using the --finding-id flag.")
@@ -309,35 +314,20 @@ func createPayload(repoUrl string, branchName string, expire *time.Time, ignoreT
 	meta["repo_url"] = repoUrl
 	meta["branch_name"] = branchName
 
-	var payload policyApi.CreateOrgPolicyApplicationVndAPIPlusJSONRequestBody
-	payload.Data.Meta = &meta
-	payload.Data.Attributes.Action.Data = policyApi.PolicyActionIgnoreData{
-		Expires:    expire,
-		IgnoreType: policyApi.PolicyActionIgnoreDataIgnoreType(ignoreType),
-		Reason:     &reason,
-	}
-
-	payload.Data.Attributes.ActionType = policyApi.PolicyAttributesActionTypeIgnore
-	payload.Data.Attributes.ConditionsGroup = policyApi.PolicyCreateConditionsGroup{
-		Conditions: []policyApi.PolicyCreateCondition{
-			{
-				Field:    policyApi.PolicyCreateSnykAssetFindingV1,
-				Operator: policyApi.PolicyCreateIncludes,
-				Value:    findingsId,
-			},
+	conditions := []policyApi.PolicyCreateCondition{
+		{
+			Field:    policyApi.PolicyCreateSnykAssetFindingV1,
+			Operator: policyApi.PolicyCreateIncludes,
+			Value:    findingsId,
 		},
-		LogicalOperator: policyApi.PolicyCreateAnd,
 	}
-	payload.Data.Type = policyApi.CreatePolicyPayloadDataTypePolicy
-	return payload
+	return newIgnorePayload(&meta, conditions, expire, ignoreType, reason)
 }
 
 // createOpenSourcePayload returns the payload of an ignore for an Open Source issue in every branch and every project of
 // a repository. Unlike a Snyk Code payload it has no meta: the repository is a condition, and there is no branch to record.
 func createOpenSourcePayload(repoUrl string, expire *time.Time, ignoreType string, reason string, snykId string) policyApi.CreatePolicyPayload {
-	payload := createPayload(repoUrl, "", expire, ignoreType, reason, snykId)
-	payload.Data.Meta = nil
-	payload.Data.Attributes.ConditionsGroup.Conditions = []policyApi.PolicyCreateCondition{
+	conditions := []policyApi.PolicyCreateCondition{
 		{
 			Field:    policyApi.PolicyCreateSnykID,
 			Operator: policyApi.PolicyCreateIncludes,
@@ -349,6 +339,27 @@ func createOpenSourcePayload(repoUrl string, expire *time.Time, ignoreType strin
 			Value:    repoUrl,
 		},
 	}
+	return newIgnorePayload(nil, conditions, expire, ignoreType, reason)
+}
+
+// newIgnorePayload returns the payload of an ignore with the given meta, none when meta is nil, and the given conditions,
+// which all have to match. It holds only what the payloads of all products share, so each product decides its own meta
+// and conditions.
+func newIgnorePayload(meta *policyApi.Meta, conditions []policyApi.PolicyCreateCondition, expire *time.Time, ignoreType string, reason string) policyApi.CreatePolicyPayload {
+	var payload policyApi.CreateOrgPolicyApplicationVndAPIPlusJSONRequestBody
+	payload.Data.Meta = meta
+	payload.Data.Attributes.Action.Data = policyApi.PolicyActionIgnoreData{
+		Expires:    expire,
+		IgnoreType: policyApi.PolicyActionIgnoreDataIgnoreType(ignoreType),
+		Reason:     &reason,
+	}
+
+	payload.Data.Attributes.ActionType = policyApi.PolicyAttributesActionTypeIgnore
+	payload.Data.Attributes.ConditionsGroup = policyApi.PolicyCreateConditionsGroup{
+		Conditions:      conditions,
+		LogicalOperator: policyApi.PolicyCreateAnd,
+	}
+	payload.Data.Type = policyApi.CreatePolicyPayloadDataTypePolicy
 	return payload
 }
 

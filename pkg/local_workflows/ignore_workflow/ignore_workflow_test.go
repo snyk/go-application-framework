@@ -1077,6 +1077,9 @@ func Test_ignoreCreateWorkflowEntryPoint_productFromFindingId(t *testing.T) {
 		{name: "empty id is rejected", findingId: ""},
 		{name: "CVE id is rejected", findingId: "CVE-2021-23337"},
 		{name: "snyk: id of another kind is rejected", findingId: "snyk:foo"},
+		{name: "bare SNYK- prefix is rejected", findingId: "SNYK-"},
+		{name: "bare snyk:lic: prefix is rejected", findingId: "snyk:lic:"},
+		{name: "bare npm: prefix is rejected", findingId: "npm:"},
 	}
 
 	for _, tc := range testCases {
@@ -1176,6 +1179,7 @@ func Test_ignoreCreateWorkflowEntryPoint_repoUrl(t *testing.T) {
 		name                      string
 		flagUrl                   string // --remote-repo-url, not set when empty
 		originUrl                 string // first URL of the origin remote, no git repository when empty
+		promptedUrl               string // answer to the repository URL prompt, no prompt expected when empty
 		expectedRepoUrl           string // in the meta of a Snyk Code ignore
 		expectedShownRepoUrl      string // in the output of a Snyk Code ignore, expectedRepoUrl when empty
 		expectedOpenSourceRepoUrl string // in the condition and the output of an Open Source ignore
@@ -1195,6 +1199,19 @@ func Test_ignoreCreateWorkflowEntryPoint_repoUrl(t *testing.T) {
 			expectedShownRepoUrl:      "github.com:org/repo.git",
 			expectedOpenSourceRepoUrl: testNormalizedRepoUrl,
 		},
+		{
+			name:                      "--remote-repo-url loses surrounding whitespace",
+			flagUrl:                   " https://github.com/org/flag-repo.git ",
+			originUrl:                 "https://github.com/org/origin-repo.git",
+			expectedRepoUrl:           "https://github.com/org/flag-repo.git",
+			expectedOpenSourceRepoUrl: "https://github.com/org/flag-repo.git",
+		},
+		{
+			name:                      "URL typed at the prompt without a git repository loses surrounding whitespace",
+			promptedUrl:               " https://github.com/org/prompted-repo.git ",
+			expectedRepoUrl:           "https://github.com/org/prompted-repo.git",
+			expectedOpenSourceRepoUrl: "https://github.com/org/prompted-repo.git",
+		},
 	}
 
 	for _, tc := range testCases {
@@ -1211,6 +1228,9 @@ func Test_ignoreCreateWorkflowEntryPoint_repoUrl(t *testing.T) {
 					inputDir = initRepoWithOrigin(t, tc.originUrl)
 				}
 				run.config.Set(configuration.INPUT_DIRECTORY, inputDir)
+				if tc.promptedUrl != "" {
+					run.userInterface.EXPECT().Input(remoteRepoUrlDescription).Return(tc.promptedUrl, nil).Times(1)
+				}
 
 				_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
 				require.NoError(t, err)
@@ -1396,6 +1416,22 @@ func Test_ignoreCreateWorkflowEntryPoint_emptyFlagErrors(t *testing.T) {
 		}
 	}
 
+	for _, findingId := range []string{uuid.New().String(), testOpenSourceId} {
+		t.Run(fmt.Sprintf("non-interactive with a whitespace-only --remote-repo-url (finding id %s)", findingId), func(t *testing.T) {
+			run := setupIgnoreCreateRun(t, false, "{}")
+			run.config.Set(FindingsIdKey, findingId)
+			run.config.Set(RemoteRepoUrlKey, "  ")
+
+			_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+
+			var snykErr snyk_errors.Error
+			require.ErrorAs(t, err, &snykErr)
+			assert.Equal(t, "SNYK-CLI-0003", snykErr.ErrorCode)
+			assert.Equal(t, "The remote repository URL could not be automatically detected. Provide it using the --remote-repo-url flag.", snykErr.Detail)
+			assert.Empty(t, run.requests)
+		})
+	}
+
 	t.Run("interactive without a detected remote prompts for it", func(t *testing.T) {
 		run := setupIgnoreCreateRun(t, true, getOpenSourcePolicyResponse(t, policyApi.PolicyReviewApproved))
 		run.config.Set(FindingsIdKey, testOpenSourceId)
@@ -1410,6 +1446,38 @@ func Test_ignoreCreateWorkflowEntryPoint_emptyFlagErrors(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(run.requestBodies[0]), &payload))
 		assert.Equal(t, testNormalizedRepoUrl, payload.Data.Attributes.ConditionsGroup.Conditions[1].Value)
 	})
+
+	for _, findingId := range []string{uuid.New().String(), testOpenSourceId} {
+		t.Run(fmt.Sprintf("interactive without a detected remote rejects a whitespace-only answer like an empty one (finding id %s)", findingId), func(t *testing.T) {
+			run := setupIgnoreCreateRun(t, true, getOpenSourcePolicyResponse(t, policyApi.PolicyReviewApproved))
+			run.config.Set(FindingsIdKey, findingId)
+			run.config.Set(configuration.INPUT_DIRECTORY, t.TempDir()) // not a git repository
+			run.userInterface.EXPECT().Input(remoteRepoUrlDescription).Return("   ", nil).Times(1)
+
+			_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+
+			var snykErr snyk_errors.Error
+			require.ErrorAs(t, err, &snykErr)
+			assert.Equal(t, "SNYK-CLI-0010", snykErr.ErrorCode)
+			assert.Equal(t, "The repository URL cannot be empty. Provide the URL for the remote repository.", snykErr.Detail)
+			assert.Empty(t, run.requests)
+		})
+	}
+
+	for _, findingId := range []string{uuid.New().String(), testOpenSourceId} {
+		t.Run(fmt.Sprintf("interactive with a whitespace-only --remote-repo-url prompts for it (finding id %s)", findingId), func(t *testing.T) {
+			run := setupIgnoreCreateRun(t, true, getOpenSourcePolicyResponse(t, policyApi.PolicyReviewApproved))
+			run.config.Set(FindingsIdKey, findingId)
+			run.config.Set(RemoteRepoUrlKey, "  ")
+			run.userInterface.EXPECT().Input(remoteRepoUrlDescription).Return(testCleanRepoUrl, nil).Times(1)
+
+			_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+			require.NoError(t, err)
+
+			require.Len(t, run.requestBodies, 1)
+			assert.Contains(t, run.requestBodies[0], `"`+testCleanRepoUrl+`"`)
+		})
+	}
 }
 
 func Test_ignoreCreateWorkflowEntryPoint_output(t *testing.T) {
