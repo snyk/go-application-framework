@@ -1,7 +1,9 @@
 package utils
 
 import (
+	"encoding/json"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -192,6 +194,32 @@ func TestGlobRegexp(t *testing.T) {
 	expr, negated := globRegexp("!foo")
 	assert.Equal(t, `^(|.*/)foo(|/.*)$`, expr)
 	assert.True(t, negated)
+}
+
+// testdata/gitignore_golden.json holds the results go-gitignore (v0.0.0-20210923224102-525f6e181f06) gave for
+// these globs and paths when it was generated. The library is not a dependency, so the file is the only
+// check of the matchers against it.
+func TestScopedMatcher_MatchesGoGitignoreGolden(t *testing.T) {
+	var golden struct {
+		Paths []string `json:"paths"`
+		Cases []struct {
+			Globs   []string `json:"globs"`
+			Ignored []string `json:"ignored"`
+		} `json:"cases"`
+	}
+	data, err := os.ReadFile("testdata/gitignore_golden.json")
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &golden))
+
+	for _, tc := range golden.Cases {
+		scoped := newScopedMatcher(tc.Globs)
+		reference := referenceMatcher(tc.Globs)
+		for _, path := range golden.Paths {
+			want := slices.Contains(tc.Ignored, path)
+			assert.Equal(t, want, scoped.MatchesPath(path), "scoped matcher, path %q, globs %q", path, tc.Globs)
+			assert.Equal(t, want, reference(path), "reference matcher, path %q, globs %q", path, tc.Globs)
+		}
+	}
 }
 
 func TestRequiredLiterals(t *testing.T) {
