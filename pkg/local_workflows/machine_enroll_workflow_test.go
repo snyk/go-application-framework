@@ -418,7 +418,7 @@ func (e *enrollEnv) failWritesAfterEnrolling(t *testing.T) {
 	storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	storage.EXPECT().Unlock().Return(nil).AnyTimes()
 	storage.EXPECT().Refresh(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-	storageCheck := storage.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil)
+	storageCheck := storage.EXPECT().Set("storage-check", struct{}{}).Return(nil)
 	storage.EXPECT().Set(gomock.Any(), gomock.Any()).Return(errDiskFull).AnyTimes().After(storageCheck)
 	e.config.SetStorage(storage)
 }
@@ -615,6 +615,22 @@ func Test_machineEnroll_withStorageThatPersistsNothingFailsBeforeSpendingTheDevi
 	assert.Equal(t, 0, env.server.ClientCount(), "the single-use device token is not spent")
 }
 
+func Test_machineEnroll_storageThatCannotBeWrittenFailsBeforeEnrolling(t *testing.T) {
+	env := newEnrollEnv(t)
+	deviceToken := env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-1"))
+	storage := mocks.NewMockStorage(gomock.NewController(t))
+	storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	storage.EXPECT().Unlock().Return(nil).AnyTimes()
+	storage.EXPECT().Set(gomock.Any(), gomock.Any()).Return(errDiskFull).AnyTimes()
+	env.config.SetStorage(storage)
+
+	err := env.enroll(map[string]string{flagDeviceToken: deviceToken})
+
+	require.ErrorIs(t, err, errDiskFull)
+	assert.Contains(t, err.Error(), "credential cannot be stored: the configuration file cannot be read and written")
+	assert.Equal(t, 0, env.server.EnrollmentRequests(), "no request reached the enrollment service")
+}
+
 func (e *enrollEnv) configDir() string {
 	return filepath.Join(e.home, ".config", "configstore")
 }
@@ -724,7 +740,8 @@ func Test_machineEnroll_failedUserTokenRemovalNamesTheClient(t *testing.T) {
 	storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	storage.EXPECT().Unlock().Return(nil).AnyTimes()
 	storage.EXPECT().Refresh(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-	storage.EXPECT().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, gomock.Any()).Return(nil).Times(2)
+	storage.EXPECT().Set("storage-check", struct{}{}).Return(nil)
+	storage.EXPECT().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, gomock.Any()).Return(nil)
 	gomock.InOrder(
 		storage.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, "").Return(nil),
 		storage.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, gomock.Any()).DoAndReturn(func(_ string, value any) error {

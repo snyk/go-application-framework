@@ -35,6 +35,11 @@ const (
 // lockTimeout bounds the wait for each shared file location's lock.
 var lockTimeout = 1 * time.Second
 
+// lockWaitContext is a variable so tests can end a lock wait deterministically; production never reassigns it.
+var lockWaitContext = func() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), lockTimeout)
+}
+
 // sharedFile holds the fields GAF reads or writes. A rewrite marshals exactly these fields (keeping
 // first_seen_at), so any field another product added is dropped. Only GAF takes the lock next to the
 // file, so another product's writer can race the rewrite. schema_version is the only guard: a writer
@@ -263,7 +268,7 @@ func writeAt(path, scope string, mode fs.FileMode, candidateID, source, writer s
 		return "", errNewerSchema
 	}
 	lock := flock.New(path + ".lock")
-	ctx, cancel := context.WithTimeout(context.Background(), lockTimeout)
+	ctx, cancel := lockWaitContext()
 	defer cancel()
 	if _, lockErr := lock.TryLockContext(ctx, lockRetryDelay); lockErr != nil {
 		// A slow writer may have stored an id while this process waited; use it rather than fail.

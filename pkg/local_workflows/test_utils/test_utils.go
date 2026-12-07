@@ -164,6 +164,7 @@ func CheckCacheRespectOrgDependency(
 	// Pretend to support workflow registration (init functions may register workflows, but we don't use them)
 	mockEngine.EXPECT().Register(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 	mockEngine.EXPECT().GetNetworkAccess().Return(mockNetworkAccess).AnyTimes()
+	mockNetworkAccess.EXPECT().GetConfiguration().Return(config).AnyTimes()
 	mockNetworkAccess.EXPECT().GetHttpClient().Return(httpClient).AnyTimes()
 	// Default value functions may clone network access to ensure they use the correct API URL from cloned configs
 	// for this test we can just return the same network access object and ignore any configs set on it

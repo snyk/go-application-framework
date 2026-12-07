@@ -21,6 +21,9 @@ jobs:
       - run:
           name: Run unit tests
           command: make test
+      - run:
+          name: Run file filter differential test at full depth
+          command: go test ./pkg/utils -run TestGetFilteredFiles_MatchesReferenceOnRandomTrees -count=1
 
   unit_test_macos:
     macos:
