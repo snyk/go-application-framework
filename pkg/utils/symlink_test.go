@@ -23,7 +23,7 @@ func requireSymlinkCatalogError(t *testing.T, err error, path string) {
 	assert.Equal(t, path, catalogErr.Meta["path"])
 	assert.Equal(t, symlinkMessage(path), catalogErr.Detail)
 
-	var symlinkErr *SymlinkError
+	var symlinkErr *symlinkError
 	require.ErrorAs(t, err, &symlinkErr)
 	assert.Equal(t, path, symlinkErr.Path)
 }
