@@ -201,7 +201,7 @@ func (fw *FileFilter) reportSkippedRoot() {
 }
 
 func (fw *FileFilter) reportSkipped(path string, level zerolog.Level, msg string) {
-	fw.logger.WithLevel(level).Err(&symlinkError{Path: path}).Msg(msg)
+	fw.logger.WithLevel(level).Err(&SymlinkError{Path: path}).Msg(msg)
 	if fw.metrics.IsRecording() {
 		fw.skippedCount.Add(1)
 	}

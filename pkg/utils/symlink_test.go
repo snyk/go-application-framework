@@ -19,7 +19,7 @@ func requireSymlinkCatalogError(t *testing.T, err error, path string) {
 	assert.Equal(t, path, catalogErr.Meta["path"])
 	assert.Equal(t, path+" is a symbolic link. Snyk does not follow symbolic links; pass the real path instead.", catalogErr.Detail)
 
-	var symlinkErr *symlinkError
+	var symlinkErr *SymlinkError
 	require.ErrorAs(t, err, &symlinkErr)
 	assert.Equal(t, path, symlinkErr.Path)
 }
