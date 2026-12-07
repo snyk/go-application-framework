@@ -1664,6 +1664,63 @@ func Test_InvokeHooks_NestedInvokeIgnoresTheWithConfigOfTheRoot(t *testing.T) {
 		"nested invocations of the pre-invoke hook, the root and the post-invoke hook")
 }
 
+func Test_PreInvokeHook_ContextValueReachesOnlyThePostInvokeHooksOfItsRoot(t *testing.T) {
+	type key struct{}
+	engine := NewWorkFlowEngine(configuration.NewInMemory())
+	var preSeen, laterPreSeen, rootSeen, postSeen []any
+	registerWorkflows(t, engine, map[string]Callback{
+		"ctx-root": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			rootSeen = append(rootSeen, ictx.Context().Value(key{}))
+			return nil, nil
+		},
+	})
+	addPreInvokeHook(t, engine, func(ctx context.Context, _ Engine, setup InvokeSetup) {
+		preSeen = append(preSeen, ctx.Value(key{}))
+		setup.SetContextValue(key{}, "bound by the pre-invoke hook")
+	})
+	addPreInvokeHook(t, engine, func(ctx context.Context, _ Engine, _ InvokeSetup) {
+		laterPreSeen = append(laterPreSeen, ctx.Value(key{}))
+	})
+	addPostInvokeHook(t, engine, func(ctx context.Context, _ Engine, _ InvokeOutput) {
+		postSeen = append(postSeen, ctx.Value(key{}))
+	})
+	require.NoError(t, engine.Init())
+
+	for range 2 {
+		_, err := engine.Invoke(NewWorkflowIdentifier("ctx-root"))
+		require.NoError(t, err)
+	}
+
+	assert.Equal(t, []any{nil, nil}, preSeen, "a root must not see the value of an earlier root")
+	assert.Equal(t, []any{nil, nil}, laterPreSeen, "later pre-invoke hooks do not see the value")
+	assert.Equal(t, []any{nil, nil}, rootSeen, "the workflow does not see the value")
+	assert.Equal(t, []any{"bound by the pre-invoke hook", "bound by the pre-invoke hook"}, postSeen)
+}
+
+func Test_PreInvokeHook_InvalidContextValueKeyIsRecoveredAndTheRootRuns(t *testing.T) {
+	for name, key := range map[string]any{"nil key": nil, "non-comparable key": []int{1}} {
+		t.Run(name, func(t *testing.T) {
+			engine := NewWorkFlowEngine(configuration.NewInMemory())
+			var ran []string
+			registerWorkflows(t, engine, map[string]Callback{
+				"ctx-invalid": func(InvocationContext, []Data) ([]Data, error) {
+					ran = append(ran, "root")
+					return nil, nil
+				},
+			})
+			addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) { setup.SetContextValue(key, "v") })
+			addPostInvokeHook(t, engine, func(context.Context, Engine, InvokeOutput) { ran = append(ran, "post") })
+			require.NoError(t, engine.Init())
+
+			assert.NotPanics(t, func() {
+				_, err := engine.Invoke(NewWorkflowIdentifier("ctx-invalid"))
+				assert.NoError(t, err)
+			})
+			assert.Equal(t, []string{"root", "post"}, ran)
+		})
+	}
+}
+
 func Test_PreInvokeHook_SetupChangesOfAPanickingHookStayOnTheInvocation(t *testing.T) {
 	server, probes := newProbeServer(t)
 	engine := NewWorkFlowEngine(configuration.NewInMemory())

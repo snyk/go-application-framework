@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/golang/mock/gomock"
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
@@ -47,6 +48,7 @@ const (
 type contributorPost struct {
 	path          string
 	authorization string
+	entityID      string
 }
 
 // fakeAPI serves the feature flag evaluation, the monitor endpoint and the contributor upload, and counts what reaches it.
@@ -57,13 +59,17 @@ type fakeAPI struct {
 	flagCalls    atomic.Int32
 	monitorCalls atomic.Int32
 
+	// projectID and beforeMonitor are set before the first request.
+	projectID     string
+	beforeMonitor func()
+
 	mu    sync.Mutex
 	posts []contributorPost
 }
 
 func newFakeAPI(t *testing.T, flagOn *atomic.Bool) *fakeAPI {
 	t.Helper()
-	api := &fakeAPI{flagOn: flagOn}
+	api := &fakeAPI{flagOn: flagOn, projectID: testProjectID}
 	api.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		api.requests.Add(1)
 		switch {
@@ -74,10 +80,23 @@ func newFakeAPI(t *testing.T, flagOn *atomic.Bool) *fakeAPI {
 				featureFlagEnableEntityContributorsPublish, api.flagOn.Load())
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/monitor/"):
 			api.monitorCalls.Add(1)
-			fmt.Fprintf(w, `{"uri":"/project/%s/"}`, testProjectID)
+			if api.beforeMonitor != nil {
+				api.beforeMonitor()
+			}
+			fmt.Fprintf(w, `{"uri":"/project/%s/"}`, api.projectID)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/contributing_devs"):
+			var body struct {
+				Data struct {
+					Attributes struct {
+						EntityID string `json:"contributors_entity_id"`
+					} `json:"attributes"`
+				} `json:"data"`
+			}
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			api.mu.Lock()
-			api.posts = append(api.posts, contributorPost{path: r.URL.Path, authorization: r.Header.Get("Authorization")})
+			api.posts = append(api.posts, contributorPost{
+				path: r.URL.Path, authorization: r.Header.Get("Authorization"), entityID: body.Data.Attributes.EntityID,
+			})
 			api.mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
 		default:
@@ -334,11 +353,13 @@ func TestCapture_TwoProfilesInOneProcessCaptureOnTheirOwnHosts(t *testing.T) {
 type fakeSetup struct {
 	config  configuration.Configuration
 	network networking.NetworkAccess
+	values  map[any]any
 }
 
-func (s fakeSetup) GetWorkflowIdentifier() workflow.Identifier    { return nil }
-func (s fakeSetup) GetConfiguration() configuration.Configuration { return s.config }
-func (s fakeSetup) GetNetworkAccess() networking.NetworkAccess    { return s.network }
+func (s *fakeSetup) GetWorkflowIdentifier() workflow.Identifier    { return nil }
+func (s *fakeSetup) GetConfiguration() configuration.Configuration { return s.config }
+func (s *fakeSetup) GetNetworkAccess() networking.NetworkAccess    { return s.network }
+func (s *fakeSetup) SetContextValue(key, value any)                { s.values[key] = value }
 
 // TestAttachCapture_AddsTheMiddlewareOnlyWhenTheFlagIsOn: with the flag off no middleware reaches the network stack,
 // so no request is looked at or has its body touched for capture. The mock fails on any unexpected AddMiddleware call.
@@ -348,14 +369,28 @@ func TestAttachCapture_AddsTheMiddlewareOnlyWhenTheFlagIsOn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			network := mocks.NewMockNetworkAccess(ctrl)
-			if flagOn {
-				network.EXPECT().AddMiddleware(gomock.Any()).Times(1)
-			}
 			config := configuration.NewInMemory()
 			config.Set(configEnableEntityContributorsPublish, flagOn)
 			logger := zerolog.Nop()
+			setups := []*fakeSetup{
+				{config: config, network: network, values: map[any]any{}},
+				{config: config, network: network, values: map[any]any{}},
+			}
+			if flagOn {
+				network.EXPECT().AddMiddleware(gomock.Any()).Times(len(setups))
+			}
 
-			attachCapture(fakeSetup{config: config, network: network}, &contributors.Sink{}, &logger)
+			for _, setup := range setups {
+				attachCapture(setup, &logger)
+			}
+
+			sink0, hasSink0 := setups[0].values[sinkKey{}].(*contributors.Sink)
+			sink1, hasSink1 := setups[1].values[sinkKey{}].(*contributors.Sink)
+			assert.Equal(t, flagOn, hasSink0, "a sink is handed to the post-invoke hooks only when capture is attached")
+			assert.Equal(t, flagOn, hasSink1)
+			if flagOn {
+				assert.NotSame(t, sink0, sink1, "each invocation gets a sink of its own")
+			}
 		})
 	}
 }
@@ -522,4 +557,94 @@ func TestReportUploadsWithTheInvocationsOrganizationHostAndToken(t *testing.T) {
 			assert.Empty(t, env.defaultAPI.contributorPosts(), "the engine's API must receive no upload")
 		})
 	}
+}
+
+// rootOnOwnAPI returns the option of a root that runs on a clone of the engine's configuration pointing at a new fake
+// API, and that API. The API answers monitor requests with a project of its own.
+func rootOnOwnAPI(t *testing.T, engine workflow.Engine, repo string) (workflow.EngineInvokeOption, *fakeAPI) {
+	t.Helper()
+	api := newFakeAPI(t, flagValue(true))
+	api.projectID = uuid.NewString()
+	cfg := engine.GetConfiguration().Clone()
+	cfg.Set(configuration.API_URL, api.server.URL)
+	cfg.Set(configuration.INPUT_DIRECTORY, []string{repo})
+	return workflow.WithConfig(cfg), api
+}
+
+func assertUploadedOnlyItsOwnEntity(t *testing.T, api *fakeAPI) {
+	t.Helper()
+	posts := api.contributorPosts()
+	if assert.Len(t, posts, 1, "each root must upload exactly one capture to its own API") {
+		assert.Equal(t, api.projectID, posts[0].entityID, "the upload must carry the entity its own root captured")
+	}
+}
+
+func TestReport_ConsecutiveRootsOnOneEngineUploadTheirOwnCapture(t *testing.T) {
+	engine := newHookEnv(t, true).newEngine("")
+	repo := newContributorRepo(t)
+
+	for range 2 {
+		option, api := rootOnOwnAPI(t, engine, repo)
+		_, err := engine.Invoke(workflow.NewWorkflowIdentifier("profile-monitor"), option)
+		require.NoError(t, err)
+		assertUploadedOnlyItsOwnEntity(t, api)
+	}
+}
+
+func TestReport_ConcurrentRootsOnOneEngineUploadTheirOwnCapture(t *testing.T) {
+	engine := newHookEnv(t, true).newEngine("")
+	repo := newContributorRepo(t)
+
+	const roots = 6
+	var arrived sync.WaitGroup
+	arrived.Add(roots)
+	release := make(chan struct{})
+	go func() {
+		arrived.Wait()
+		close(release)
+	}()
+	apis := make([]*fakeAPI, roots)
+	options := make([]workflow.EngineInvokeOption, roots)
+	for i := range roots {
+		options[i], apis[i] = rootOnOwnAPI(t, engine, repo)
+		apis[i].beforeMonitor = sync.OnceFunc(func() {
+			arrived.Done()
+			select {
+			case <-release:
+			case <-time.After(10 * time.Second): // a bug must not hang the suite
+			}
+		})
+	}
+	var wg sync.WaitGroup
+	for i := range roots {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := engine.Invoke(workflow.NewWorkflowIdentifier("profile-monitor"), options[i])
+			assert.NoError(t, err)
+		}()
+	}
+	wg.Wait()
+
+	select {
+	case <-release:
+	default:
+		t.Error("the roots did not overlap")
+	}
+	for _, api := range apis {
+		assertUploadedOnlyItsOwnEntity(t, api)
+	}
+}
+
+func TestReport_RootWithoutPreInvokeHooksReportsNothing(t *testing.T) {
+	env := newHookEnv(t, true)
+	engine := env.newEngine("")
+	engine.GetConfiguration().Set(configuration.INPUT_DIRECTORY, []string{newContributorRepo(t)})
+
+	_, err := engine.Invoke(workflow.NewWorkflowIdentifier("profile-monitor"), workflow.WithoutPreInvokeHooks())
+	require.NoError(t, err)
+
+	_, recorded := collectionOutcome(t, engine)
+	assert.False(t, recorded, "no capture was attached, so nothing is reported")
+	assert.Empty(t, env.defaultAPI.contributorPosts())
 }
