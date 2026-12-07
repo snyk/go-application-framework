@@ -2,6 +2,7 @@ package machineid
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -503,38 +504,26 @@ func TestSchemaReplaceableOnlyForCurrentOrOlderIntegerVersions(t *testing.T) {
 	}
 }
 
-func withLockTimeout(t *testing.T, timeout time.Duration) {
+func storeOnLockWait(t *testing.T, path, content string) {
 	t.Helper()
-	original := lockTimeout
-	lockTimeout = timeout
-	t.Cleanup(func() { lockTimeout = original })
-}
-
-func storeAtomicallyAfter(t *testing.T, delay time.Duration, path, content string) <-chan error {
-	t.Helper()
-	stored := make(chan error, 1)
-	go func() {
-		time.Sleep(delay)
+	original := lockWaitContext
+	t.Cleanup(func() { lockWaitContext = original })
+	lockWaitContext = func() (context.Context, context.CancelFunc) {
 		tmp := filepath.Join(filepath.Dir(path), "other-writer.tmp")
-		if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
-			stored <- err
-			return
-		}
-		stored <- os.Rename(tmp, path)
-	}()
-	return stored
+		require.NoError(t, os.WriteFile(tmp, []byte(content), 0o600))
+		require.NoError(t, os.Rename(tmp, path))
+		return context.WithTimeout(context.Background(), lockRetryDelay)
+	}
 }
 
 func TestWriteAtUsesAnIDStoredAfterTheLockWaitTimedOut(t *testing.T) {
 	path := tempPaths(t).perUser
 	seed(t, path, `{"machine_id": "not/a/valid/id"}`)
 	holdLock(t, path)
-	withLockTimeout(t, 500*time.Millisecond)
-	stored := storeAtomicallyAfter(t, 50*time.Millisecond, path, `{"machine_id": "stored-by-other-writer"}`)
+	storeOnLockWait(t, path, `{"machine_id": "stored-by-other-writer"}`)
 
 	id, err := writeAt(path, "user", fileperms.FILEPERM_600, "candidate", "generated", "test-writer", false, true)
 
-	require.NoError(t, <-stored)
 	require.NoError(t, err)
 	require.Equal(t, "stored-by-other-writer", id)
 }
@@ -543,12 +532,10 @@ func TestWriteAtRefusesAnIDStoredWithANewerSchemaAfterTheLockWaitTimedOut(t *tes
 	path := tempPaths(t).perUser
 	seed(t, path, `{"machine_id": "not/a/valid/id"}`)
 	holdLock(t, path)
-	withLockTimeout(t, 500*time.Millisecond)
-	stored := storeAtomicallyAfter(t, 50*time.Millisecond, path, `{"machine_id": "stored-by-other-writer", "schema_version": 2}`)
+	storeOnLockWait(t, path, `{"machine_id": "stored-by-other-writer", "schema_version": 2}`)
 
 	_, err := writeAt(path, "user", fileperms.FILEPERM_600, "candidate", "generated", "test-writer", true, true)
 
-	require.NoError(t, <-stored)
 	require.ErrorIs(t, err, errNewerSchema)
 }
 

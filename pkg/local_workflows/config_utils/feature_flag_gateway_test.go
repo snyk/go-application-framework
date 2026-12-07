@@ -219,6 +219,7 @@ func Test_AddFeatureFlagGatewayToConfig(t *testing.T) {
 	mockEngine.EXPECT().GetConfiguration().Return(config).AnyTimes()
 	mockEngine.EXPECT().GetLogger().Return(&logger).AnyTimes()
 	mockEngine.EXPECT().GetNetworkAccess().Return(mockNetworkAccess).AnyTimes()
+	mockNetworkAccess.EXPECT().GetConfiguration().Return(config).AnyTimes()
 	mockNetworkAccess.EXPECT().GetHttpClient().Return(httpClient).AnyTimes()
 	mockNetworkAccess.EXPECT().Clone().Return(mockNetworkAccess).AnyTimes()
 	mockNetworkAccess.EXPECT().SetConfiguration(gomock.Any()).AnyTimes()

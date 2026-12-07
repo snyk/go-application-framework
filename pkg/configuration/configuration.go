@@ -23,6 +23,12 @@ import (
 
 //go:generate go tool github.com/golang/mock/mockgen -source=configuration.go -destination ../mocks/configuration.go -package mocks -self_package github.com/snyk/go-application-framework/pkg/configuration/
 
+const (
+	configFileName = "snyk"
+	configFileType = "json"
+	configFile     = configFileName + "." + configFileType
+)
+
 type DefaultValueFunction func(config Configuration, existingValue interface{}) (interface{}, error)
 
 type configType string
@@ -102,6 +108,8 @@ type extendedViper struct {
 
 	// pinnedFile is the file given to WithPinnedFile. When it is set, configFiles are not used.
 	pinnedFile string
+	// pinRejected is true when pinnedFile cannot name a configuration file, see validatePinnedFile.
+	pinRejected bool
 
 	// persistedKeys stores the keys that need to be persisted to storage when Set is called.
 	// Only specific keys are persisted, so viper's native functionality is not used.
@@ -113,6 +121,11 @@ type extendedViper struct {
 
 	// supportedEnvVars store the env vars that should be supported REGARDLESS of its prefix. e.g. NODE_EXTRA_CA_CERTS
 	supportedEnvVars []string
+
+	// ignoredEnvVars are environment variable names that must not be read, even when they match a supported
+	// name or prefix. Matching is case-insensitive. The list is consulted only when binding env vars and when
+	// listing keys that hold values; GetKeyType is unchanged.
+	ignoredEnvVars []string
 
 	interkeyDependencies map[string][]string
 }
@@ -135,29 +148,54 @@ func ImmutableDefaultValueFunction(defaultValue interface{}) DefaultValueFunctio
 	}
 }
 
-// determineBasePath returns the base path for the configuration files.
-func determineBasePath() string {
+// basePath returns the configstore directory, which holds the configuration files and the default storage. It never
+// returns a relative path: when the home directory cannot be determined, or is not an absolute path, it returns an error,
+// so nothing is read from or written to the working directory instead. os.UserHomeDir returns the HOME (or USERPROFILE)
+// variable as it is, which is why the absolute check is needed.
+func basePath() (string, error) {
 	homedir, err := os.UserHomeDir()
 	if err != nil {
-		return "."
+		return "", fmt.Errorf("home directory could not be determined: %w", err)
+	}
+	if !filepath.IsAbs(homedir) {
+		return "", fmt.Errorf("home directory could not be determined: %q is not an absolute path", homedir)
 	}
 
-	result := filepath.Join(homedir, ".config", "configstore")
+	return filepath.Join(homedir, ".config", "configstore"), nil
+}
+
+// determineBasePath returns the configstore directory, or "" when the home directory cannot be determined. A caller must
+// not join a file name onto "" because the result is a relative path, in the working directory.
+func determineBasePath() string {
+	result, err := basePath()
+	if err != nil {
+		return ""
+	}
 	return result
 }
 
-// DefaultStorageDir returns the directory that holds the default configuration file.
-func DefaultStorageDir() string {
-	return determineBasePath()
+// DefaultStorageDir returns the directory that holds the default configuration file. When the home directory cannot be
+// determined, or is not an absolute path, it returns an error and no directory, so a caller never joins a file name onto a
+// relative path. The error wraps the os.UserHomeDir error when there is one.
+func DefaultStorageDir() (string, error) {
+	dir, err := basePath()
+	if err != nil {
+		return "", fmt.Errorf("configuration storage unavailable: %w", err)
+	}
+	return dir, nil
 }
 
-// CreateConfigurationFile creates a configuration file with the given name.
+// CreateConfigurationFile creates a configuration file with the given name. It returns an error, and creates nothing,
+// when the home directory cannot be determined.
 func CreateConfigurationFile(filename string) (string, error) {
-	configPath := determineBasePath()
+	configPath, err := basePath()
+	if err != nil {
+		return "", err
+	}
 	p := filepath.Join(configPath, filename)
 
 	folder := filepath.Dir(p)
-	err := os.MkdirAll(folder, 0755)
+	err = os.MkdirAll(folder, 0755)
 	if err != nil {
 		return "", err
 	}
@@ -191,6 +229,28 @@ func WithSupportedEnvVarPrefixes(prefixes ...string) Opts {
 	}
 }
 
+// WithIgnoredEnvVars appends the given environment variable names to the ignore list (case-insensitive
+// dedupe; "-" and "_" are treated as equivalent). Ignored names win over supported names and prefixes:
+// they are not bound from the environment and are not reported as set by GetAllKeysThatContainValues.
+// Apply ignores at construction (NewWithOpts / Derive); setting them after a key has already been read
+// and bound has no effect on that binding.
+//
+// The option is additive so multiple WithIgnoredEnvVars in one NewWithOpts / Derive keep every name.
+//
+// The option does nothing if c is not a configuration created by this package, the same as reading the ignored
+// names of such a configuration yields none. Combining ignored env vars with AutomaticEnv is rejected by Derive.
+func WithIgnoredEnvVars(names ...string) Opts {
+	return func(c Configuration) {
+		ev, ok := c.(*extendedViper)
+		if !ok {
+			return
+		}
+		ev.mutex.Lock()
+		defer ev.mutex.Unlock()
+		ev.ignoredEnvVars = appendMissingIgnored(ev.ignoredEnvVars, names...)
+	}
+}
+
 func WithFiles(files ...string) Opts {
 	return func(c Configuration) {
 		c.SetFiles(files...)
@@ -211,6 +271,25 @@ func WithPinnedFile(path string) Opts {
 		}
 		ev.pinnedFile = path
 	}
+}
+
+// PinnedFile returns the cleaned path that WithPinnedFile pinned config to. It returns empty when config is not pinned or
+// WithPinnedFile rejected the path, see validatePinnedFile. It reports the path even when the file could not be read, so
+// a default that sits next to the file, such as the profile directory, does not depend on the contents of the file.
+func PinnedFile(config Configuration) string {
+	ev, ok := config.(*extendedViper)
+	if !ok || ev.pinnedFile == "" || ev.pinRejected {
+		return ""
+	}
+	return filepath.Clean(ev.pinnedFile)
+}
+
+// IsPinned reports whether WithPinnedFile was given to config. It is also true when the path was rejected or the file
+// could not be used, where config is in memory without storage. A caller uses it to tell that from a configuration that
+// is in memory on purpose.
+func IsPinned(config Configuration) bool {
+	ev, ok := config.(*extendedViper)
+	return ok && ev.pinnedFile != ""
 }
 
 // WithCachingEnabled can be used to enable TTL based caching. Use NoCacheExpiration to keep values cached indefinitely.
@@ -240,7 +319,7 @@ func NewWithOpts(opts ...Opts) Configuration {
 // New creates a new snyk configuration file.
 func New() Configuration {
 	config := NewWithOpts(
-		WithFiles("snyk"),
+		WithFiles(configFileName),
 		WithAutomaticEnv(),
 	)
 	return config
@@ -313,6 +392,7 @@ func (ev *extendedViper) loadFiles() error {
 // in-memory configuration without storage and is returned.
 func (ev *extendedViper) pinFile() error {
 	if err := validatePinnedFile(ev.pinnedFile); err != nil {
+		ev.pinRejected = true
 		ev.useMemory()
 		return err
 	}
@@ -321,7 +401,7 @@ func (ev *extendedViper) pinFile() error {
 	ev.storage = NewJsonStorage(path, WithConfiguration(ev), withBlankFileAsEmpty(), withExactNumbers())
 	ev.configType = jsonFile
 	ev.viper.SetConfigFile(path)
-	ev.viper.SetConfigType("json")
+	ev.viper.SetConfigType(configFileType)
 
 	if content, err := os.ReadFile(path); err == nil && len(bytes.TrimSpace(content)) == 0 {
 		return nil
@@ -370,7 +450,16 @@ func validatePinnedFile(path string) error {
 }
 
 func readConfigFilesIntoViper(files []string, config *extendedViper) {
-	configPath := determineBasePath()
+	configPath, err := basePath()
+	if err != nil {
+		// The working directory is never a source of configuration (CLI-1124), so nothing is read or stored. Values set
+		// with PersistInStorage are then kept in memory only, and are lost when the process exits. The configuration has no
+		// injected logger here, so the standard logger reports it; it is repeated for each configuration created with
+		// WithFiles. A caller that persists values must check GetStorage() == nil and report an error instead.
+		log.Printf("configuration: continuing in memory without configuration files, %v", err)
+		config.configType = inMemory
+		return
+	}
 	config.storage = config.createFileStorage(configPath)
 
 	// prepare config files
@@ -379,7 +468,6 @@ func readConfigFilesIntoViper(files []string, config *extendedViper) {
 	}
 
 	config.viper.AddConfigPath(configPath)
-	config.viper.AddConfigPath(".")
 
 	// read config files
 	//nolint:errcheck // breaking api change needed to fix this
@@ -403,6 +491,8 @@ func readConfigFilesIntoViper(files []string, config *extendedViper) {
 // carried over, so a cache that base has turned off with its CONFIG_CACHE_DISABLED value is enabled on the result.
 //
 // WithFiles works as in NewWithOpts. WithPinnedFile makes Derive return an error for a file that cannot be used.
+// Derive returns an error when automatic environment mode is enabled and ignored env vars are set, because
+// AutomaticEnv bypasses the ignore checks that apply when binding supported env vars.
 func Derive(base Configuration, opts ...Opts) (Configuration, error) {
 	src, ok := base.(*extendedViper)
 	if !ok {
@@ -414,6 +504,10 @@ func Derive(base Configuration, opts ...Opts) (Configuration, error) {
 		opt(derived)
 	}
 	hasCache, cacheTTL := src.copyRegistrationsTo(derived)
+
+	if derived.GetAutomaticEnv() && len(ignoredEnvVarsOf(derived)) > 0 {
+		return nil, errors.New("cannot derive configuration: AutomaticEnv is incompatible with ignored environment variables")
+	}
 
 	if err := derived.loadFiles(); err != nil {
 		return nil, fmt.Errorf("cannot derive configuration: %w", err)
@@ -453,6 +547,7 @@ func (ev *extendedViper) copyRegistrationsTo(dst *extendedViper) (bool, time.Dur
 	}
 	dst.supportedEnvVars = appendMissing(dst.supportedEnvVars, ev.supportedEnvVars...)
 	dst.supportedEnvVarPrefixes = appendMissing(dst.supportedEnvVarPrefixes, ev.supportedEnvVarPrefixes...)
+	dst.ignoredEnvVars = appendMissingIgnored(dst.ignoredEnvVars, ev.ignoredEnvVars...)
 	for _, flagset := range ev.flagsets {
 		//nolint:errcheck // viper's BindPFlags returns nil for a non-nil flag set
 		_ = dst.AddFlagSet(flagset)
@@ -479,6 +574,31 @@ func appendMissing(list []string, values ...string) []string {
 	return list
 }
 
+// appendMissingIgnored appends values that are not already present under case-insensitive comparison
+// with "-" normalized to "_", matching isEnvVarIgnoredUnlocked.
+func appendMissingIgnored(list []string, values ...string) []string {
+	for _, v := range values {
+		if !containsIgnoredEnvVar(list, v) {
+			list = append(list, v)
+		}
+	}
+	return list
+}
+
+func normalizeEnvVarName(name string) string {
+	return strings.ReplaceAll(name, "-", "_")
+}
+
+func containsIgnoredEnvVar(list []string, name string) bool {
+	norm := normalizeEnvVarName(name)
+	for _, existing := range list {
+		if strings.EqualFold(normalizeEnvVarName(existing), norm) {
+			return true
+		}
+	}
+	return false
+}
+
 // Clone creates a copy of the current configuration.
 func (ev *extendedViper) Clone() Configuration {
 	// these lookups need to happen outside the critical section to avoid dealocks
@@ -489,13 +609,22 @@ func (ev *extendedViper) Clone() Configuration {
 	defer ev.mutex.RUnlock()
 
 	// manually clone the Configuration instance
-	options := []Opts{}
-	if ev.configType == jsonFile {
-		configFileUsed := ev.viper.ConfigFileUsed()
-		options = append(options, WithFiles(configFileUsed))
+	var clone Configuration
+	if ev.pinnedFile != "" {
+		// the pinned file is not read again: the values and the storage are copied below
+		pinned := newExtendedViper()
+		pinned.pinnedFile = ev.pinnedFile
+		pinned.pinRejected = ev.pinRejected
+		pinned.configType = ev.configType
+		clone = pinned
+	} else {
+		options := []Opts{}
+		if ev.configType == jsonFile {
+			configFileUsed := ev.viper.ConfigFileUsed()
+			options = append(options, WithFiles(configFileUsed))
+		}
+		clone = NewWithOpts(options...)
 	}
-
-	clone := NewWithOpts(options...)
 	clone.SetStorage(ev.storage)
 	keys := ev.viper.AllKeys()
 	for i := range keys {
@@ -516,6 +645,12 @@ func (ev *extendedViper) Clone() Configuration {
 	clone.SetSupportedEnvVarPrefixes(ev.supportedEnvVarPrefixes...)
 	clone.SetFiles(ev.configFiles...)
 
+	evClone, ok := clone.(*extendedViper)
+	if !ok {
+		panic("cloned configuration is of different type")
+	}
+	evClone.ignoredEnvVars = slices.Clone(ev.ignoredEnvVars)
+
 	for k, v := range ev.alternativeKeys {
 		clone.AddAlternativeKeys(k, v)
 	}
@@ -526,11 +661,6 @@ func (ev *extendedViper) Clone() Configuration {
 	}
 
 	if ev.defaultCache != nil {
-		evClone, ok := clone.(*extendedViper)
-		if !ok {
-			panic("cloned configuration is of different type")
-		}
-
 		items := ev.defaultCache.Items()
 		clonedCache := cache.NewFrom(cacheTTL, defaultCacheCleanupInterval, items)
 		evClone.setCache(clonedCache)
@@ -589,9 +719,10 @@ func (ev *extendedViper) get(key string) (result interface{}, err error) {
 
 // bindEnv extends Viper's BindEnv and will bind env vars to a key if it is a compatible GAF env var.
 // Short-circuits before calling AllKeys() when the key cannot be an env var, avoiding
-// Viper's expensive internal map rebuild on every lookup.
+// Viper's expensive internal map rebuild on every lookup. Ignored env var names are never bound.
+// The caller holds the mutex.
 func (ev *extendedViper) bindEnv(key string) error {
-	if ev.automaticEnvEnabled || ev.getKeyType(key) != EnvVarKeyType {
+	if ev.automaticEnvEnabled || ev.getKeyType(key) != EnvVarKeyType || ev.isEnvVarIgnoredUnlocked(key) {
 		return nil
 	}
 
@@ -913,7 +1044,7 @@ func (ev *extendedViper) GetStorage() Storage {
 // createFileStorage creates attempts to create a JSON file storage in the configPath.
 // If it fails, a dummy storage is returned.
 func (ev *extendedViper) createFileStorage(configPath string) Storage {
-	file := path.Join(configPath, "snyk.json")
+	file := path.Join(configPath, configFile)
 	return NewJsonStorage(file, WithConfiguration(ev))
 }
 
@@ -928,6 +1059,9 @@ func (ev *extendedViper) GetAllKeysThatContainValues(key string) []string {
 	foundKeys := []string{}
 	for _, ak := range alternativeKeys {
 		if ev.GetKeyType(ak) == EnvVarKeyType {
+			if ev.isEnvVarIgnoredLocked(ak) {
+				continue
+			}
 			if _, ok := os.LookupEnv(strings.ToUpper(ak)); ok {
 				foundKeys = append(foundKeys, ak)
 			}
@@ -1025,6 +1159,31 @@ func (ev *extendedViper) GetSupportedEnvVarPrefixes() []string {
 	defer ev.mutex.RUnlock()
 
 	return ev.supportedEnvVarPrefixes
+}
+
+// ignoredEnvVarsOf returns the ignored environment variable names of config when it is a
+// configuration created by this package. For any other Configuration implementation it returns nil.
+func ignoredEnvVarsOf(config Configuration) []string {
+	ev, ok := config.(*extendedViper)
+	if !ok {
+		return nil
+	}
+	ev.mutex.RLock()
+	defer ev.mutex.RUnlock()
+	return ev.ignoredEnvVars
+}
+
+// isEnvVarIgnoredLocked reports whether key is in the ignored set. It takes the read lock.
+func (ev *extendedViper) isEnvVarIgnoredLocked(key string) bool {
+	ev.mutex.RLock()
+	defer ev.mutex.RUnlock()
+	return ev.isEnvVarIgnoredUnlocked(key)
+}
+
+// isEnvVarIgnoredUnlocked reports whether key matches an ignored env var name. Matching is
+// case-insensitive and treats "-" and "_" as equivalent. The caller holds the mutex.
+func (ev *extendedViper) isEnvVarIgnoredUnlocked(key string) bool {
+	return containsIgnoredEnvVar(ev.ignoredEnvVars, key)
 }
 
 // SetFiles sets the files from which the Configuration instance uses
@@ -1144,4 +1303,42 @@ func toDuration(result interface{}) (time.Duration, error) {
 	}
 
 	return 0, fmt.Errorf("value is not of type duration")
+}
+
+// IgnoredEnvVarsThatAreSet returns the names that config ignores, as recorded with WithIgnoredEnvVars, whose environment
+// variable is set to a non-empty value in the process. Matching is case-insensitive and treats "-" and "_" as equivalent,
+// and each name is returned as it was recorded, in recorded order. Only names are returned, never values. It returns
+// nil for a Configuration that this package did not create, and when nothing is set.
+func IgnoredEnvVarsThatAreSet(config Configuration) []string {
+	ev, ok := config.(*extendedViper)
+	if !ok {
+		return nil
+	}
+	ev.mutex.RLock()
+	defer ev.mutex.RUnlock()
+
+	if len(ev.ignoredEnvVars) == 0 {
+		return nil
+	}
+	set := nonEmptyEnvVarNames()
+	var names []string
+	for _, name := range ev.ignoredEnvVars {
+		if _, ok := set[normalizeEnvVarName(strings.ToUpper(name))]; ok {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// nonEmptyEnvVarNames returns the normalized names, upper case with "-" as "_", of the environment variables that have
+// a non-empty value. An empty value is not applied by viper, so it does not count.
+func nonEmptyEnvVarNames() map[string]struct{} {
+	names := make(map[string]struct{})
+	for _, kv := range os.Environ() {
+		name, value, _ := strings.Cut(kv, "=")
+		if name != "" && value != "" {
+			names[normalizeEnvVarName(strings.ToUpper(name))] = struct{}{}
+		}
+	}
+	return names
 }

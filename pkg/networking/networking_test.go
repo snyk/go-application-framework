@@ -826,3 +826,29 @@ func Test_GetHttpClient_StoredLegacyTokenAndOAuthFlagOff_ServerReceivesTokenSche
 	assert.Equal(t, []string{"token legacy-api-token"}, headers.Values("Authorization"))
 	assert.Equal(t, []string{"token legacy-api-token"}, headers.Values("Session-Token"))
 }
+
+func Test_AddRootCAs_DoesNotChangeTrustOfExistingClients(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	t.Cleanup(server.Close)
+	serverCA := filepath.Join(t.TempDir(), "server-ca.pem")
+	require.NoError(t, os.WriteFile(serverCA, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
+	otherCert, _, err := certs.MakeSelfSignedCert("other", []string{"localhost"}, log.Default())
+	require.NoError(t, err)
+	otherCA := filepath.Join(t.TempDir(), "other-ca.pem")
+	require.NoError(t, os.WriteFile(otherCA, otherCert, 0o600))
+
+	access := NewNetworkAccess(getConfig())
+	require.NoError(t, access.AddRootCAs(otherCA)) // the pool exists before the client is built
+	existing := access.GetUnauthorizedHttpClient()
+
+	require.NoError(t, access.AddRootCAs(serverCA))
+
+	res, err := existing.Get(server.URL)
+	if res != nil {
+		assert.NoError(t, res.Body.Close())
+	}
+	assert.Error(t, err)
+	res, err = access.GetUnauthorizedHttpClient().Get(server.URL)
+	require.NoError(t, err)
+	assert.NoError(t, res.Body.Close())
+}

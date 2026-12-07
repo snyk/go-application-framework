@@ -628,6 +628,21 @@ type ContainerRepoResourceType string
 // ContainerScanConfiguration Scan configuration parameters for the Container scanner.
 type ContainerScanConfiguration = map[string]interface{}
 
+// Coverage Coverage contains information on the extent of the scan.
+type Coverage struct {
+	// Extension The file extension this coverage fact describes, including leading ".".
+	Extension string `json:"extension"`
+
+	// FileCount Number of files of this extension seen by the scanner for the component.
+	FileCount int64 `json:"file_count"`
+
+	// IsSupported Whether files of this extension are supported by the scanner.
+	IsSupported bool `json:"is_supported"`
+
+	// SupportLevel The granular support and analysis outcome for files of this extension.
+	SupportLevel string `json:"support_level"`
+}
+
 // CreateFindingsDocumentRequestBody Request body for creating a new findings document.
 type CreateFindingsDocumentRequestBody struct {
 	Data struct {
@@ -1749,6 +1764,9 @@ type ScaScanConfiguration struct {
 	//
 	// When omitted (e.g. older clients), Reachability analysis is performed
 	// if the Test Resources include both an SBOM and a Source upload.
+	//
+	// Setting true on an SBOM upload or bundle without a Source upload or
+	// bundle is rejected with a 400. SCM scans count as a Source.
 	ReachabilityAnalysis *bool `json:"reachability_analysis,omitempty"`
 }
 
@@ -2428,15 +2446,24 @@ type TestComponent struct {
 	// AssetId ID of Asset associated with Component.
 	AssetId *Uuid `json:"asset_id,omitempty"`
 
+	// Coverage Coverage details from the scan.
+	Coverage []Coverage `json:"coverage"`
+
 	// Key Key identifying the component within the Test.
 	Key String256 `json:"key"`
 
 	// ProjectId ID of Project associated with Component.
 	ProjectId *Uuid `json:"project_id,omitempty"`
 
+	// ProjectName Name of Project associated with Component.
+	ProjectName *string `json:"project_name,omitempty"`
+
 	// ScanType Class of Scanner used to discover Findings associated with this
 	// Component.
 	ScanType FindingType `json:"scan_type"`
+
+	// SnapshotUrl Link to the relevant snapshot if one was created for an associated project.
+	SnapshotUrl *string `json:"snapshot_url,omitempty"`
 
 	// Tool Tool used to perform the scan.
 	Tool *String256 `json:"tool,omitempty"`
@@ -2445,6 +2472,11 @@ type TestComponent struct {
 // TestConfiguration Test configuration.
 type TestConfiguration struct {
 	AssetName *string `json:"asset_name,omitempty"`
+
+	// DiscoverScm No-op in most environments.
+	// Used in conjunction with scans on SCM repos to create missing Snyk targets and
+	// projects as necessary so that results can be persisted.
+	DiscoverScm *bool `json:"discover_scm,omitempty"`
 
 	// LocalPolicy Inline configured policy options for determining outcome of this specific test.
 	//

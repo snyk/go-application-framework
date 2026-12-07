@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,6 +60,8 @@ type profileEnv struct {
 
 	// failureHook, when set before an invocation, runs in the post-invoke hook of a failed invocation.
 	failureHook func(e Engine)
+	// preInvokeHook runs in the pre-invoke hook of each root, if set.
+	preInvokeHook PreInvokeHook
 
 	hookMu    sync.Mutex
 	hookErr   error
@@ -68,10 +71,11 @@ type profileEnv struct {
 
 // hookState is what a post-invoke hook sees of the engine.
 type hookState struct {
-	value        string // profileTestKey in the configuration of the hook
-	token        string // configuration.AUTHENTICATION_TOKEN in the configuration of the hook
-	networkToken string // configuration.AUTHENTICATION_TOKEN in the configuration of the network access of the hook
-	sameConfig   bool   // the network access of the hook is bound to the configuration of the hook
+	config       configuration.Configuration // the configuration of the hook engine
+	value        string                      // profileTestKey in the configuration of the hook
+	token        string                      // configuration.AUTHENTICATION_TOKEN in the configuration of the hook
+	networkToken string                      // configuration.AUTHENTICATION_TOKEN in the configuration of the network access of the hook
+	sameConfig   bool                        // the network access of the hook is bound to the configuration of the hook
 	access       networking.NetworkAccess
 }
 
@@ -80,6 +84,7 @@ func inspectHook(e Engine) hookState {
 	netAccess := e.GetNetworkAccess()
 	netCfg := netAccess.GetConfiguration()
 	return hookState{
+		config:       cfg,
 		value:        cfg.GetString(profileTestKey),
 		token:        cfg.GetString(configuration.AUTHENTICATION_TOKEN),
 		networkToken: netCfg.GetString(configuration.AUTHENTICATION_TOKEN),
@@ -129,7 +134,7 @@ func newProfileEnvWithBase(t *testing.T, dir string, base configuration.Configur
 	})
 	env.register("bound", func(ictx InvocationContext, _ []Data) ([]Data, error) {
 		state := "detached"
-		if ictx.GetEngine().GetNetworkAccess().GetConfiguration() == ictx.GetEngine().GetConfiguration() {
+		if ictx.GetEngine().GetNetworkAccess().GetConfiguration() == ictx.GetConfiguration() {
 			state = "bound"
 		}
 		return []Data{NewData(NewTypeIdentifier(NewWorkflowIdentifier("bound"), "observed"), "text/plain", state)}, nil
@@ -149,6 +154,11 @@ func newProfileEnvWithBase(t *testing.T, dir string, base configuration.Configur
 		return ictx.GetEngine().Invoke(NewWorkflowIdentifier("leaf"))
 	})
 
+	require.NoError(t, AddPreInvokeHook(env.engine, func(ctx context.Context, e Engine, setup InvokeSetup) {
+		if env.preInvokeHook != nil {
+			env.preInvokeHook(ctx, e, setup)
+		}
+	}))
 	require.NoError(t, AddPostInvokeHook(env.engine, func(_ context.Context, e Engine, result InvokeOutput) {
 		if env.failureHook != nil && result.GetError() != nil {
 			env.failureHook(e)
@@ -260,9 +270,9 @@ func assertFailedInvocation(t *testing.T, env *profileEnv, output []Data, err er
 	assert.NotSame(t, env.engine.GetNetworkAccess(), env.hookState.access, "the hook must not get the network access of the engine")
 }
 
-// Test_Engine_Profile_NetworkAccessIsBoundToTheEngineConfiguration checks that the network access an invocation reaches
-// through its engine is bound to the configuration the engine reports, for the default profile and for a selected one.
-func Test_Engine_Profile_NetworkAccessIsBoundToTheEngineConfiguration(t *testing.T) {
+// Test_Engine_Profile_NetworkAccessIsBoundToTheInvocationConfiguration checks that the network access an invocation reaches
+// through its engine is bound to the configuration of the invocation, for the default profile and for a selected one.
+func Test_Engine_Profile_NetworkAccessIsBoundToTheInvocationConfiguration(t *testing.T) {
 	env := newProfileEnv(t)
 	env.writeProfile("machine", "machine-value")
 
@@ -492,12 +502,16 @@ type nilProfileRegistry struct{}
 //nolint:nilnil // the registry breaks its contract on purpose: the engine must fail the invocation, not run it
 func (nilProfileRegistry) Profile(string) (profile.Profile, error) { return nil, nil }
 
+func (nilProfileRegistry) SetIgnoredEnvVars(...string) error { return nil }
+
 // nilConfigRegistry finds profiles that have no configuration.
 type nilConfigRegistry struct{}
 
 func (nilConfigRegistry) Profile(name string) (profile.Profile, error) {
 	return nilConfigProfile{name: name}, nil
 }
+
+func (nilConfigRegistry) SetIgnoredEnvVars(...string) error { return nil }
 
 type nilConfigProfile struct{ name string }
 
@@ -741,6 +755,26 @@ func Test_Engine_Profile_WithoutDirKeyFailsSelection(t *testing.T) {
 	assert.Empty(t, entries, "the home directory must not be touched")
 }
 
+// Test_Engine_Profile_FailedDirDefaultIsReportedWithItsCause checks that when the default of the profile directory fails,
+// for example because the home directory is unknown, the selection fails with the cause instead of "not set".
+func Test_Engine_Profile_FailedDirDefaultIsReportedWithItsCause(t *testing.T) {
+	cause := errors.New("home directory could not be determined")
+	base := newProfileBase(t.TempDir())
+	base.AddDefaultValue(profile.DirKey, func(_ configuration.Configuration, _ interface{}) (interface{}, error) {
+		return "", cause
+	})
+	env := newProfileEnvWithBase(t, t.TempDir(), base)
+	env.selectProfile("machine")
+
+	output, err := env.engine.Invoke(NewWorkflowIdentifier("leaf"))
+	assertFailedInvocation(t, env, output, err)
+	var catalogErr snyk_errors.Error
+	require.ErrorAs(t, err, &catalogErr)
+	assert.Equal(t, codeDirInvalid, catalogErr.ErrorCode)
+	assert.Equal(t, "The profile directory is not set and has no default: home directory could not be determined. Set config_profile_dir to an absolute path.", catalogErr.Detail)
+	assert.ErrorIs(t, err, cause)
+}
+
 // Test_GetProfileRegistry_IsTheRegistryOfTheSelection checks that a value set on a profile through the registry is seen by
 // a root invocation that selects that profile.
 func Test_GetProfileRegistry_IsTheRegistryOfTheSelection(t *testing.T) {
@@ -788,4 +822,433 @@ func Test_GetProfileRegistry_FailsForAnEngineWithoutProfiles(t *testing.T) {
 	registry, err := GetProfileRegistry(foreignEngine{Engine: env.engine})
 	assertCatalogError(t, err, codeUnavailable, "Profiles are unavailable: the engine does not support profiles.")
 	assert.Nil(t, registry)
+}
+
+// Test_Engine_ProfileIgnoredEnvVarsAreSetOnTheRegistry checks that names set with SetIgnoredEnvVars on the registry of
+// the engine apply to named profiles only.
+func Test_Engine_ProfileIgnoredEnvVarsAreSetOnTheRegistry(t *testing.T) {
+	t.Setenv("SNYK_TOKEN", "ambient")
+
+	dir := t.TempDir()
+	base := configuration.NewWithOpts(
+		configuration.WithFiles(filepath.Join(t.TempDir(), "snyk.json")),
+		configuration.WithSupportedEnvVarPrefixes("snyk_"),
+	)
+	base.Set(profile.DirKey, dir)
+	env := newProfileEnvWithBase(t, dir, base)
+	env.writeProfile("machine", "machine-value")
+
+	registry, err := GetProfileRegistry(env.engine)
+	require.NoError(t, err)
+	require.NoError(t, registry.SetIgnoredEnvVars("SNYK_TOKEN"))
+	named, err := registry.Profile("machine")
+	require.NoError(t, err)
+	assert.Empty(t, named.Configuration().GetString("snyk_token"))
+
+	def, err := registry.Profile(profile.DefaultName)
+	require.NoError(t, err)
+	assert.Equal(t, "ambient", def.Configuration().GetString("snyk_token"))
+}
+
+// Test_Engine_ProfileIgnoredEnvVarsAreDroppedWhenTheRegistryIsRebuilt checks the contract of GetProfileRegistry: a
+// registry that the engine rebuilds on SetConfiguration no longer has the names, so the caller sets them again.
+func Test_Engine_ProfileIgnoredEnvVarsAreDroppedWhenTheRegistryIsRebuilt(t *testing.T) {
+	t.Setenv("SNYK_TOKEN", "ambient")
+
+	dir := t.TempDir()
+	base := configuration.NewWithOpts(
+		configuration.WithFiles(filepath.Join(t.TempDir(), "snyk.json")),
+		configuration.WithSupportedEnvVarPrefixes("snyk_"),
+	)
+	base.Set(profile.DirKey, dir)
+	env := newProfileEnvWithBase(t, dir, base)
+	env.writeProfile("machine", "machine-value")
+
+	registry, err := GetProfileRegistry(env.engine)
+	require.NoError(t, err)
+	require.NoError(t, registry.SetIgnoredEnvVars("SNYK_TOKEN"))
+
+	env.impl().SetConfiguration(base)
+	rebuilt, err := GetProfileRegistry(env.engine)
+	require.NoError(t, err)
+	assert.NotSame(t, registry, rebuilt)
+	named, err := rebuilt.Profile("machine")
+	require.NoError(t, err)
+	assert.Equal(t, "ambient", named.Configuration().GetString("snyk_token"))
+}
+
+// Test_Engine_Profile_NetworkStackAndAccessorsAgreeForDefaultAndNamedRoots checks that the default profile and a named
+// profile give the same network stack to a root and to a workflow it invokes, and that the engine accessor of each reports
+// the configuration of its own profile, with a network access bound to the configuration of the invocation.
+func Test_Engine_Profile_NetworkStackAndAccessorsAgreeForDefaultAndNamedRoots(t *testing.T) {
+	env := newProfileEnv(t)
+	env.writeProfile("machine", "machine-value")
+	server, probes := newProbeServer(t)
+	addNetworkProbes(env.engine)
+
+	// seen maps each workflow to the profile value that its engine accessor reports; tree is the profile value that the
+	// network stack of the tree is bound to, which the root and the nested workflow share
+	seen := map[string]string{}
+	var tree string
+	record := func(ictx InvocationContext, name string, isRoot bool) {
+		if isRoot {
+			assert.Same(t, ictx.GetConfiguration(), ictx.GetEngine().GetNetworkAccess().GetConfiguration())
+		}
+		assert.Equal(t, tree, ictx.GetEngine().GetNetworkAccess().GetConfiguration().GetString(profileTestKey), name)
+		seen[name] = ictx.GetEngine().GetConfiguration().GetString(profileTestKey)
+	}
+	env.register("probe-root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+		record(ictx, "probe-root", true)
+		assert.NoError(t, probeFetch(ictx, server.URL, "/root"))
+		return ictx.GetEngine().Invoke(NewWorkflowIdentifier("probe-nested"))
+	})
+	env.register("probe-nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+		record(ictx, "probe-nested", false)
+		assert.NoError(t, probeFetch(ictx, server.URL, "/nested"))
+		return nil, nil
+	})
+
+	for _, tc := range []struct{ profile, value string }{{"", "default-value"}, {"machine", "machine-value"}} {
+		env.selectProfile(tc.profile)
+		tree = tc.value
+		probes.reset()
+		clear(seen)
+
+		_, err := env.engine.Invoke(NewWorkflowIdentifier("probe-root"))
+
+		require.NoError(t, err, "profile %q", tc.profile)
+		assert.Equal(t, probeSeenWithoutLocal(), probes.get("/root"), "profile %q", tc.profile)
+		assert.Equal(t, probeSeenWithoutLocal(), probes.get("/nested"), "profile %q", tc.profile)
+		assert.Equal(t, map[string]string{"probe-root": tc.value, "probe-nested": tc.value}, seen, "profile %q", tc.profile)
+	}
+}
+
+// Test_Engine_Profile_NestedInvocationFromHookAfterFailedSelectionKeepsTheEngineNetworkStack checks that a nested invocation
+// that a post-invoke hook starts after a failed selection still reaches the requests with the header and middleware of the
+// engine network access.
+func Test_Engine_Profile_NestedInvocationFromHookAfterFailedSelectionKeepsTheEngineNetworkStack(t *testing.T) {
+	env := newProfileEnv(t)
+	env.selectProfile("../escape")
+	server, probes := newProbeServer(t)
+	addNetworkProbes(env.engine)
+	env.register("probe-nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+		return nil, probeFetch(ictx, server.URL, "/nested")
+	})
+
+	var nestedErr error
+	env.failureHook = func(e Engine) {
+		_, nestedErr = e.Invoke(NewWorkflowIdentifier("probe-nested"))
+	}
+
+	output, err := env.engine.Invoke(NewWorkflowIdentifier("leaf"))
+
+	assertCatalogCode(t, err, codeInvalidName)
+	assert.Empty(t, output)
+	require.NoError(t, nestedErr)
+	assert.Equal(t, probeSeenWithoutLocal(), probes.get("/nested"))
+}
+
+// Test_Engine_Profile_NestedWorkflowOfNamedRootSeesHeaderAddedThroughTheEngineAccessor checks that a header that a named root
+// adds through the engine accessor reaches the workflows it invokes. The accessor reports the base network stack of the
+// root, which the nested workflows derive from, and not the network access of the engine. The root also fetches through the
+// accessor itself, a positive control: the header must reach that request too.
+func Test_Engine_Profile_NestedWorkflowOfNamedRootSeesHeaderAddedThroughTheEngineAccessor(t *testing.T) {
+	env := newProfileEnv(t)
+	env.writeProfile("machine", "machine-value")
+	env.selectProfile("machine")
+	server, probes := newProbeServer(t)
+	addNetworkProbes(env.engine)
+	env.register("probe-root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+		accessor := ictx.GetEngine().GetNetworkAccess()
+		accessor.AddHeaderField(probeLateHeader, "late-value")
+		res, err := accessor.GetUnauthorizedHttpClient().Get(server.URL + "/root")
+		if res != nil {
+			_ = res.Body.Close()
+		}
+		assert.NoError(t, err)
+		return ictx.GetEngine().Invoke(NewWorkflowIdentifier("probe-nested"))
+	})
+	env.register("probe-nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+		return nil, probeFetch(ictx, server.URL, "/nested")
+	})
+
+	_, err := env.engine.Invoke(NewWorkflowIdentifier("probe-root"))
+
+	require.NoError(t, err)
+	assert.Equal(t, probeSeen{Engine: "engine-value", Late: "late-value", Middleware: "yes"}, probes.get("/root"), "positive control")
+	assert.Equal(t, probeSeen{Engine: "engine-value", Late: "late-value", Middleware: "yes"}, probes.get("/nested"))
+}
+
+// Test_Engine_Profile_NestedWorkflowUsesTheRootBaseStack checks, for each kind of root, that the nested workflows derive
+// their network access from the base stack that the root took at its start: a header that the root adds to the network
+// access of the engine object itself, while it runs, does not reach them. The header added through the engine accessor of
+// the root does reach them, see Test_Engine_Profile_NestedWorkflowOfNamedRootSeesHeaderAddedThroughTheEngineAccessor.
+func Test_Engine_Profile_NestedWorkflowUsesTheRootBaseStack(t *testing.T) {
+	tests := []struct {
+		name    string
+		profile string
+		opts    []EngineInvokeOption
+		// failed is set for a selection that fails: the root runs no workflow, and a post-invoke hook invokes the nested one.
+		failed bool
+	}{
+		{name: "default profile"},
+		{name: "named profile", profile: "machine"},
+		{name: "WithConfig root", opts: []EngineInvokeOption{WithConfig(configuration.NewInMemory())}},
+		{name: "failed selection", profile: "../escape", failed: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newProfileEnv(t)
+			env.writeProfile("machine", "machine-value")
+			env.selectProfile(tc.profile)
+			server, probes := newProbeServer(t)
+			addNetworkProbes(env.engine)
+			env.register("probe-nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				return nil, probeFetch(ictx, server.URL, "/nested")
+			})
+			addLateHeader := func() {
+				env.engine.GetNetworkAccess().AddHeaderField(probeLateHeader, "late-value")
+			}
+
+			var nestedErr error
+			root := "probe-root"
+			if tc.failed {
+				root = "leaf"
+				env.failureHook = func(e Engine) {
+					addLateHeader()
+					_, nestedErr = e.Invoke(NewWorkflowIdentifier("probe-nested"))
+				}
+			} else {
+				env.register("probe-root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+					addLateHeader()
+					return ictx.GetEngine().Invoke(NewWorkflowIdentifier("probe-nested"))
+				})
+			}
+
+			_, err := env.engine.Invoke(NewWorkflowIdentifier(root), tc.opts...)
+
+			if tc.failed {
+				assertCatalogCode(t, err, codeInvalidName)
+				require.NoError(t, nestedErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, probeSeenWithoutLocal(), probes.get("/nested"))
+		})
+	}
+}
+
+func Test_PreInvokeHook_NotFiredWhenProfileSelectionFails(t *testing.T) {
+	env := newProfileEnv(t)
+	require.NoError(t, os.WriteFile(filepath.Join(env.dir, "broken.json"), []byte("{not json"), 0o600))
+	env.selectProfile("broken")
+	var preCalls int
+	env.preInvokeHook = func(context.Context, Engine, InvokeSetup) { preCalls++ }
+
+	output, err := env.engine.Invoke(NewWorkflowIdentifier("leaf"))
+
+	assertFailedInvocation(t, env, output, err)
+	assertCatalogCode(t, err, codeUnreadable)
+	assert.Zero(t, preCalls, "the pre-invoke hooks must not run when the profile selection fails")
+}
+
+func Test_PreInvokeHook_SeesTheConfigurationOfTheSelectedProfile(t *testing.T) {
+	env := newProfileEnv(t)
+	env.writeProfile("machine", "machine-value")
+	env.selectProfile("machine")
+	var seen []string
+	env.preInvokeHook = func(_ context.Context, e Engine, setup InvokeSetup) {
+		seen = append(seen,
+			setup.GetConfiguration().GetString(profileTestKey),
+			setup.GetConfiguration().GetString(profileTestOnlyKey),
+			e.GetConfiguration().GetString(profileTestKey),
+			e.GetNetworkAccess().GetConfiguration().GetString(profileTestKey),
+		)
+	}
+
+	_, err := env.engine.Invoke(NewWorkflowIdentifier("leaf"))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"machine-value", "", "machine-value", "machine-value"}, seen)
+}
+
+func Test_PreInvokeHook_SetupNetworkAccessIsBoundToTheInvocation(t *testing.T) {
+	t.Run("named profile", func(t *testing.T) {
+		env := newProfileEnv(t)
+		env.writeProfile("machine", "machine-value")
+		env.selectProfile("machine")
+		var got string
+		env.preInvokeHook = func(_ context.Context, _ Engine, setup InvokeSetup) {
+			got = setup.GetNetworkAccess().GetConfiguration().GetString(profileTestKey)
+		}
+
+		_, err := env.engine.Invoke(NewWorkflowIdentifier("leaf"))
+
+		require.NoError(t, err)
+		assert.Equal(t, "machine-value", got)
+	})
+	t.Run("WithConfig root token", func(t *testing.T) {
+		env := newProfileEnv(t)
+		env.base.Set(configuration.AUTHENTICATION_TOKEN, "default-token")
+		var auth string
+		env.preInvokeHook = func(_ context.Context, _ Engine, setup InvokeSetup) {
+			req, err := http.NewRequest(http.MethodGet, "http://localhost/", nil)
+			require.NoError(t, err)
+			require.NoError(t, setup.GetNetworkAccess().GetAuthenticator().AddAuthenticationHeader(req))
+			auth = req.Header.Get("Authorization")
+		}
+		given := configuration.NewWithOpts()
+		given.Set(configuration.AUTHENTICATION_TOKEN, "profile-token")
+
+		_, err := env.engine.Invoke(NewWorkflowIdentifier("leaf"), WithConfig(given))
+
+		require.NoError(t, err)
+		assert.Equal(t, "token profile-token", auth)
+	})
+}
+
+func Test_PreInvokeHook_SetupMutationsReachTheRootAndItsNestedWorkflows(t *testing.T) {
+	tests := []struct {
+		name    string
+		profile string
+		opts    []EngineInvokeOption
+	}{
+		{name: "default profile"},
+		{name: "named profile", profile: "machine"},
+		{name: "WithConfig root", opts: []EngineInvokeOption{WithConfig(configuration.NewInMemory())}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newProfileEnv(t)
+			env.writeProfile("machine", "machine-value")
+			env.selectProfile(tc.profile)
+			server, probes := newProbeServer(t)
+			addNetworkProbes(env.engine)
+			env.preInvokeHook = func(_ context.Context, _ Engine, setup InvokeSetup) {
+				setup.GetNetworkAccess().AddHeaderField(probeSetupHeader, "setup-value")
+				setup.GetNetworkAccess().AddMiddleware(probeSetupMiddleware)
+			}
+			env.register("probe-root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				assert.NoError(t, probeFetch(ictx, server.URL, "/root"))
+				return ictx.GetEngine().Invoke(NewWorkflowIdentifier("probe-nested"))
+			})
+			env.register("probe-nested", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				return nil, probeFetch(ictx, server.URL, "/nested")
+			})
+
+			_, err := env.engine.Invoke(NewWorkflowIdentifier("probe-root"), tc.opts...)
+
+			require.NoError(t, err)
+			want := probeSeenWithSetup("setup-value")
+			want.SetupMiddleware = "yes"
+			assert.Equal(t, want, probes.get("/root"))
+			assert.Equal(t, want, probes.get("/nested"))
+		})
+	}
+}
+
+// Test_Engine_Profile_HooksAndTheWorkflowShareTheInvocationConfiguration checks that the pre-invoke hooks, the workflow and
+// the post-invoke hooks of a root invocation see its configuration, for the default profile, a named profile and WithConfig.
+// The engine that the workflow reaches through its context is not part of it.
+func Test_Engine_Profile_HooksAndTheWorkflowShareTheInvocationConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name, profile, value string
+		withConfig           bool
+	}{
+		{name: "default profile", value: "default-value"},
+		{name: "named profile", profile: "machine", value: "machine-value"},
+		{name: "WithConfig root", withConfig: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newProfileEnv(t)
+			env.writeProfile("machine", "machine-value")
+			env.selectProfile(tc.profile)
+			given := configuration.NewInMemory()
+			var opts []EngineInvokeOption
+			if tc.withConfig {
+				opts = append(opts, WithConfig(given))
+			}
+
+			var hookCfg, setupCfg, setupNetworkCfg configuration.Configuration
+			env.preInvokeHook = func(_ context.Context, e Engine, setup InvokeSetup) {
+				hookCfg, setupCfg, setupNetworkCfg = e.GetConfiguration(), setup.GetConfiguration(), setup.GetNetworkAccess().GetConfiguration()
+			}
+			var workflowCfgs []configuration.Configuration
+			env.register("config-probe", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				workflowCfgs = append(workflowCfgs, ictx.GetConfiguration(), ictx.GetNetworkAccess().GetConfiguration())
+				return nil, nil
+			})
+
+			_, err := env.engine.Invoke(NewWorkflowIdentifier("config-probe"), opts...)
+
+			require.NoError(t, err)
+			if tc.withConfig {
+				assert.Same(t, given, setupCfg, "the invocation configuration is the one given with WithConfig")
+			}
+			assert.Same(t, setupCfg, hookCfg, "the pre-invoke hook engine")
+			assert.Same(t, setupCfg, setupNetworkCfg, "the network access of the setup")
+			for _, cfg := range workflowCfgs {
+				assert.Same(t, setupCfg, cfg, "the workflow")
+			}
+			env.hookMu.Lock()
+			defer env.hookMu.Unlock()
+			assert.Same(t, setupCfg, env.hookState.config, "the post-invoke hook engine")
+			assert.Equal(t, tc.value, setupCfg.GetString(profileTestKey), "the invocation configuration holds the selected profile")
+		})
+	}
+}
+
+// Test_PreInvokeHook_EngineNetworkAccessIsTheInvocationsOwn checks that a middleware that a pre-invoke hook adds through its
+// engine runs for the requests of its own invocation only: each root runs the middleware of its own hook once, and the engine network access
+// keeps none of it. The hook engine also keeps the AddErrorHandler guard of setup.GetNetworkAccess().
+func Test_PreInvokeHook_EngineNetworkAccessIsTheInvocationsOwn(t *testing.T) {
+	for _, tc := range []struct {
+		name, profile string
+		withConfig    bool
+	}{
+		{name: "default profile"},
+		{name: "named profile", profile: "machine"},
+		{name: "WithConfig root", withConfig: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newProfileEnv(t)
+			env.writeProfile("machine", "machine-value")
+			env.selectProfile(tc.profile)
+			server, probes := newProbeServer(t)
+			addNetworkProbes(env.engine)
+			var runs atomic.Int32
+			env.preInvokeHook = func(_ context.Context, e Engine, _ InvokeSetup) {
+				assert.PanicsWithValue(t, "AddErrorHandler is not supported in an invoke hook: it replaces the error handler of the invocation", func() {
+					e.GetNetworkAccess().AddErrorHandler(func(err error, _ context.Context) error { return err })
+				}, "the hook engine must keep the guard of setup.GetNetworkAccess()")
+				e.GetNetworkAccess().AddMiddleware(func(next http.RoundTripper) http.RoundTripper {
+					return probeRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+						runs.Add(1)
+						return next.RoundTrip(r)
+					})
+				})
+			}
+			env.register("probe-root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				return nil, probeFetch(ictx, server.URL, "/root")
+			})
+			var opts []EngineInvokeOption
+			if tc.withConfig {
+				opts = append(opts, WithConfig(configuration.NewInMemory()))
+			}
+
+			for i := 1; i <= 3; i++ {
+				before := runs.Load()
+				_, err := env.engine.Invoke(NewWorkflowIdentifier("probe-root"), opts...)
+				require.NoError(t, err)
+				assert.Equal(t, int32(1), runs.Load()-before, "root %d runs the middleware of its own hook only", i)
+			}
+
+			before := runs.Load()
+			res, err := env.engine.GetNetworkAccess().GetUnauthorizedHttpClient().Get(server.URL + "/engine")
+			require.NoError(t, err)
+			_ = res.Body.Close()
+			assert.Equal(t, int32(0), runs.Load()-before, "the engine network access keeps no middleware of the hooks")
+			assert.Equal(t, probeSeenWithoutLocal(), probes.get("/engine"), "positive control: the request went through the engine network access")
+		})
+	}
 }
