@@ -1630,7 +1630,7 @@ func Test_PreInvokeHook_PanicIsRecoveredLoggedAndTheRootRuns(t *testing.T) {
 	assert.Contains(t, logs.String(), "pre hook blew up")
 }
 
-func Test_InvokeHooks_InvokeThroughEngineOfAWithConfigRootRunsOnTheEngineConfiguration(t *testing.T) {
+func Test_InvokeHooks_NestedInvokeIgnoresTheWithConfigOfTheRoot(t *testing.T) {
 	engineConfig := configuration.NewInMemory()
 	engineConfig.Set(probeConfigKey, "engine-value")
 	withConfig := configuration.NewInMemory()
@@ -1957,7 +1957,7 @@ func Test_PreInvokeHook_IgnoredAfterInit(t *testing.T) {
 }
 
 // Run with -race: AddPreInvokeHook appends to the hook slice that concurrent callers share.
-func Test_PreInvokeHook_ConcurrentAdd(t *testing.T) {
+func Test_PreInvokeHook_ConcurrentAddKeepsAllHooks(t *testing.T) {
 	engine := NewWorkFlowEngine(configuration.NewInMemory())
 	var wg sync.WaitGroup
 	for range 8 {
