@@ -171,11 +171,16 @@ func TestFileFilter_ReIncludeBelowExcludedFolder(t *testing.T) {
 						createFileInPath(t, filepath.Join(root, filepath.FromSlash(p)), []byte(content))
 					}
 
-					flags := map[string]bool{FF_FILE_FILTER_METACHARACTER_FIX: metachar}
-					want := tc.wantGit
-					if !gitSemantics {
-						flags[FF_FILE_FILTER_GIT_SEMANTICS] = false
-						want = tc.wantMain
+					// Git semantics is on only when the metacharacter fix and tracked-file filtering are both on,
+					// so with the metacharacter fix off the git=true run is expected to match git=false.
+					flags := map[string]bool{
+						FF_FILE_FILTER_METACHARACTER_FIX:   metachar,
+						FF_GITIGNORE_RESPECT_TRACKED_FILES: gitSemantics,
+						FF_FILE_FILTER_GIT_SEMANTICS:       gitSemantics,
+					}
+					want := tc.wantMain
+					if gitSemantics && metachar {
+						want = tc.wantGit
 					}
 					fileFilter := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(flags)))
 

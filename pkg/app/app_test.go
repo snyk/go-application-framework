@@ -2323,3 +2323,19 @@ func Test_defaultFuncOrganization_CachedClonesReResolveWithTheirOwnToken(t *test
 
 	assert.Equal(t, orgB, clonedConfig.GetString(configuration.ORGANIZATION))
 }
+
+func Test_FileFilterGitSemanticsIsLeftUnsetSoItIsDerivedFromTheFileFilterFlags(t *testing.T) {
+	t.Run("the engine leaves FF_FILE_FILTER_GIT_SEMANTICS unset", func(t *testing.T) {
+		engine := CreateAppEngineWithOptions(WithConfiguration(configuration.NewWithOpts()), WithLogger(log.New(io.Discard, "", 0)))
+		require.NoError(t, engine.Init())
+		assert.False(t, engine.GetConfiguration().IsSet(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS))
+	})
+
+	t.Run("an explicit FF_FILE_FILTER_GIT_SEMANTICS value is kept as set", func(t *testing.T) {
+		localConfig := configuration.NewWithOpts()
+		localConfig.Set(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS, false)
+		engine := CreateAppEngineWithOptions(WithConfiguration(localConfig), WithLogger(log.New(io.Discard, "", 0)))
+		require.NoError(t, engine.Init())
+		assert.False(t, engine.GetConfiguration().GetBool(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS))
+	})
+}

@@ -28,7 +28,7 @@ import (
 const (
 	FF_FILE_FILTER_METACHARACTER_FIX   string = "internal_snyk_file_filter_metacharacter_fix_enabled"   // FF_FILE_FILTER_METACHARACTER_FIX (boolean) enables the fix for ignore rules and paths containing regex metacharacters
 	FF_GITIGNORE_RESPECT_TRACKED_FILES string = "internal_snyk_gitignore_respect_tracked_files_enabled" // FF_GITIGNORE_RESPECT_TRACKED_FILES (boolean) enables tracked-file-aware .gitignore filtering (CLI-1411)
-	FF_FILE_FILTER_GIT_SEMANTICS       string = "internal_snyk_file_filter_git_semantics_enabled"       // FF_FILE_FILTER_GIT_SEMANTICS (boolean, on unless set to false) makes the file filter skip .git folders and keeps negations from re-including files inside excluded folders, as git does
+	FF_FILE_FILTER_GIT_SEMANTICS       string = "internal_snyk_file_filter_git_semantics_enabled"       // FF_FILE_FILTER_GIT_SEMANTICS (boolean, unset means on only when both other flags are on) makes the file filter skip .git folders and keeps negations from re-including files inside excluded folders, as git does
 )
 
 // by default, all rules are valid
@@ -38,13 +38,14 @@ const gitIgnoreGlobPrefix = "#gitignore:"
 const gitFolderName = ".git"
 
 type FileFilter struct {
-	path            string
-	defaultRules    []string
-	logger          *zerolog.Logger
-	max_threads     int64
-	dotSnykSections []DotSnykExcludeSectionName
-	config          configuration.Configuration
-	metrics         *metrics.Accumulator
+	path             string
+	defaultRules     []string
+	logger           *zerolog.Logger
+	max_threads      int64
+	dotSnykSections  []DotSnykExcludeSectionName
+	config           configuration.Configuration
+	metrics          *metrics.Accumulator
+	warnGitSemantics sync.Once
 }
 
 // DotSnykExcludeSectionName is the name of an `exclude` section in a .snyk
@@ -123,12 +124,15 @@ func WithDotSnykSections(sections []DotSnykExcludeSectionName) FileFilterOption 
 	}
 }
 
-// WithConfig supplies the loaded configuration; feature flag values are read when the option is applied;
-// if config is nil the default config will be applied
+// WithConfig supplies the loaded configuration; feature flag values are read when the option is applied.
+// If config is nil, FF_FILE_FILTER_METACHARACTER_FIX and FF_GITIGNORE_RESPECT_TRACKED_FILES default to on.
 func WithConfig(config configuration.Configuration) FileFilterOption {
 	return func(filter *FileFilter) error {
 		if config == nil {
-			filter.config = configuration.NewWithOpts()
+			fallback := configuration.NewWithOpts()
+			fallback.AddDefaultValue(FF_FILE_FILTER_METACHARACTER_FIX, configuration.StandardDefaultValueFunction(true))
+			fallback.AddDefaultValue(FF_GITIGNORE_RESPECT_TRACKED_FILES, configuration.StandardDefaultValueFunction(true))
+			filter.config = fallback
 			return nil
 		}
 		filter.config = config
@@ -173,12 +177,18 @@ func (fw *FileFilter) metricVariant() string {
 	return variant
 }
 
-// gitSemantics reports FF_FILE_FILTER_GIT_SEMANTICS, which is on unless the configuration sets it. A configuration
-// that skipped the default functions, like the one NewFileFilter creates, has no value and does not read environment
-// variables, so there the flag can only be turned off by setting the key explicitly.
+// gitSemantics reports FF_FILE_FILTER_GIT_SEMANTICS. Unless it is set, it is on only when both
+// FF_GITIGNORE_RESPECT_TRACKED_FILES and FF_FILE_FILTER_METACHARACTER_FIX are on.
 func (fw *FileFilter) gitSemantics() bool {
+	derived := fw.config.GetBool(FF_GITIGNORE_RESPECT_TRACKED_FILES) && fw.config.GetBool(FF_FILE_FILTER_METACHARACTER_FIX)
 	if fw.config.Get(FF_FILE_FILTER_GIT_SEMANTICS) == nil {
-		return true
+		return derived
+	}
+	if fw.config.GetBool(FF_FILE_FILTER_GIT_SEMANTICS) && !derived {
+		fw.warnGitSemantics.Do(func() {
+			fw.logger.Warn().Msg("FF_FILE_FILTER_GIT_SEMANTICS is true, but FF_GITIGNORE_RESPECT_TRACKED_FILES and FF_FILE_FILTER_METACHARACTER_FIX are not both on, so git semantics stays off")
+		})
+		return false
 	}
 	return fw.config.GetBool(FF_FILE_FILTER_GIT_SEMANTICS)
 }
@@ -203,8 +213,8 @@ func buildMetricKey(variant, key string) string {
 	return fmt.Sprintf("%s.%s.%s", metricPrefix, variant, key)
 }
 
-// NewFileFilter creates a FileFilter rooted at path. Without WithConfig, FF_FILE_FILTER_METACHARACTER_FIX and
-// FF_GITIGNORE_RESPECT_TRACKED_FILES default to disabled (legacy) and FF_FILE_FILTER_GIT_SEMANTICS to enabled.
+// NewFileFilter creates a FileFilter rooted at path. Without WithConfig, FF_FILE_FILTER_METACHARACTER_FIX,
+// FF_GITIGNORE_RESPECT_TRACKED_FILES and FF_FILE_FILTER_GIT_SEMANTICS all default to enabled.
 func NewFileFilter(path string, logger *zerolog.Logger, options ...FileFilterOption) *FileFilter {
 	filter := &FileFilter{
 		path:            path,
@@ -304,7 +314,7 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 }
 
 // GetFilteredFiles returns a filtered channel of filepaths from a given channel of filespaths and glob patterns to filter on.
-// With FF_FILE_FILTER_GIT_SEMANTICS, which is on unless the configuration sets it to false, a file inside an excluded
+// With FF_FILE_FILTER_GIT_SEMANTICS, a file inside an excluded
 // folder below the FileFilter's path is filtered out even if a later negation matches it, as in git, and paths with a
 // .git element are filtered out whatever the rules say. Symlinks, and files inside a symlinked folder below the
 // FileFilter's path, are always filtered out.

@@ -10,7 +10,8 @@ import (
 var currentRuleFiles = []string{".gitignore", ".dcignore", ".snyk"}
 
 var currentWithMetacharacterFix = scenarioImplementation{
-	name: currentImplementationName + "+metacharacter-fix",
+	name:              currentImplementationName + "+metacharacter-fix",
+	sharesCurrentGaps: true,
 	run: func(tb testing.TB, scanRoot string, _ scenarioOptions) []string {
 		tb.Helper()
 
@@ -18,20 +19,11 @@ var currentWithMetacharacterFix = scenarioImplementation{
 	},
 }
 
+// currentImplementation is the legacy configuration: both fixes off, so git semantics is off too.
 var currentImplementation = scenarioImplementation{
-	name: currentImplementationName,
-	// Parent rule files are not supported, so opts is ignored.
-	run: func(tb testing.TB, scanRoot string, _ scenarioOptions) []string {
-		tb.Helper()
-
-		return runCurrentFileFilter(tb, scanRoot, false, true)
-	},
-}
-
-var currentWithoutGitSemantics = scenarioImplementation{
-	name:                currentImplementationName + "+git-semantics-off",
-	sharesCurrentGaps:   true,
+	name:                currentImplementationName,
 	withoutGitSemantics: true,
+	// Parent rule files are not supported, so opts is ignored.
 	run: func(tb testing.TB, scanRoot string, _ scenarioOptions) []string {
 		tb.Helper()
 
