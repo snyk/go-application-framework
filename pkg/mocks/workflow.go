@@ -151,6 +151,18 @@ func (mr *MockInvokeSetupMockRecorder) GetWorkflowIdentifier() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetWorkflowIdentifier", reflect.TypeOf((*MockInvokeSetup)(nil).GetWorkflowIdentifier))
 }
 
+// SetContextValue mocks base method.
+func (m *MockInvokeSetup) SetContextValue(key, value any) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "SetContextValue", key, value)
+}
+
+// SetContextValue indicates an expected call of SetContextValue.
+func (mr *MockInvokeSetupMockRecorder) SetContextValue(key, value interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetContextValue", reflect.TypeOf((*MockInvokeSetup)(nil).SetContextValue), key, value)
+}
+
 // MockData is a mock of Data interface.
 type MockData struct {
 	ctrl     *gomock.Controller

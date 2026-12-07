@@ -93,6 +93,10 @@ type InvokeSetup interface {
 	// GetNetworkAccess returns the network access of the invocation; changes reach its workflows. AddErrorHandler,
 	// AddRootCAs and SetConfiguration panic there (see PreInvokeHook).
 	GetNetworkAccess() networking.NetworkAccess
+	// SetContextValue binds value to key in the context of the post-invoke hooks of this invocation, so a pre-invoke hook
+	// can hand them per-invocation state. Use an unexported, comparable key type, as for context.WithValue; a nil or
+	// non-comparable key panics. Neither the pre-invoke hooks nor the workflow see the value.
+	SetContextValue(key, value any)
 }
 
 // interfaces

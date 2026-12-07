@@ -439,7 +439,7 @@ func (e *EngineImpl) Invoke(
 
 	// Pre-invoke hooks run once the base network stack exists; a failed profile selection skips them.
 	if !options.nested && selectErr == nil && !options.skipPreInvokeHooks {
-		e.firePreInvokeHooks(hookCtx, id, &options)
+		hookCtx = e.firePreInvokeHooks(hookCtx, id, &options)
 	}
 
 	var output []Data
@@ -677,12 +677,13 @@ func (e *EngineImpl) firePostInvokeHooks(
 	}
 }
 
-// firePreInvokeHooks runs the pre-invoke hooks of a root invocation in order, without the engine lock.
-func (e *EngineImpl) firePreInvokeHooks(ctx context.Context, id Identifier, options *engineRuntimeConfig) {
+// firePreInvokeHooks runs the pre-invoke hooks of a root invocation in order, without the engine lock. It returns ctx
+// with the values the hooks set through InvokeSetup.SetContextValue, for the post-invoke hooks.
+func (e *EngineImpl) firePreInvokeHooks(ctx context.Context, id Identifier, options *engineRuntimeConfig) context.Context {
 	e.mu.RLock()
 	if len(e.preInvokeHooks) == 0 {
 		e.mu.RUnlock()
-		return
+		return ctx
 	}
 	hooks := slices.Clone(e.preInvokeHooks)
 	logger := e.logger
@@ -693,6 +694,7 @@ func (e *EngineImpl) firePreInvokeHooks(ctx context.Context, id Identifier, opti
 	for _, hook := range hooks {
 		runPreInvokeHook(ctx, hook, hookEngine, setup, logger)
 	}
+	return setup.bindValues(ctx)
 }
 
 // runPreInvokeHook runs one hook and recovers and logs its panic.

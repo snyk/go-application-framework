@@ -1,6 +1,9 @@
 package workflow
 
 import (
+	"context"
+	"reflect"
+
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/networking"
 	networktypes "github.com/snyk/go-application-framework/pkg/networking/network_types"
@@ -11,7 +14,10 @@ type invokeSetup struct {
 	workflowID    Identifier
 	config        configuration.Configuration
 	networkAccess networking.NetworkAccess
+	values        []contextValue
 }
+
+type contextValue struct{ key, value any }
 
 var _ InvokeSetup = (*invokeSetup)(nil)
 
@@ -29,6 +35,22 @@ func (s *invokeSetup) GetConfiguration() configuration.Configuration {
 
 func (s *invokeSetup) GetNetworkAccess() networking.NetworkAccess {
 	return s.networkAccess
+}
+
+func (s *invokeSetup) SetContextValue(key, value any) {
+	// Fail here, inside the hook where the runner recovers, rather than in bindValues, where context.WithValue would panic.
+	if key == nil || !reflect.TypeOf(key).Comparable() {
+		panic("SetContextValue needs a comparable, non-nil key")
+	}
+	s.values = append(s.values, contextValue{key, value})
+}
+
+// bindValues returns ctx with the values that the pre-invoke hooks set, bound in order.
+func (s *invokeSetup) bindValues(ctx context.Context) context.Context {
+	for _, v := range s.values {
+		ctx = context.WithValue(ctx, v.key, v.value)
+	}
+	return ctx
 }
 
 // guardNetworkAccess returns the view of base that a hook gets: see networkAccessGuard.
