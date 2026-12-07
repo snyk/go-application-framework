@@ -1092,7 +1092,7 @@ func Test_PreInvokeHook_SetupNetworkAccessIsBoundToTheInvocation(t *testing.T) {
 		env.base.Set(configuration.AUTHENTICATION_TOKEN, "default-token")
 		var auth string
 		env.preInvokeHook = func(_ context.Context, _ Engine, setup InvokeSetup) {
-			req, err := http.NewRequest(http.MethodGet, "https://api.snyk.io/rest/self", nil)
+			req, err := http.NewRequest(http.MethodGet, "http://localhost/", nil)
 			require.NoError(t, err)
 			require.NoError(t, setup.GetNetworkAccess().GetAuthenticator().AddAuthenticationHeader(req))
 			auth = req.Header.Get("Authorization")
@@ -1103,7 +1103,7 @@ func Test_PreInvokeHook_SetupNetworkAccessIsBoundToTheInvocation(t *testing.T) {
 		_, err := env.engine.Invoke(NewWorkflowIdentifier("leaf"), WithConfig(given))
 
 		require.NoError(t, err)
-		assert.Contains(t, auth, "profile-token")
+		assert.Equal(t, "token profile-token", auth)
 	})
 }
 
