@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -130,6 +131,8 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	if err != nil {
 		return nil, err
 	}
+	// surrounding whitespace is not part of the URL, so a URL of only whitespace is handled as an empty one
+	repoUrl = strings.TrimSpace(repoUrl)
 
 	expireStr, err := config.GetStringWithError(ExpirationKey)
 	if err != nil {
@@ -179,13 +182,8 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		if err != nil {
 			return nil, err
 		}
-
-		orgName := config.GetString(configuration.ORGANIZATION_SLUG)
-
-		uiErr := userInterface.Output(getIgnoreRequestDetailsStructure(expireStr, userName, orgName, ignoreType, reason))
-		if uiErr != nil {
-			logger.Warn().Err(uiErr).Send()
-		}
+		// the answer to the prompt is trimmed too, isValidRepoUrl has rejected one that is only whitespace
+		repoUrl = strings.TrimSpace(repoUrl)
 	} else {
 		if findingsId == "" {
 			return nil, cli.NewEmptyFlagOptionError("The finding-id is required. Provide it using the --finding-id flag.")
@@ -208,6 +206,24 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		}
 	}
 
+	openSource := isOpenSourceIssueId(findingsId)
+	if openSource {
+		repoUrl = git.NormalizeGitURL(repoUrl)
+		// a URL can pass the checks above and still be empty once normalized, or name only a host
+		if !hasRepositoryPath(repoUrl) {
+			return nil, cli.NewEmptyFlagOptionError("The remote repository URL could not be automatically detected. Provide it using the --remote-repo-url flag.")
+		}
+	}
+
+	if interactive {
+		orgName := config.GetString(configuration.ORGANIZATION_SLUG)
+
+		uiErr := userInterface.Output(getIgnoreRequestDetailsStructure(expireStr, userName, orgName, findingsId, repoUrl, ignoreType, reason))
+		if uiErr != nil {
+			logger.Warn().Err(uiErr).Send()
+		}
+	}
+
 	branchName, branchNameErr := git.BranchNameFromDir(config.GetString(configuration.INPUT_DIRECTORY))
 	if branchNameErr != nil {
 		logger.Warn().Err(branchNameErr).Send()
@@ -218,7 +234,12 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		return nil, err
 	}
 
-	payload := createPayload(repoUrl, branchName, expire, ignoreType, reason, findingsId)
+	var payload policyApi.CreatePolicyPayload
+	if openSource {
+		payload = createOpenSourcePayload(repoUrl, expire, ignoreType, reason, findingsId)
+	} else {
+		payload = createPayload(repoUrl, branchName, expire, ignoreType, reason, findingsId)
+	}
 	response, err := sendCreateIgnore(invocationCtx, payload, orgUuid)
 
 	if err != nil {
@@ -247,9 +268,11 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	return output, err
 }
 
-func getIgnoreRequestDetailsStructure(expire, userName, orgName, ignoreType, reason string) string {
+// getIgnoreRequestDetailsStructure returns the details of an ignore request shown before it is sent. The repository URL
+// is shown without git credentials, since it can be a remote such as https://user:token@host/org/repo.
+func getIgnoreRequestDetailsStructure(expire, userName, orgName, findingsId, repoUrl, ignoreType, reason string) string {
 	requestedOn := time.Now().Format(time.DateOnly)
-	return fmt.Sprintf("\n  Organization:  %s\n  Requested on:  %s\n  Requested by:  %s\n  Expiration:    %s\n  Ignore type:   %s\n  Reason:        %s", orgName, requestedOn, userName, expire, ignoreType, reason)
+	return fmt.Sprintf("\n  Organization:  %s\n  Requested on:  %s\n  Requested by:  %s\n  Finding ID:    %s\n  Repository:    %s\n  Expiration:    %s\n  Ignore type:   %s\n  Reason:        %s", orgName, requestedOn, userName, findingsId, git.StripGitCredentials(repoUrl), expire, ignoreType, reason)
 }
 
 func getExpireValue(expiryString string) (*time.Time, error) {
@@ -291,8 +314,56 @@ func createPayload(repoUrl string, branchName string, expire *time.Time, ignoreT
 	meta["repo_url"] = repoUrl
 	meta["branch_name"] = branchName
 
+	conditions := []policyApi.PolicyCreateCondition{
+		{
+			Field:    policyApi.PolicyCreateSnykAssetFindingV1,
+			Operator: policyApi.PolicyCreateIncludes,
+			Value:    findingsId,
+		},
+	}
+	return newIgnorePayload(&meta, conditions, expire, ignoreType, reason)
+}
+
+// hasRepositoryPath reports whether a repository URL from git.NormalizeGitURL has a path after its host, other than
+// "/" and ".git". It is false for "", https://github.com/, https://github.com/.git and a bare host without a scheme such
+// as github.com. A URL that does not parse, or that has an opaque part as in host:org/repo, is left to policy-service.
+func hasRepositoryPath(repoUrl string) bool {
+	u, err := url.Parse(repoUrl)
+	if err != nil || u.Opaque != "" {
+		return true
+	}
+	path := strings.Trim(strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git"), "/")
+	if u.Scheme == "" && u.Host == "" {
+		// without a scheme the host is part of the path, so it needs at least one more segment
+		return strings.Contains(path, "/")
+	}
+	return path != ""
+}
+
+// createOpenSourcePayload returns the payload of an ignore for an Open Source issue in every branch and every project of
+// a repository. Unlike a Snyk Code payload it has no meta: the repository is a condition, and there is no branch to record.
+func createOpenSourcePayload(repoUrl string, expire *time.Time, ignoreType string, reason string, snykId string) policyApi.CreatePolicyPayload {
+	conditions := []policyApi.PolicyCreateCondition{
+		{
+			Field:    policyApi.PolicyCreateSnykID,
+			Operator: policyApi.PolicyCreateIncludes,
+			Value:    snykId,
+		},
+		{
+			Field:    policyApi.PolicyCreateRepositoryURL,
+			Operator: policyApi.PolicyCreateIncludes,
+			Value:    repoUrl,
+		},
+	}
+	return newIgnorePayload(nil, conditions, expire, ignoreType, reason)
+}
+
+// newIgnorePayload returns the payload of an ignore with the given meta, none when meta is nil, and the given conditions,
+// which all have to match. It holds only what the payloads of all products share, so each product decides its own meta
+// and conditions.
+func newIgnorePayload(meta *policyApi.Meta, conditions []policyApi.PolicyCreateCondition, expire *time.Time, ignoreType string, reason string) policyApi.CreatePolicyPayload {
 	var payload policyApi.CreateOrgPolicyApplicationVndAPIPlusJSONRequestBody
-	payload.Data.Meta = &meta
+	payload.Data.Meta = meta
 	payload.Data.Attributes.Action.Data = policyApi.PolicyActionIgnoreData{
 		Expires:    expire,
 		IgnoreType: policyApi.PolicyActionIgnoreDataIgnoreType(ignoreType),
@@ -301,13 +372,7 @@ func createPayload(repoUrl string, branchName string, expire *time.Time, ignoreT
 
 	payload.Data.Attributes.ActionType = policyApi.PolicyAttributesActionTypeIgnore
 	payload.Data.Attributes.ConditionsGroup = policyApi.PolicyCreateConditionsGroup{
-		Conditions: []policyApi.PolicyCreateCondition{
-			{
-				Field:    policyApi.PolicyCreateSnykAssetFindingV1,
-				Operator: policyApi.PolicyCreateIncludes,
-				Value:    findingsId,
-			},
-		},
+		Conditions:      conditions,
 		LogicalOperator: policyApi.PolicyCreateAnd,
 	}
 	payload.Data.Type = policyApi.CreatePolicyPayloadDataTypePolicy
