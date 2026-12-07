@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,6 +45,7 @@ type EngineImpl struct {
 	workflowsMu       sync.RWMutex // guards workflows; separate from mu so registry access never waits on config or hooks
 	invocationCounter int
 	postInvokeHooks   []PostInvokeHook
+	preInvokeHooks    []PreInvokeHook
 	// profiles is built on first use from the configuration of the engine, see profileRegistry. profilesDir is the
 	// profile directory that it was built with.
 	profiles    profile.Registry
@@ -52,6 +54,7 @@ type EngineImpl struct {
 
 var _ Engine = (*EngineImpl)(nil)
 var _ PostInvokeHookRegistrar = (*EngineImpl)(nil)
+var _ PreInvokeHookRegistrar = (*EngineImpl)(nil)
 
 // AddPostInvokeHook registers a hook on the given engine if it supports post-invoke hooks.
 // This is the preferred way to register hooks — it handles the type assertion internally.
@@ -62,6 +65,14 @@ func AddPostInvokeHook(engine Engine, hook PostInvokeHook) error {
 	return fmt.Errorf("engine does not support post-invoke hooks")
 }
 
+// AddPreInvokeHook registers a hook on the engine if it supports pre-invoke hooks.
+func AddPreInvokeHook(engine Engine, hook PreInvokeHook) error {
+	if registrar, ok := engine.(PreInvokeHookRegistrar); ok {
+		return registrar.AddPreInvokeHook(hook)
+	}
+	return fmt.Errorf("engine does not support pre-invoke hooks")
+}
+
 type engineRuntimeConfig struct {
 	config  configuration.Configuration
 	input   []Data
@@ -70,7 +81,10 @@ type engineRuntimeConfig struct {
 	nested  bool
 	// skipPostInvokeHooks keeps the post-invoke hooks from firing for this invocation only.
 	skipPostInvokeHooks bool
-	// invocationProfile is the configuration of the profile the invocation runs on, nil for the engine's own.
+	// skipPreInvokeHooks skips the pre-invoke hooks of this invocation only.
+	skipPreInvokeHooks bool
+	// invocationProfile is the configuration and network access of the profile the invocation runs on, nil for the
+	// engine's own.
 	invocationProfile *engineWrapper
 	// invocationBase is the base network stack of the invocation tree: the root creates it, and every workflow of the tree
 	// derives its own network access from it.
@@ -123,6 +137,13 @@ func withInvocationBase(invocationBase networking.NetworkAccess) EngineInvokeOpt
 func WithoutPostInvokeHooks() EngineInvokeOption {
 	return func(e *engineRuntimeConfig) {
 		e.skipPostInvokeHooks = true
+	}
+}
+
+// WithoutPreInvokeHooks skips the pre-invoke hooks of this root invocation only. It has no effect on a nested one.
+func WithoutPreInvokeHooks() EngineInvokeOption {
+	return func(e *engineRuntimeConfig) {
+		e.skipPreInvokeHooks = true
 	}
 }
 
@@ -235,6 +256,7 @@ func (e *EngineImpl) Init() error {
 	e.mu.Lock()
 	e.invocationCounter = 0
 	preInitHookCount := len(e.postInvokeHooks)
+	preInitPreHookCount := len(e.preInvokeHooks)
 	e.mu.Unlock()
 
 	_ = e.GetNetworkAccess()
@@ -244,6 +266,7 @@ func (e *EngineImpl) Init() error {
 		if err != nil {
 			e.mu.Lock()
 			e.postInvokeHooks = e.postInvokeHooks[:preInitHookCount]
+			e.preInvokeHooks = e.preInvokeHooks[:preInitPreHookCount]
 			e.mu.Unlock()
 			return err
 		}
@@ -413,6 +436,11 @@ func (e *EngineImpl) Invoke(
 		e.applyInvocationDefaults(&options)
 		options.invocationBase = e.rootNetworkBase(&options)
 		e.mu.Unlock()
+	}
+
+	// Pre-invoke hooks run once the base network stack exists; a failed profile selection skips them.
+	if !options.nested && selectErr == nil && !options.skipPreInvokeHooks {
+		e.firePreInvokeHooks(hookCtx, id, &options)
 	}
 
 	var output []Data
@@ -649,6 +677,34 @@ func (e *EngineImpl) firePostInvokeHooks(
 	}
 }
 
+// firePreInvokeHooks runs the pre-invoke hooks of a root invocation in order, without the engine lock.
+func (e *EngineImpl) firePreInvokeHooks(ctx context.Context, id Identifier, options *engineRuntimeConfig) {
+	e.mu.RLock()
+	if len(e.preInvokeHooks) == 0 {
+		e.mu.RUnlock()
+		return
+	}
+	hooks := slices.Clone(e.preInvokeHooks)
+	logger := e.logger
+	e.mu.RUnlock()
+
+	setup := newInvokeSetup(id, options.config, options.invocationBase)
+	hookEngine := e.scopedEngine(options, func() context.Context { return ctx })
+	for _, hook := range hooks {
+		runPreInvokeHook(ctx, hook, hookEngine, setup, logger)
+	}
+}
+
+// runPreInvokeHook runs one hook and recovers and logs its panic.
+func runPreInvokeHook(ctx context.Context, hook PreInvokeHook, engine Engine, setup InvokeSetup, logger *zerolog.Logger) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error().Msgf("pre-invoke hook panicked: %v\n%s", r, debug.Stack())
+		}
+	}()
+	hook(ctx, engine, setup)
+}
+
 // GetAnalytics returns the analytics object.
 func (e *EngineImpl) GetAnalytics() analytics.Analytics {
 	return e.analytics
@@ -683,6 +739,20 @@ func (e *EngineImpl) AddPostInvokeHook(hook PostInvokeHook) error {
 		return fmt.Errorf("AddPostInvokeHook called after Init")
 	}
 	e.postInvokeHooks = append(e.postInvokeHooks, hook)
+	return nil
+}
+
+// AddPreInvokeHook appends a hook; see PreInvokeHook for the contract. Registration is rejected after Init and rolled back if Init fails.
+func (e *EngineImpl) AddPreInvokeHook(hook PreInvokeHook) error {
+	if hook == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.initialized.Load() {
+		return fmt.Errorf("AddPreInvokeHook called after Init")
+	}
+	e.preInvokeHooks = append(e.preInvokeHooks, hook)
 	return nil
 }
 

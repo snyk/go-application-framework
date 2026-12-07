@@ -52,7 +52,35 @@ type InvokeOutput interface {
 // canceled. WARNING: this recursion guard is convention-based — hooks must use the provided
 // engine parameter for invocations. A hook that captures and calls the original *EngineImpl directly
 // will bypass the guard. A SetConfiguration call on the engine parameter panics, and the hook logs that panic instead of raising it.
+// Invoke calls through the engine parameter run on the configuration of the invocation's profile, or else the engine's, as
+// the nested invocations of a workflow do: a WithConfig configuration does not carry over to them.
 type PostInvokeHook func(ctx context.Context, engine Engine, output InvokeOutput)
+
+// PreInvokeHook is called once per top-level Invoke, after profile selection and before the root workflow runs. It is
+// skipped for nested invocations, failed profile selections and WithoutPreInvokeHooks. It fires for every other root,
+// including an unknown workflow identifier, so filter on setup.GetWorkflowIdentifier().
+//
+// Hooks run one after the other, in registration order, on the invoking goroutine, without a timeout: honor ctx.Done().
+// A panicking hook is recovered and logged; the remaining hooks and the root still run. Changes it made to
+// setup.GetNetworkAccess() before it panicked stay on the invocation: the later hooks and the root see them.
+//
+// Configure the invocation through setup.GetNetworkAccess(): AddErrorHandler panics there. The setup is valid only
+// during the call; do not keep it or use it from another goroutine. The engine is scoped to the invocation: Invoke
+// calls through it are nested and fire no hooks, and they run on the configuration of the invocation's profile, or else
+// the engine's, as the nested invocations of a workflow do: a WithConfig configuration does not carry over to them. Its
+// GetNetworkAccess is the network access behind setup.GetNetworkAccess(), without the AddErrorHandler guard. A hook that
+// calls Invoke on the original engine can recurse without end, as there is no timeout.
+type PreInvokeHook func(ctx context.Context, engine Engine, setup InvokeSetup)
+
+// InvokeSetup gives a pre-invoke hook the invocation it prepares. It is valid only during the hook call.
+type InvokeSetup interface {
+	// GetWorkflowIdentifier returns the identifier of the root workflow.
+	GetWorkflowIdentifier() Identifier
+	// GetConfiguration returns the configuration of the invocation, read-only by convention.
+	GetConfiguration() configuration.Configuration
+	// GetNetworkAccess returns the network access of the invocation; changes reach its workflows.
+	GetNetworkAccess() networking.NetworkAccess
+}
 
 // interfaces
 
@@ -169,4 +197,9 @@ type Engine interface {
 // Use the package-level AddPostInvokeHook helper instead of type-asserting manually.
 type PostInvokeHookRegistrar interface {
 	AddPostInvokeHook(hook PostInvokeHook) error
+}
+
+// PreInvokeHookRegistrar is implemented by engines that support pre-invoke hooks. Use AddPreInvokeHook.
+type PreInvokeHookRegistrar interface {
+	AddPreInvokeHook(hook PreInvokeHook) error
 }
