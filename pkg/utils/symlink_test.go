@@ -10,10 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func symlinkMessage(path string) string {
-	return path + " is a symbolic link. Snyk does not follow symbolic links; pass the real path instead."
-}
-
 func requireSymlinkCatalogError(t *testing.T, err error, path string) {
 	t.Helper()
 
@@ -21,7 +17,7 @@ func requireSymlinkCatalogError(t *testing.T, err error, path string) {
 	require.ErrorAs(t, err, &catalogErr)
 	assert.Equal(t, "SNYK-CLI-0010", catalogErr.ErrorCode)
 	assert.Equal(t, path, catalogErr.Meta["path"])
-	assert.Equal(t, symlinkMessage(path), catalogErr.Detail)
+	assert.Equal(t, path+" is a symbolic link. Snyk does not follow symbolic links; pass the real path instead.", catalogErr.Detail)
 
 	var symlinkErr *symlinkError
 	require.ErrorAs(t, err, &symlinkErr)
