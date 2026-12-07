@@ -59,6 +59,7 @@ const (
 	policyApiTimeout = time.Minute
 
 	interactiveEnsureVersionControlMessage    = "👉🏼 Ensure the code containing the issue is committed and pushed to remote origin, so approvers can review it."
+	interactiveOpenSourceScopeMessage         = "👉🏼 This ignore applies to every branch and every project of the repository."
 	interactiveIgnoreRequestSubmissionMessage = "✅ Your ignore request has been submitted."
 	interactiveIgnoreRequestPendingMessage    = interactiveIgnoreRequestSubmissionMessage + " It applies after an approver accepts it."
 	interactiveIgnoreCreatedMessage           = "✅ Ignore created for %s in %s."
@@ -107,7 +108,9 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	interactive := config.GetBool(InteractiveKey)
 	addCreateIgnoreDefaultConfigurationValues(invocationCtx)
 
-	if interactive {
+	// the hint is about code, so it is left out for an Open Source issue ID given as a flag. An ID that is still to be
+	// typed at the prompt is not known yet, so the hint is shown for it as before.
+	if interactive && !isOpenSourceIssueId(config.GetString(FindingsIdKey)) {
 		uiErr := userInterface.Output("\n" + interactiveEnsureVersionControlMessage)
 		if uiErr != nil {
 			logger.Warn().Err(uiErr).Send()
@@ -208,6 +211,8 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		}
 	}
 
+	// the user sees the repository URL as given; only the request gets the normalized one
+	shownRepoUrl := repoUrl
 	openSource := isOpenSourceIssueId(findingsId)
 	if openSource {
 		repoUrl = git.NormalizeGitURL(repoUrl)
@@ -218,9 +223,16 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	}
 
 	if interactive {
+		if openSource {
+			uiErr := userInterface.Output("\n" + interactiveOpenSourceScopeMessage)
+			if uiErr != nil {
+				logger.Warn().Err(uiErr).Send()
+			}
+		}
+
 		orgName := config.GetString(configuration.ORGANIZATION_SLUG)
 
-		uiErr := userInterface.Output(getIgnoreRequestDetailsStructure(expireStr, userName, orgName, findingsId, repoUrl, ignoreType, reason))
+		uiErr := userInterface.Output(getIgnoreRequestDetailsStructure(expireStr, userName, orgName, findingsId, shownRepoUrl, ignoreType, reason))
 		if uiErr != nil {
 			logger.Warn().Err(uiErr).Send()
 		}
@@ -249,7 +261,7 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	}
 
 	if interactive {
-		uiErr := userInterface.Output("\n  " + getIgnoreRequestResultMessage(response.Attributes.Review, findingsId, repoUrl) + "\n")
+		uiErr := userInterface.Output("\n  " + getIgnoreRequestResultMessage(response.Attributes.Review, findingsId, shownRepoUrl) + "\n")
 		if uiErr != nil {
 			logger.Warn().Err(uiErr).Send()
 		}
@@ -270,11 +282,16 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	return output, err
 }
 
-// getIgnoreRequestDetailsStructure returns the details of an ignore request shown before it is sent. The repository URL
-// is shown without git credentials, since it can be a remote such as https://user:token@host/org/repo.
+// getIgnoreRequestDetailsStructure returns the details of an ignore request shown before it is sent. The ID is labeled
+// as a Snyk ID for an Open Source issue and as a Finding ID otherwise. The repository URL is shown without git
+// credentials, since it can be a remote such as https://user:token@host/org/repo.
 func getIgnoreRequestDetailsStructure(expire, userName, orgName, findingsId, repoUrl, ignoreType, reason string) string {
 	requestedOn := time.Now().Format(time.DateOnly)
-	return fmt.Sprintf("\n  Organization:  %s\n  Requested on:  %s\n  Requested by:  %s\n  Finding ID:    %s\n  Repository:    %s\n  Expiration:    %s\n  Ignore type:   %s\n  Reason:        %s", orgName, requestedOn, userName, findingsId, git.StripGitCredentials(repoUrl), expire, ignoreType, reason)
+	idLabel := "Finding ID:"
+	if isOpenSourceIssueId(findingsId) {
+		idLabel = "Snyk ID:"
+	}
+	return fmt.Sprintf("\n  Organization:  %s\n  Requested on:  %s\n  Requested by:  %s\n  %-15s%s\n  Repository:    %s\n  Expiration:    %s\n  Ignore type:   %s\n  Reason:        %s", orgName, requestedOn, userName, idLabel, findingsId, git.StripGitCredentials(repoUrl), expire, ignoreType, reason)
 }
 
 // getIgnoreRequestResultMessage returns the line shown once the ignore request is accepted by the server. It follows the

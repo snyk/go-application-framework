@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -128,6 +129,26 @@ func Test_getIgnoreRequestDetailsStructure(t *testing.T) {
 	assert.Contains(t, result, reason)
 	assert.Contains(t, result, findingsId)
 	assert.Contains(t, result, repoUrl)
+}
+
+func Test_getIgnoreRequestDetailsStructure_idLabel(t *testing.T) {
+	testCases := []struct {
+		findingId     string
+		expectedLine  string
+		forbiddenLine string
+	}{
+		{findingId: uuid.New().String(), expectedLine: "\n  Finding ID:    ", forbiddenLine: "Snyk ID:"},
+		{findingId: testOpenSourceId, expectedLine: "\n  Snyk ID:       ", forbiddenLine: "Finding ID:"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.findingId, func(t *testing.T) {
+			result := getIgnoreRequestDetailsStructure("2025-01-01", "test-user", "test-org", tc.findingId, testCleanRepoUrl, "wont-fix", "Test reason")
+
+			assert.Contains(t, result, tc.expectedLine+tc.findingId+"\n")
+			assert.NotContains(t, result, tc.forbiddenLine)
+		})
+	}
 }
 
 func Test_getIgnoreRequestDetailsStructure_repoUrlWithoutCredentials(t *testing.T) {
@@ -909,6 +930,7 @@ const (
 	testOrgSlug             = "some-org"
 	invalidFindingIdMessage = "--finding-id must be a Snyk Code finding ID (a UUID) or a Snyk Open Source issue ID (starting with SNYK-, snyk:lic: or npm:)."
 	versionControlLine      = "\n👉🏼 Ensure the code containing the issue is committed and pushed to remote origin, so approvers can review it."
+	openSourceScopeLine     = "\n👉🏼 This ignore applies to every branch and every project of the repository."
 	findingIdPromptOutput   = "<p class='prompt-help'>\nEnter the Finding ID of the issue you want to ignore.</p>"
 	requestSentEvent        = "<request sent>"
 )
@@ -1181,8 +1203,8 @@ func Test_ignoreCreateWorkflowEntryPoint_repoUrl(t *testing.T) {
 		originUrl                 string // first URL of the origin remote, no git repository when empty
 		promptedUrl               string // answer to the repository URL prompt, no prompt expected when empty
 		expectedRepoUrl           string // in the meta of a Snyk Code ignore
-		expectedShownRepoUrl      string // in the output of a Snyk Code ignore, expectedRepoUrl when empty
-		expectedOpenSourceRepoUrl string // in the condition and the output of an Open Source ignore
+		expectedShownRepoUrl      string // in the output of both products, expectedRepoUrl when empty
+		expectedOpenSourceRepoUrl string // in the condition of an Open Source ignore
 	}{
 		{
 			name:                      "--remote-repo-url is used over origin",
@@ -1238,20 +1260,18 @@ func Test_ignoreCreateWorkflowEntryPoint_repoUrl(t *testing.T) {
 				require.Len(t, run.requestBodies, 1)
 				var payload policyApi.CreatePolicyPayload
 				require.NoError(t, json.Unmarshal([]byte(run.requestBodies[0]), &payload))
-				output := strings.Join(run.events, "")
 				if openSource {
 					require.Len(t, payload.Data.Attributes.ConditionsGroup.Conditions, 2)
 					assert.Equal(t, tc.expectedOpenSourceRepoUrl, payload.Data.Attributes.ConditionsGroup.Conditions[1].Value)
-					assert.Contains(t, output, "\n  Repository:    "+tc.expectedOpenSourceRepoUrl+"\n")
 				} else {
 					require.NotNil(t, payload.Data.Meta)
 					assert.Equal(t, tc.expectedRepoUrl, (*payload.Data.Meta)["repo_url"])
-					expectedShownRepoUrl := tc.expectedShownRepoUrl
-					if expectedShownRepoUrl == "" {
-						expectedShownRepoUrl = tc.expectedRepoUrl
-					}
-					assert.Contains(t, output, "\n  Repository:    "+expectedShownRepoUrl+"\n")
 				}
+				expectedShownRepoUrl := tc.expectedShownRepoUrl
+				if expectedShownRepoUrl == "" {
+					expectedShownRepoUrl = tc.expectedRepoUrl
+				}
+				assert.Contains(t, strings.Join(run.events, ""), "\n  Repository:    "+expectedShownRepoUrl+"\n")
 			})
 		}
 	}
@@ -1291,23 +1311,32 @@ func Test_ignoreCreateWorkflowEntryPoint_detailsHideRepoUrlCredentials(t *testin
 	}
 }
 
+// The repository URL is normalized only in the request; the output shows it as given, without credentials.
 func Test_ignoreCreateWorkflowEntryPoint_openSourceRepoUrlNormalized(t *testing.T) {
 	testCases := []struct {
-		name            string
-		flagUrl         string // --remote-repo-url, not set when empty
-		originUrl       string // first URL of the origin remote
-		expectedRepoUrl string
+		name                 string
+		flagUrl              string // --remote-repo-url, not set when empty
+		originUrl            string // first URL of the origin remote
+		expectedRepoUrl      string // in the condition
+		expectedShownRepoUrl string // in the output
 	}{
-		{name: "HTTPS origin ending in .git is unchanged", originUrl: "https://github.com/org/repo.git", expectedRepoUrl: testNormalizedRepoUrl},
-		{name: "HTTPS origin without .git gets the suffix", originUrl: "https://github.com/org/repo", expectedRepoUrl: testNormalizedRepoUrl},
-		{name: "origin ending in a slash loses the slash", originUrl: "https://github.com/org/repo/", expectedRepoUrl: testNormalizedRepoUrl},
-		{name: "SCP-style origin becomes an HTTPS URL", originUrl: "git@github.com:org/repo.git", expectedRepoUrl: testNormalizedRepoUrl},
-		{name: "SSH origin becomes an HTTPS URL", originUrl: "ssh://git@github.com:22/org/repo.git", expectedRepoUrl: testNormalizedRepoUrl},
+		{name: "HTTPS origin ending in .git is unchanged", originUrl: "https://github.com/org/repo.git", expectedRepoUrl: testNormalizedRepoUrl, expectedShownRepoUrl: "https://github.com/org/repo.git"},
+		{name: "HTTPS origin without .git gets the suffix", originUrl: "https://github.com/org/repo", expectedRepoUrl: testNormalizedRepoUrl, expectedShownRepoUrl: "https://github.com/org/repo"},
+		{name: "origin ending in a slash loses the slash", originUrl: "https://github.com/org/repo/", expectedRepoUrl: testNormalizedRepoUrl, expectedShownRepoUrl: "https://github.com/org/repo/"},
+		{name: "SCP-style origin becomes an HTTPS URL", originUrl: "git@github.com:org/repo.git", expectedRepoUrl: testNormalizedRepoUrl, expectedShownRepoUrl: "github.com:org/repo.git"},
+		{name: "SSH origin becomes an HTTPS URL", originUrl: "ssh://git@github.com:22/org/repo.git", expectedRepoUrl: testNormalizedRepoUrl, expectedShownRepoUrl: "ssh://github.com:22/org/repo.git"},
 		{
-			name:            "--remote-repo-url is normalized",
-			flagUrl:         "http://github.com/org/flag-repo",
-			originUrl:       testCleanRepoUrl,
-			expectedRepoUrl: "https://github.com/org/flag-repo.git",
+			name:                 "--remote-repo-url is normalized",
+			flagUrl:              "http://github.com/org/flag-repo",
+			originUrl:            testCleanRepoUrl,
+			expectedRepoUrl:      "https://github.com/org/flag-repo.git",
+			expectedShownRepoUrl: "http://github.com/org/flag-repo",
+		},
+		{
+			name:                 "origin with credentials and without .git",
+			originUrl:            (&url.URL{Scheme: "https", User: url.UserPassword("user", "test-"+strconv.Itoa(12345)), Host: "github.com", Path: "/org/repo"}).String(),
+			expectedRepoUrl:      testNormalizedRepoUrl,
+			expectedShownRepoUrl: "https://github.com/org/repo",
 		},
 	}
 
@@ -1332,7 +1361,9 @@ func Test_ignoreCreateWorkflowEntryPoint_openSourceRepoUrlNormalized(t *testing.
 				assert.Equal(t, policyApi.PolicyCreateRepositoryURL, conditions[1].Field)
 				assert.Equal(t, tc.expectedRepoUrl, conditions[1].Value)
 				if interactive {
-					assert.Contains(t, strings.Join(run.events, ""), "\n  Repository:    "+tc.expectedRepoUrl+"\n")
+					output := strings.Join(run.events, "")
+					assert.Contains(t, output, "\n  Repository:    "+tc.expectedShownRepoUrl+"\n")
+					assert.Contains(t, output, "\n  ✅ Ignore created for "+testOpenSourceId+" in "+tc.expectedShownRepoUrl+".\n")
 				}
 			})
 		}
@@ -1486,16 +1517,28 @@ func Test_ignoreCreateWorkflowEntryPoint_output(t *testing.T) {
 		name      string
 		findingId string
 		response  string
+		idLabel   string
+		// what is shown before the details when the id is a flag
+		before []string
+		// what is shown before the details when the id is typed at the prompt; the Snyk Code hint comes before the
+		// prompt, when the product is not known yet
+		beforeWithPrompt []string
 	}{
 		{
-			name:      "Snyk Code",
-			findingId: codeId,
-			response:  getSuccessfulPolicyResponse(uuid.New().String(), codeId, string(policyApi.WontFix), testReason, expectedUser, nil),
+			name:             "Snyk Code",
+			findingId:        codeId,
+			response:         getSuccessfulPolicyResponse(uuid.New().String(), codeId, string(policyApi.WontFix), testReason, expectedUser, nil),
+			idLabel:          "Finding ID:    ",
+			before:           []string{versionControlLine},
+			beforeWithPrompt: []string{versionControlLine, findingIdPromptOutput},
 		},
 		{
-			name:      "Open Source",
-			findingId: testOpenSourceId,
-			response:  getOpenSourcePolicyResponse(t, policyApi.PolicyReviewPending),
+			name:             "Open Source",
+			findingId:        testOpenSourceId,
+			response:         getOpenSourcePolicyResponse(t, policyApi.PolicyReviewPending),
+			idLabel:          "Snyk ID:       ",
+			before:           []string{openSourceScopeLine},
+			beforeWithPrompt: []string{versionControlLine, findingIdPromptOutput, openSourceScopeLine},
 		},
 	}
 
@@ -1504,7 +1547,7 @@ func Test_ignoreCreateWorkflowEntryPoint_output(t *testing.T) {
 		details := "\n  Organization:  " + testOrgSlug +
 			"\n  Requested on:  " + time.Now().Format(time.DateOnly) +
 			"\n  Requested by:  " + expectedUser +
-			"\n  Finding ID:    " + tc.findingId +
+			"\n  " + tc.idLabel + tc.findingId +
 			"\n  Repository:    " + testCleanRepoUrl +
 			"\n  Expiration:    2027-03-31" +
 			"\n  Ignore type:   wont-fix" +
@@ -1517,7 +1560,7 @@ func Test_ignoreCreateWorkflowEntryPoint_output(t *testing.T) {
 			_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
 			require.NoError(t, err)
 
-			assert.Equal(t, []string{versionControlLine, details, requestSentEvent, submittedLine}, run.events)
+			assert.Equal(t, append(slices.Clone(tc.before), details, requestSentEvent, submittedLine), run.events)
 		})
 
 		t.Run(tc.name+", interactive, id typed at the prompt", func(t *testing.T) {
@@ -1527,7 +1570,7 @@ func Test_ignoreCreateWorkflowEntryPoint_output(t *testing.T) {
 			_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
 			require.NoError(t, err)
 
-			assert.Equal(t, []string{versionControlLine, findingIdPromptOutput, details, requestSentEvent, submittedLine}, run.events)
+			assert.Equal(t, append(slices.Clone(tc.beforeWithPrompt), details, requestSentEvent, submittedLine), run.events)
 		})
 
 		t.Run(tc.name+", non-interactive", func(t *testing.T) {
