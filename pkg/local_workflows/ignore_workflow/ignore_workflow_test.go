@@ -1339,12 +1339,17 @@ func Test_ignoreCreateWorkflowEntryPoint_openSourceRepoUrlNormalized(t *testing.
 	}
 }
 
-func Test_ignoreCreateWorkflowEntryPoint_openSourceRepoUrlNormalizedToEmpty(t *testing.T) {
+func Test_ignoreCreateWorkflowEntryPoint_openSourceRepoUrlWithoutRepositoryPath(t *testing.T) {
 	testCases := []struct {
 		name    string
 		flagUrl string // --remote-repo-url, used over the origin of the clone
 	}{
 		{name: "--remote-repo-url=//@", flagUrl: "//@"},
+		{name: "--remote-repo-url is a host with a slash", flagUrl: "https://github.com/"},
+		{name: "--remote-repo-url is a host", flagUrl: "https://github.com"},
+		{name: "--remote-repo-url is a host with credentials", flagUrl: "https://user:token@github.com/"},
+		{name: "--remote-repo-url is an SCP-style host", flagUrl: "git@github.com:"},
+		{name: "--remote-repo-url is a host and .git", flagUrl: "https://github.com/.git"},
 	}
 
 	for _, tc := range testCases {
@@ -1360,9 +1365,38 @@ func Test_ignoreCreateWorkflowEntryPoint_openSourceRepoUrlNormalizedToEmpty(t *t
 				require.ErrorAs(t, err, &snykErr)
 				assert.Equal(t, "SNYK-CLI-0003", snykErr.ErrorCode)
 				assert.Equal(t, "The remote repository URL could not be automatically detected. Provide it using the --remote-repo-url flag.", snykErr.Detail)
-				assert.Empty(t, run.requests, "an empty repository URL must send no request")
+				assert.Empty(t, run.requests, "a repository URL without a repository path must send no request")
 			})
 		}
+	}
+}
+
+func Test_hasRepositoryPath(t *testing.T) {
+	testCases := []struct {
+		repoUrl  string
+		expected bool
+	}{
+		{repoUrl: "", expected: false},
+		{repoUrl: "https://github.com/.git", expected: false},
+		{repoUrl: "https://github.com/", expected: false},
+		{repoUrl: "https://github.com//.git", expected: false},
+		{repoUrl: "https://github.com/org/repo.git", expected: true},
+		{repoUrl: "https://github.com/repo.git", expected: true},
+		{repoUrl: "https://gitlab.com/org/subgroup/repo.git", expected: true},
+		// forms that git.NormalizeGitURL returns unchanged
+		{repoUrl: "github.com/org/repo", expected: true},
+		{repoUrl: "github.com:org/repo", expected: true},
+		{repoUrl: "github.com/org", expected: true},
+		// a bare host without a scheme
+		{repoUrl: "github.com", expected: false},
+		{repoUrl: "github.com/", expected: false},
+		{repoUrl: "github.com/.git", expected: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.repoUrl, func(t *testing.T) {
+			assert.Equal(t, tc.expected, hasRepositoryPath(tc.repoUrl))
+		})
 	}
 }
 

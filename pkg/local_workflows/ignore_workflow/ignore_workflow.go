@@ -209,8 +209,8 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	openSource := isOpenSourceIssueId(findingsId)
 	if openSource {
 		repoUrl = git.NormalizeGitURL(repoUrl)
-		// a URL can pass the checks above and still be empty once normalized
-		if repoUrl == "" {
+		// a URL can pass the checks above and still be empty once normalized, or name only a host
+		if !hasRepositoryPath(repoUrl) {
 			return nil, cli.NewEmptyFlagOptionError("The remote repository URL could not be automatically detected. Provide it using the --remote-repo-url flag.")
 		}
 	}
@@ -322,6 +322,22 @@ func createPayload(repoUrl string, branchName string, expire *time.Time, ignoreT
 		},
 	}
 	return newIgnorePayload(&meta, conditions, expire, ignoreType, reason)
+}
+
+// hasRepositoryPath reports whether a repository URL from git.NormalizeGitURL has a path after its host, other than
+// "/" and ".git". It is false for "", https://github.com/, https://github.com/.git and a bare host without a scheme such
+// as github.com. A URL that does not parse, or that has an opaque part as in host:org/repo, is left to policy-service.
+func hasRepositoryPath(repoUrl string) bool {
+	u, err := url.Parse(repoUrl)
+	if err != nil || u.Opaque != "" {
+		return true
+	}
+	path := strings.Trim(strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git"), "/")
+	if u.Scheme == "" && u.Host == "" {
+		// without a scheme the host is part of the path, so it needs at least one more segment
+		return strings.Contains(path, "/")
+	}
+	return path != ""
 }
 
 // createOpenSourcePayload returns the payload of an ignore for an Open Source issue in every branch and every project of
