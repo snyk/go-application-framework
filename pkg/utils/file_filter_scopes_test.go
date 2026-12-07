@@ -36,22 +36,32 @@ func TestScopeOfGlob(t *testing.T) {
 
 func TestScopedMatcher_MatchesExpectedPaths(t *testing.T) {
 	t.Parallel()
-	globs := []string{
-		"**/.git/**",
-		"/repo/*/*.go",
-		"/repo/**/*.tfvars",
-		"/repo/a\uFFFDb/x",
-		"/repo/a/**/*.java",
-		"!/repo/a/**/keep.java",
-		"/repo/a/b/**/*.js",
-		"!/repo/a/b/c/**/*.js",
-		"/repo/a(b)/x/**",
-		"#gitignore:/repo/a/**/*.md",
-		"relative/**/*.log",
-		"/repo/bin/**",
-		" /repo/padded/** \r",
-		"/repo/a/**/x|y",
-		"/repo/(x",
+	globCases := []struct {
+		glob              string
+		appliesToRepoMain bool
+	}{
+		{"**/.git/**", true},
+		{"/repo/*/*.go", true},
+		{"/repo/**/*.tfvars", true},
+		{"/repo/a\uFFFDb/x", true},
+		{"/repo/a/**/*.java", false},
+		{"!/repo/a/**/keep.java", false},
+		{"/repo/a/b/**/*.js", false},
+		{"!/repo/a/b/c/**/*.js", false},
+		{"/repo/a(b)/x/**", true},
+		{"#gitignore:/repo/a/**/*.md", true},
+		{"relative/**/*.log", false},
+		{"/repo/bin/**", true},
+		{" /repo/padded/** \r", true},
+		{"/repo/a/**/x|y", true},
+		{"/repo/(x", true},
+	}
+	var globs, expectedGlobs []string
+	for _, c := range globCases {
+		globs = append(globs, c.glob)
+		if c.appliesToRepoMain {
+			expectedGlobs = append(expectedGlobs, c.glob)
+		}
 	}
 	paths := map[string]bool{
 		"/repo/main.go":         false,
@@ -72,13 +82,13 @@ func TestScopedMatcher_MatchesExpectedPaths(t *testing.T) {
 		"main.go":               false,
 	}
 	actual := newScopedMatcher(globs)
-	assert.Equal(t, []string{"repo/a", ".java"}, actual.globs[4].required) // "/**/" in globs[4] compiles to "(/|/.+/)"
-	assert.Nil(t, actual.globs[14].regexp, "globs[14] does not compile, so it is dropped")
+	globOf := func(glob string) *scopedGlob { return &actual.globs[slices.Index(globs, glob)] }
+	assert.Equal(t, []string{"repo/a", ".java"}, globOf("/repo/a/**/*.java").required) // "/**/" compiles to "(/|/.+/)"
+	assert.Nil(t, globOf("/repo/(x").regexp, "\"(\" without \")\" does not compile, so the glob is dropped")
 	applicable := actual.globsFor("/repo/main/")
-	expectedIndices := []int{0, 1, 2, 3, 8, 9, 11, 12, 13, 14}
-	require.Len(t, applicable, len(expectedIndices), "unscoped globs and globs scoped to /repo/")
-	for i, index := range expectedIndices {
-		assert.Same(t, &actual.globs[index], applicable[i])
+	require.Len(t, applicable, len(expectedGlobs), "unscoped globs and globs scoped to /repo/")
+	for i, glob := range expectedGlobs {
+		assert.Same(t, globOf(glob), applicable[i])
 	}
 
 	for path, want := range paths {
