@@ -40,7 +40,25 @@ import (
 const MAX_WRITE_RETRIES = 10
 const SANITIZE_REPLACEMENT_STRING string = "***"
 
+// CREDENTIAL_FIELD_NAMES are name fragments that mark a value as a credential, safe to redact in any scope.
+var CREDENTIAL_FIELD_NAMES = []string{
+	"passw",
+	"token",
+	"key",
+	"secret",
+	"auth",
+	"credential",
+}
+
+// CONTAINER_FIELD_NAMES are name fragments that mark a value as possibly holding a credential among
+// harmless content, so only that single value may be redacted, never its contents everywhere.
+var CONTAINER_FIELD_NAMES = []string{
+	"headers",
+	"user",
+}
+
 // SENSITIVE_FIELD_NAMES is a list of field names that should be sanitized.
+// It keeps its previous names, rather than joining the tiers, so the JSON-field rule and analytics sanitization keep their behavior.
 var SENSITIVE_FIELD_NAMES = []string{
 	"headers",
 	"user",

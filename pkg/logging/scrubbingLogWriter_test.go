@@ -1640,3 +1640,39 @@ func TestAuthSchemeRules_RedactOnlyCredentialShapedValues(t *testing.T) {
 		})
 	}
 }
+
+func TestScrub_JSONFieldRuleMasksValuesUnderEverySensitiveName(t *testing.T) {
+	dict := addMandatoryMasking(ScrubbingDict{})
+
+	for _, key := range []string{"requestHeaders", "userKind", "dbPassword", "refreshTokenHint", "apiKey", "clientSecret"} {
+		t.Run(key, func(t *testing.T) {
+			input := fmt.Sprintf(`{"%s":"placeholder","level":"debug"}`, key)
+			expected := fmt.Sprintf(`{"%s":"***","level":"debug"}`, key)
+			mock := &mockWriter{}
+			_, err := NewScrubbingWriter(mock, dict).Write([]byte(input))
+			require.NoError(t, err)
+			assert.Equal(t, expected, string(mock.written))
+		})
+	}
+}
+
+func TestSensitiveFieldNameTiers(t *testing.T) {
+	t.Run("credential tier holds auth and credential but no container names", func(t *testing.T) {
+		assert.Subset(t, CREDENTIAL_FIELD_NAMES, []string{"auth", "credential"})
+		for _, name := range CONTAINER_FIELD_NAMES {
+			assert.NotContains(t, CREDENTIAL_FIELD_NAMES, name)
+		}
+	})
+
+	t.Run("sensitive field names keep their previous contents and order", func(t *testing.T) {
+		assert.Equal(t, []string{"headers", "user", "passw", "token", "key", "secret"}, SENSITIVE_FIELD_NAMES)
+	})
+}
+
+func TestScrub_JSONFieldRuleLeavesAuthOnlyKeysUnmasked(t *testing.T) {
+	input := `{"authMode":"placeholder","level":"debug"}`
+	mock := &mockWriter{}
+	_, err := NewScrubbingWriter(mock, addMandatoryMasking(ScrubbingDict{})).Write([]byte(input))
+	require.NoError(t, err)
+	assert.Equal(t, input, string(mock.written))
+}
