@@ -1072,6 +1072,41 @@ func Test_PreInvokeHook_SeesTheConfigurationOfTheSelectedProfile(t *testing.T) {
 	assert.Equal(t, []string{"machine-value", "", "machine-value", "machine-value"}, seen)
 }
 
+func Test_PreInvokeHook_SetupNetworkAccessIsBoundToTheInvocation(t *testing.T) {
+	t.Run("named profile", func(t *testing.T) {
+		env := newProfileEnv(t)
+		env.writeProfile("machine", "machine-value")
+		env.selectProfile("machine")
+		var got string
+		env.preInvokeHook = func(_ context.Context, _ Engine, setup InvokeSetup) {
+			got = setup.GetNetworkAccess().GetConfiguration().GetString(profileTestKey)
+		}
+
+		_, err := env.engine.Invoke(NewWorkflowIdentifier("leaf"))
+
+		require.NoError(t, err)
+		assert.Equal(t, "machine-value", got)
+	})
+	t.Run("WithConfig root token", func(t *testing.T) {
+		env := newProfileEnv(t)
+		env.base.Set(configuration.AUTHENTICATION_TOKEN, "default-token")
+		var auth string
+		env.preInvokeHook = func(_ context.Context, _ Engine, setup InvokeSetup) {
+			req, err := http.NewRequest(http.MethodGet, "http://localhost/", nil)
+			require.NoError(t, err)
+			require.NoError(t, setup.GetNetworkAccess().GetAuthenticator().AddAuthenticationHeader(req))
+			auth = req.Header.Get("Authorization")
+		}
+		given := configuration.NewWithOpts()
+		given.Set(configuration.AUTHENTICATION_TOKEN, "profile-token")
+
+		_, err := env.engine.Invoke(NewWorkflowIdentifier("leaf"), WithConfig(given))
+
+		require.NoError(t, err)
+		assert.Equal(t, "token profile-token", auth)
+	})
+}
+
 func Test_PreInvokeHook_SetupMutationsReachTheRootAndItsNestedWorkflows(t *testing.T) {
 	tests := []struct {
 		name    string
