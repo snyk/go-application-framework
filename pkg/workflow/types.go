@@ -51,7 +51,7 @@ type InvokeOutput interface {
 // hook's timeout: if a nested Invoke is in progress when the timeout fires, its context will be
 // canceled. WARNING: this recursion guard is convention-based — hooks must use the provided
 // engine parameter for invocations. A hook that captures and calls the original *EngineImpl directly
-// will bypass the guard.
+// will bypass the guard. A SetConfiguration call on the engine parameter panics, and the hook logs that panic instead of raising it.
 type PostInvokeHook func(ctx context.Context, engine Engine, output InvokeOutput)
 
 // interfaces
@@ -75,6 +75,10 @@ type InvocationContext interface {
 	Context() context.Context
 	GetWorkflowIdentifier() Identifier
 	GetConfiguration() configuration.Configuration
+	// GetEngine returns the engine of the invocation tree. SetConfiguration through it panics. An unrecovered panic of a root
+	// is re-raised in the Invoke that called the root. A panic in a goroutine that the workflow starts is not recovered and
+	// ends the process. The configuration and network stack of the tree stay as the root started them; GetEngine().GetConfiguration
+	// is the engine's, which a host can still replace. Network access changes, such as headers, reach the invocation tree only.
 	GetEngine() Engine
 	GetAnalytics() analytics.Analytics
 	GetNetworkAccess() networking.NetworkAccess
@@ -150,6 +154,9 @@ type Engine interface {
 	GetNetworkAccess() networking.NetworkAccess
 	GetConfiguration() configuration.Configuration
 	SetLogger(logger *zerolog.Logger)
+	// SetConfiguration replaces the configuration of the engine. On an engine reached through InvocationContext.GetEngine or
+	// given to a post-invoke hook it panics; pass the configuration to Invoke with WithConfig instead. In a hook the panic
+	// is logged, not raised.
 	SetConfiguration(config configuration.Configuration)
 	GetLogger() *zerolog.Logger
 	GetUserInterface() ui.UserInterface

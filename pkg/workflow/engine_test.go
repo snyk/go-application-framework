@@ -1812,11 +1812,11 @@ func Test_Engine_Invoke_ErrorExtensionNameOfRootAndNestedRequests(t *testing.T) 
 	assert.Equal(t, map[string]any{"/outer": "outer", "/inner": "inner"}, extensions)
 }
 
-// Test_Engine_Invoke_WithConfigRootUsesItsConfigurationAndTheEngineNetworkStack checks a root invocation with WithConfig:
+// Test_Engine_Invoke_WithConfigRootUsesItsConfigurationAndACloneOfTheEngineNetworkStack checks a root invocation with WithConfig:
 // its workflow and its network access are bound to the given configuration, its engine reports the engine's configuration
-// and network access, and the network stack of the engine reaches its requests and those of the nested workflow. A nested
-// workflow runs on a clone of the engine configuration, not on the given one.
-func Test_Engine_Invoke_WithConfigRootUsesItsConfigurationAndTheEngineNetworkStack(t *testing.T) {
+// and a network access bound to it, and the network stack of the engine reaches its requests and those of the nested
+// workflow. A nested workflow runs on a clone of the engine configuration, not on the given one.
+func Test_Engine_Invoke_WithConfigRootUsesItsConfigurationAndACloneOfTheEngineNetworkStack(t *testing.T) {
 	server, probes := newProbeServer(t)
 	custom := configuration.NewInMemory()
 	custom.Set(probeConfigKey, "custom-value")
@@ -1826,7 +1826,10 @@ func Test_Engine_Invoke_WithConfigRootUsesItsConfigurationAndTheEngineNetworkSta
 			assert.Same(t, custom, ictx.GetConfiguration())
 			assert.Same(t, custom, ictx.GetNetworkAccess().GetConfiguration())
 			assert.Same(t, engine.GetConfiguration(), ictx.GetEngine().GetConfiguration())
-			assert.Same(t, engine.GetNetworkAccess(), ictx.GetEngine().GetNetworkAccess())
+			// the engine accessor is the base stack of the root, which the nested workflow derives from; it is not the network
+			// access of the engine, and it is bound to the engine configuration that the engine reports
+			assert.NotSame(t, engine.GetNetworkAccess(), ictx.GetEngine().GetNetworkAccess())
+			assert.Same(t, engine.GetConfiguration(), ictx.GetEngine().GetNetworkAccess().GetConfiguration())
 			assert.NoError(t, probeFetch(ictx, server.URL, "/root"))
 			return ictx.GetEngine().Invoke(NewWorkflowIdentifier("nested"))
 		},
@@ -2004,4 +2007,30 @@ func Test_Engine_Invoke_ConcurrentRootsKeepTheirLocalNetworkAccessesIndependent(
 	assert.Equal(t, probeSeenWithLocal("b"), probes.get("/root-b"))
 	assert.Equal(t, probeSeenWithLocal(""), probes.get("/nested-a"))
 	assert.Equal(t, probeSeenWithLocal(""), probes.get("/nested-b"))
+}
+
+// Test_Engine_Invoke_NestedWorkflowKeepsTheLoggerOfItsRootStart checks the boundary of a running root: a logger that the
+// engine object itself is given during a root run does not reach the network access of the nested workflows, which keep the
+// logger that the root had when it started. A logger that the root sets through its engine accessor does reach them, see
+// Test_Replica_LoggerSetDuringRootReachesNestedNetworkLogs.
+func Test_Engine_Invoke_NestedWorkflowKeepsTheLoggerOfItsRootStart(t *testing.T) {
+	var engine Engine
+	var nestedLogger *zerolog.Logger
+	engine = setupErrorAttributionEngine(t, map[string]Callback{
+		"root": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			later := zerolog.Nop()
+			engine.SetLogger(&later)
+			return ictx.GetEngine().Invoke(NewWorkflowIdentifier("nested"))
+		},
+		"nested": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			nestedLogger = ictx.GetNetworkAccess().GetLogger()
+			return nil, nil
+		},
+	})
+	start := engine.GetLogger()
+
+	_, err := engine.Invoke(NewWorkflowIdentifier("root"))
+
+	require.NoError(t, err)
+	assert.Same(t, start, nestedLogger)
 }
