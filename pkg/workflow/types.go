@@ -52,6 +52,8 @@ type InvokeOutput interface {
 // canceled. WARNING: this recursion guard is convention-based — hooks must use the provided
 // engine parameter for invocations. A hook that captures and calls the original *EngineImpl directly
 // will bypass the guard. A SetConfiguration call on the engine parameter panics, and the hook logs that panic instead of raising it.
+// Invoke calls through the engine parameter run on the configuration of the invocation's profile, or else the engine's, as
+// the nested invocations of a workflow do: a WithConfig configuration does not carry over to them.
 type PostInvokeHook func(ctx context.Context, engine Engine, output InvokeOutput)
 
 // PreInvokeHook is called once per top-level Invoke, after profile selection and before the root workflow runs. It is
@@ -60,12 +62,14 @@ type PostInvokeHook func(ctx context.Context, engine Engine, output InvokeOutput
 //
 // Hooks run one after the other, in registration order, on the invoking goroutine, without a timeout: honor ctx.Done().
 // A panicking hook is recovered and logged; the remaining hooks and the root still run. Changes it made to
-// setup.GetNetworkAccess() before it panicked stay on the invocation.
+// setup.GetNetworkAccess() before it panicked stay on the invocation: the later hooks and the root see them.
 //
 // Configure the invocation through setup.GetNetworkAccess(): AddErrorHandler panics there. The setup is valid only
 // during the call; do not keep it or use it from another goroutine. The engine is scoped to the invocation: Invoke
-// calls through it are nested and fire no hooks, and its GetNetworkAccess is not the invocation's. A hook that calls
-// Invoke on the original engine can recurse without end, as there is no timeout.
+// calls through it are nested and fire no hooks, and they run on the configuration of the invocation's profile, or else
+// the engine's, as the nested invocations of a workflow do: a WithConfig configuration does not carry over to them. Its
+// GetNetworkAccess is the network access behind setup.GetNetworkAccess(), without the AddErrorHandler guard. A hook that
+// calls Invoke on the original engine can recurse without end, as there is no timeout.
 type PreInvokeHook func(ctx context.Context, engine Engine, setup InvokeSetup)
 
 // InvokeSetup gives a pre-invoke hook the invocation it prepares. It is valid only during the hook call.
