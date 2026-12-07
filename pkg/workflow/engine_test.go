@@ -1901,6 +1901,23 @@ func Test_PreInvokeHook_IgnoredAfterInit(t *testing.T) {
 	assert.False(t, fired)
 }
 
+// Run with -race: AddPreInvokeHook appends to the hook slice that concurrent callers share.
+func Test_PreInvokeHook_ConcurrentAdd(t *testing.T) {
+	engine := NewWorkFlowEngine(configuration.NewInMemory())
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			assert.NoError(t, AddPreInvokeHook(engine, func(context.Context, Engine, InvokeSetup) {}))
+		})
+	}
+	wg.Wait()
+
+	require.NoError(t, engine.Init())
+	engineImpl, ok := engine.(*EngineImpl)
+	require.True(t, ok)
+	assert.Len(t, engineImpl.preInvokeHooks, 8)
+}
+
 func Test_AddPreInvokeHook_ErrorsForEngineWithoutPreInvokeHookSupport(t *testing.T) {
 	engine := &engineWrapper{WrappedEngine: NewWorkFlowEngine(configuration.NewInMemory())}
 
