@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"testing"
@@ -608,6 +609,13 @@ func Test_Output_outputWorkflowEntryPoint(t *testing.T) {
 	})
 }
 
+// getAutomationDetailsId embeds time.Now() at second resolution, so two renders can differ in it.
+var automationDetailsTimestamp = regexp.MustCompile(`("id":\s*"Snyk/[^"\n]*?)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z`)
+
+func maskAutomationDetailsTimestamp(data []byte) []byte {
+	return automationDetailsTimestamp.ReplaceAll(data, []byte("${1}<timestamp>"))
+}
+
 func TestLocalFindingsHandling_renderFilesAndUI(t *testing.T) {
 	logger := &zerolog.Logger{}
 	config := configuration.NewWithOpts()
@@ -674,7 +682,8 @@ func TestLocalFindingsHandling_renderFilesAndUI(t *testing.T) {
 	dataFromSarifFile, err := os.ReadFile(expectedSarifFile)
 	assert.NoError(t, err)
 	assert.NotEmpty(t, dataFromSarifFile)
-	assert.Equal(t, dataFromSarifFile, dataFromJsonFile)
+	assert.Regexp(t, automationDetailsTimestamp, string(dataFromSarifFile))
+	assert.Equal(t, maskAutomationDetailsTimestamp(dataFromSarifFile), maskAutomationDetailsTimestamp(dataFromJsonFile))
 
 	dataFromBuffer := byteBuffer.Bytes()
 	assert.NotEmpty(t, dataFromBuffer)
