@@ -158,10 +158,16 @@ func isValidFindingsId(input string) error {
 	return nil
 }
 
-// isOpenSourceIssueId reports whether id has the format of a Snyk Open Source issue ID, in any letter case.
+// isOpenSourceIssueId reports whether id has the format of a Snyk Open Source issue ID, in any letter case: one of the
+// prefixes followed by at least one character.
 func isOpenSourceIssueId(id string) bool {
 	lowerId := strings.ToLower(id)
-	return strings.HasPrefix(lowerId, "snyk-") || strings.HasPrefix(lowerId, "snyk:lic:") || strings.HasPrefix(lowerId, "npm:")
+	for _, prefix := range []string{"snyk-", "snyk:lic:", "npm:"} {
+		if rest, found := strings.CutPrefix(lowerId, prefix); found && rest != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func isValidReason(input string) error {
@@ -202,7 +208,7 @@ func isValidInteractiveExpiration(input string) error {
 }
 
 func isValidRepoUrl(input string) error {
-	if input == "" {
+	if strings.TrimSpace(input) == "" {
 		return cli.NewValidationFailureError("The repository URL cannot be empty. Provide the URL for the remote repository.")
 	}
 	return nil
