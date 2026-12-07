@@ -59,7 +59,8 @@ type PostInvokeHook func(ctx context.Context, engine Engine, output InvokeOutput
 // including an unknown workflow identifier, so filter on setup.GetWorkflowIdentifier().
 //
 // Hooks run one after the other, in registration order, on the invoking goroutine, without a timeout: honor ctx.Done().
-// A panicking hook is recovered and logged; the remaining hooks and the root still run.
+// A panicking hook is recovered and logged; the remaining hooks and the root still run. Changes it made to
+// setup.GetNetworkAccess() before it panicked stay on the invocation.
 //
 // Configure the invocation through setup.GetNetworkAccess(): AddErrorHandler panics there. The setup is valid only
 // during the call; do not keep it or use it from another goroutine. The engine is scoped to the invocation: Invoke
