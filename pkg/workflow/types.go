@@ -57,7 +57,9 @@ type InvokeOutput interface {
 // and run concurrently, so a hook must not change it: the other hooks would see the change, and the guard rejects only
 // those three calls. A SetConfiguration call on the engine parameter panics, and the hook logs that panic instead of
 // raising it. A failed profile selection still runs the post-invoke hooks, with the empty configuration of the failed
-// profile.
+// profile. Invoke calls through the engine parameter run on the configuration of the invocation's profile, or else the
+// engine's, as the nested invocations of a workflow do: a WithConfig configuration does not carry over to them, although
+// GetConfiguration returns it.
 type PostInvokeHook func(ctx context.Context, engine Engine, output InvokeOutput)
 
 // PreInvokeHook is called once per top-level Invoke, after profile selection and before the root workflow runs. It is
@@ -66,7 +68,7 @@ type PostInvokeHook func(ctx context.Context, engine Engine, output InvokeOutput
 //
 // Hooks run one after the other, in registration order, on the invoking goroutine, without a timeout: honor ctx.Done().
 // A panicking hook is recovered and logged; the remaining hooks and the root still run. Changes it made to
-// setup.GetNetworkAccess() before it panicked stay on the invocation.
+// setup.GetNetworkAccess() before it panicked stay on the invocation: the later hooks and the root see them.
 //
 // Configure the invocation through setup.GetNetworkAccess(): AddErrorHandler, AddRootCAs and SetConfiguration panic there.
 // The setup is valid only during the call; do not keep it or use it from another goroutine.
@@ -74,10 +76,12 @@ type PostInvokeHook func(ctx context.Context, engine Engine, output InvokeOutput
 // The engine is scoped to the invocation, as the engine of a post-invoke hook is. Its GetConfiguration is
 // setup.GetConfiguration() and its GetNetworkAccess is setup.GetNetworkAccess(), with the same panics for
 // AddErrorHandler, AddRootCAs and SetConfiguration, not the network access of the engine. Its SetConfiguration panics, which
-// the hook runner logs. Invoke calls through it are nested and fire no hooks. A hook that calls Invoke on the original engine
-// can recurse without end, as there is no timeout. A workflow that the hook invokes through its engine runs on the base of the
-// invocation tree, which is not guarded: its own GetEngine().GetNetworkAccess() accepts all of these calls, as in an ordinary
-// workflow.
+// the hook runner logs. Invoke calls through it are nested and fire no hooks. They run on the configuration of the
+// invocation's profile, or else the engine's, as the nested invocations of a workflow do: a WithConfig configuration does
+// not carry over to them, although GetConfiguration returns it. A hook that calls Invoke on the original engine can recurse
+// without end, as there is no timeout. A workflow that the hook invokes through its engine runs on the base of the
+// invocation tree, which is not guarded: its own GetEngine().GetNetworkAccess() accepts all of these calls, as in an
+// ordinary workflow.
 type PreInvokeHook func(ctx context.Context, engine Engine, setup InvokeSetup)
 
 // InvokeSetup gives a pre-invoke hook the invocation it prepares. It is valid only during the hook call.
