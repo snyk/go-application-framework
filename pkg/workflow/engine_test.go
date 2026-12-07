@@ -1592,6 +1592,61 @@ func Test_PreInvokeHook_SeesTheConfigurationOfTheInvocation(t *testing.T) {
 	assert.Same(t, withConfig, configs[1], "a root with WithConfig gets that configuration")
 }
 
+func Test_InvokeHooks_InvokeThroughEngineOfAWithConfigRootRunsOnTheEngineConfiguration(t *testing.T) {
+	engineConfig := configuration.NewInMemory()
+	engineConfig.Set(probeConfigKey, "engine-value")
+	withConfig := configuration.NewInMemory()
+	withConfig.Set(probeConfigKey, "with-config-value")
+	engine := NewWorkFlowEngine(engineConfig)
+	nestedId := NewWorkflowIdentifier("wc-nested")
+	var seen []string
+	registerWorkflows(t, engine, map[string]Callback{
+		"wc-root": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			return ictx.GetEngine().Invoke(nestedId)
+		},
+		"wc-nested": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			seen = append(seen, ictx.GetConfiguration().GetString(probeConfigKey))
+			return nil, nil
+		},
+	})
+	addPreInvokeHook(t, engine, func(_ context.Context, e Engine, _ InvokeSetup) {
+		_, err := e.Invoke(nestedId)
+		assert.NoError(t, err)
+	})
+	addPostInvokeHook(t, engine, func(_ context.Context, e Engine, _ InvokeOutput) {
+		_, err := e.Invoke(nestedId)
+		assert.NoError(t, err)
+	})
+	require.NoError(t, engine.Init())
+
+	_, err := engine.Invoke(NewWorkflowIdentifier("wc-root"), WithConfig(withConfig))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"engine-value", "engine-value", "engine-value"}, seen,
+		"nested invocations of the pre-invoke hook, the root and the post-invoke hook")
+}
+
+func Test_PreInvokeHook_SetupChangesOfAPanickingHookStayOnTheInvocation(t *testing.T) {
+	server, probes := newProbeServer(t)
+	engine := NewWorkFlowEngine(configuration.NewInMemory())
+	registerWorkflows(t, engine, map[string]Callback{
+		"panic-root": func(ictx InvocationContext, _ []Data) ([]Data, error) {
+			return nil, probeFetch(ictx, server.URL, "/root")
+		},
+	})
+	addPreInvokeHook(t, engine, func(_ context.Context, _ Engine, setup InvokeSetup) {
+		setup.GetNetworkAccess().AddHeaderField(probeSetupHeader, "before-panic")
+		panic("hook failed")
+	})
+	require.NoError(t, engine.Init())
+	addNetworkProbes(engine)
+
+	_, err := engine.Invoke(NewWorkflowIdentifier("panic-root"))
+
+	require.NoError(t, err)
+	assert.Equal(t, probeSeenWithSetup("before-panic"), probes.get("/root"))
+}
+
 func Test_PreInvokeHook_WithoutPreInvokeHooksSkipsOnlyThatRoot(t *testing.T) {
 	tests := map[string]struct {
 		opts              []EngineInvokeOption
