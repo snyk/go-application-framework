@@ -6,15 +6,17 @@ import (
 )
 
 // CreateNetworkAccessFromEngine returns the network access that uses the given configuration for its credentials and host.
-// The engine's own network access is returned for the engine's configuration, otherwise a clone bound to the given one. Called
-// through the engine of an invocation, the engine's network access is the base stack of that invocation tree.
+// The network access of the engine is returned when it is bound to the given configuration, otherwise a clone bound to the
+// given one. Through the engine of an invocation, the network access is the base stack of the invocation tree, which is
+// bound to the configuration of the invocation.
 // The result may be the engine's shared instance, so callers must only read from it, never mutate it.
 func CreateNetworkAccessFromEngine(engine Engine, config configuration.Configuration) networking.NetworkAccess {
-	if config == engine.GetConfiguration() {
-		return engine.GetNetworkAccess()
+	access := engine.GetNetworkAccess()
+	if config == access.GetConfiguration() {
+		return access
 	}
 
-	return CreateNetworkAccess(engine.GetNetworkAccess(), config)
+	return CreateNetworkAccess(access, config)
 }
 
 // CreateNetworkAccess always returns a fresh clone of base bound to the given configuration.

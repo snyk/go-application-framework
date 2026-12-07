@@ -320,6 +320,7 @@ func newTestEngine(t *testing.T, config configuration.Configuration, client *htt
 
 	network := mocks.NewMockNetworkAccess(ctrl)
 	network.EXPECT().GetHttpClient().Return(client).AnyTimes()
+	network.EXPECT().GetConfiguration().Return(config).AnyTimes()
 
 	engine := mocks.NewMockEngine(ctrl)
 	engine.EXPECT().GetLogger().Return(&logger).AnyTimes()
