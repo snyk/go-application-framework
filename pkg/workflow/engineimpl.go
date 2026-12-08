@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,6 +45,7 @@ type EngineImpl struct {
 	workflowsMu       sync.RWMutex // guards workflows; separate from mu so registry access never waits on config or hooks
 	invocationCounter int
 	postInvokeHooks   []PostInvokeHook
+	preInvokeHooks    []PreInvokeHook
 	// profiles is built on first use from the configuration of the engine, see profileRegistry. profilesDir is the
 	// profile directory that it was built with.
 	profiles    profile.Registry
@@ -52,6 +54,7 @@ type EngineImpl struct {
 
 var _ Engine = (*EngineImpl)(nil)
 var _ PostInvokeHookRegistrar = (*EngineImpl)(nil)
+var _ PreInvokeHookRegistrar = (*EngineImpl)(nil)
 
 // AddPostInvokeHook registers a hook on the given engine if it supports post-invoke hooks.
 // This is the preferred way to register hooks — it handles the type assertion internally.
@@ -62,6 +65,14 @@ func AddPostInvokeHook(engine Engine, hook PostInvokeHook) error {
 	return fmt.Errorf("engine does not support post-invoke hooks")
 }
 
+// AddPreInvokeHook registers a hook on the engine if it supports pre-invoke hooks.
+func AddPreInvokeHook(engine Engine, hook PreInvokeHook) error {
+	if registrar, ok := engine.(PreInvokeHookRegistrar); ok {
+		return registrar.AddPreInvokeHook(hook)
+	}
+	return fmt.Errorf("engine does not support pre-invoke hooks")
+}
+
 type engineRuntimeConfig struct {
 	config  configuration.Configuration
 	input   []Data
@@ -70,9 +81,13 @@ type engineRuntimeConfig struct {
 	nested  bool
 	// skipPostInvokeHooks keeps the post-invoke hooks from firing for this invocation only.
 	skipPostInvokeHooks bool
-	// invocationProfile is the configuration and network access of the profile the invocation runs on, nil for the
-	// engine's own.
+	// skipPreInvokeHooks skips the pre-invoke hooks of this invocation only.
+	skipPreInvokeHooks bool
+	// invocationProfile is the configuration of the profile the invocation runs on, nil for the engine's own.
 	invocationProfile *engineWrapper
+	// invocationBase is the base network stack of the invocation tree: the root creates it, and every workflow of the tree
+	// derives its own network access from it.
+	invocationBase networking.NetworkAccess
 }
 
 type EngineInvokeOption func(*engineRuntimeConfig)
@@ -109,12 +124,25 @@ func withInvocationProfile(invocationProfile *engineWrapper) EngineInvokeOption 
 	}
 }
 
+func withInvocationBase(invocationBase networking.NetworkAccess) EngineInvokeOption {
+	return func(e *engineRuntimeConfig) {
+		e.invocationBase = invocationBase
+	}
+}
+
 // WithoutPostInvokeHooks skips the post-invoke hooks for this root invocation only. Hooks of other invocations still
 // fire, nested invocations are unaffected (they never fire hooks), and the hook timeout handling is unchanged.
 // Passed to a nested invocation, it has no effect.
 func WithoutPostInvokeHooks() EngineInvokeOption {
 	return func(e *engineRuntimeConfig) {
 		e.skipPostInvokeHooks = true
+	}
+}
+
+// WithoutPreInvokeHooks skips the pre-invoke hooks of this root invocation only. It has no effect on a nested one.
+func WithoutPreInvokeHooks() EngineInvokeOption {
+	return func(e *engineRuntimeConfig) {
+		e.skipPreInvokeHooks = true
 	}
 }
 
@@ -227,6 +255,7 @@ func (e *EngineImpl) Init() error {
 	e.mu.Lock()
 	e.invocationCounter = 0
 	preInitHookCount := len(e.postInvokeHooks)
+	preInitPreHookCount := len(e.preInvokeHooks)
 	e.mu.Unlock()
 
 	_ = e.GetNetworkAccess()
@@ -236,6 +265,7 @@ func (e *EngineImpl) Init() error {
 		if err != nil {
 			e.mu.Lock()
 			e.postInvokeHooks = e.postInvokeHooks[:preInitHookCount]
+			e.preInvokeHooks = e.preInvokeHooks[:preInitPreHookCount]
 			e.mu.Unlock()
 			return err
 		}
@@ -398,6 +428,20 @@ func (e *EngineImpl) Invoke(
 		}
 	}
 
+	// A root resolves its configuration and creates the base network stack here, under the lock; hooks run later without it.
+	// runWorkflow's applyInvocationDefaults is then a no-op for roots.
+	if !options.nested {
+		e.mu.Lock()
+		e.applyInvocationDefaults(&options)
+		options.invocationBase = CreateNetworkAccess(e.networkAccess, options.config)
+		e.mu.Unlock()
+	}
+
+	// Pre-invoke hooks run once the base network stack exists; a failed profile selection skips them.
+	if !options.nested && selectErr == nil && !options.skipPreInvokeHooks {
+		hookCtx = e.firePreInvokeHooks(hookCtx, id, &options)
+	}
+
 	var output []Data
 	var err error
 	var panicked *callbackPanic
@@ -445,8 +489,8 @@ func (e *EngineImpl) runWorkflow(id Identifier, workflow Entry, options *engineR
 
 	localUi := e.ui
 	localAnalytics := e.invocationAnalytics(id, options.ic)
-	localNetworkAccess := e.invocationNetworkAccess(id, options.config)
-	localEngine := e.invocationEngine(options)
+	localNetworkAccess := invocationNetworkAccess(id, options.invocationBase, options.config)
+	localEngine := e.scopedEngine(options, options.ctxFunc)
 	e.mu.Unlock()
 
 	invocationCtx := newInvocationContext(options.ctxFunc, id, options.config, localEngine, localNetworkAccess, localLogger, localAnalytics, localUi)
@@ -503,10 +547,10 @@ func (e *EngineImpl) invocationAnalytics(id Identifier, ic analytics.Instrumenta
 	return NewAnalyticsWrapper(tmpAnalytics, id.Host)
 }
 
-// invocationNetworkAccess returns a clone of the engine's network access for an invocation, bound to its configuration.
-// The invocation mutates it, so it is never shared. The caller holds the engine lock.
-func (e *EngineImpl) invocationNetworkAccess(id Identifier, config configuration.Configuration) networking.NetworkAccess {
-	localNetworkAccess := CreateNetworkAccess(e.networkAccess, config)
+// invocationNetworkAccess returns a clone of the base network stack of an invocation, bound to its configuration. The
+// invocation mutates it, so it is never shared. The base is never nil: engineWrapper.Invoke checks it first.
+func invocationNetworkAccess(id Identifier, base networking.NetworkAccess, config configuration.Configuration) networking.NetworkAccess {
+	localNetworkAccess := CreateNetworkAccess(base, config)
 	if hostErrorHandler := localNetworkAccess.GetErrorHandler(); hostErrorHandler != nil {
 		// Installed once per invocation: a later AddErrorHandler on this network access replaces it and drops extension-name.
 		localNetworkAccess.AddErrorHandler(func(err error, ctx context.Context) error {
@@ -516,18 +560,34 @@ func (e *EngineImpl) invocationNetworkAccess(id Identifier, config configuration
 	return localNetworkAccess
 }
 
-// invocationEngine returns the engine that an invocation reaches through its context. Its configuration and network access
-// are those of the invocation's profile, which the post-invoke hooks share, so both views of a profile agree.
-func (e *EngineImpl) invocationEngine(options *engineRuntimeConfig) *engineWrapper {
-	localEngine := &engineWrapper{
+// scopedEngine returns the engine that an invocation reaches through its context. Its configuration is that of the
+// invocation's profile, if it runs on one. It reports ctxFunc as its default context and carries the base network stack of
+// the invocation, which it returns from GetNetworkAccess, so Invoke calls through it are nested and derive from that base.
+func (e *EngineImpl) scopedEngine(options *engineRuntimeConfig, ctxFunc func() context.Context) *engineWrapper {
+	scoped := &engineWrapper{
 		WrappedEngine:                   e,
 		defaultInstrumentationCollector: options.ic,
-		defaultCtxFunc:                  options.ctxFunc,
+		defaultCtxFunc:                  ctxFunc,
+		invocationBase:                  options.invocationBase,
+		treeProfile:                     options.invocationProfile,
 	}
 	if options.invocationProfile != nil {
-		localEngine.config, localEngine.networkAccess = options.invocationProfile.config, options.invocationProfile.networkAccess
+		scoped.config = options.invocationProfile.config
 	}
-	return localEngine
+	return scoped
+}
+
+// hookEngine returns the engine that the hooks of an invocation receive. It is scoped as scopedEngine does, but its
+// configuration is the invocation's own (options.config), and its GetNetworkAccess is the view given, a guarded one. The
+// tree keeps its unguarded base, so Invoke calls through the hook engine derive their network access from the base.
+func (e *EngineImpl) hookEngine(
+	options *engineRuntimeConfig,
+	ctxFunc func() context.Context,
+	view networking.NetworkAccess,
+) *engineWrapper {
+	hooks := e.scopedEngine(options, ctxFunc)
+	hooks.config, hooks.networkAccess = options.config, view
+	return hooks
 }
 
 // withExtensionName keeps an extension name that is already set, so a nested workflow's attribution survives the outer one.
@@ -544,8 +604,8 @@ func withExtensionName(err error, extensionName string) error {
 	return catalogErr
 }
 
-// firePostInvokeHooks runs the hooks of the engine for an invocation with the given options. The profile of the invocation
-// replaces the engine's configuration and network access for the hooks, if it has one.
+// firePostInvokeHooks runs the hooks of the engine for an invocation with the given options. The hooks receive the
+// configuration of the invocation (options.config) and a guarded view of its base network access (options.invocationBase).
 func (e *EngineImpl) firePostInvokeHooks(
 	ctx context.Context,
 	id Identifier,
@@ -583,10 +643,7 @@ func (e *EngineImpl) firePostInvokeHooks(
 	defer cancel()
 
 	// Nested invocations made through hookEngine must be bound by the same timeout.
-	hookEngine := &engineWrapper{WrappedEngine: e, defaultCtxFunc: func() context.Context { return boundedHookCtx }, defaultInstrumentationCollector: options.ic}
-	if options.invocationProfile != nil {
-		hookEngine.config, hookEngine.networkAccess = options.invocationProfile.config, options.invocationProfile.networkAccess
-	}
+	hookEngine := e.hookEngine(options, func() context.Context { return boundedHookCtx }, guardNetworkAccess(options.invocationBase))
 
 	var wg sync.WaitGroup
 	var completedCount atomic.Int32
@@ -618,6 +675,36 @@ func (e *EngineImpl) firePostInvokeHooks(
 		stillRunning := len(hooks) - int(completedCount.Load())
 		e.GetLogger().Warn().Msgf("post-invoke hooks timed out after %s (%d still running)", hookTimeout, stillRunning)
 	}
+}
+
+// firePreInvokeHooks runs the pre-invoke hooks of a root invocation in order, without the engine lock. It returns ctx
+// with the values the hooks set through InvokeSetup.SetContextValue, for the post-invoke hooks.
+func (e *EngineImpl) firePreInvokeHooks(ctx context.Context, id Identifier, options *engineRuntimeConfig) context.Context {
+	e.mu.RLock()
+	if len(e.preInvokeHooks) == 0 {
+		e.mu.RUnlock()
+		return ctx
+	}
+	hooks := slices.Clone(e.preInvokeHooks)
+	logger := e.logger
+	e.mu.RUnlock()
+
+	setup := newInvokeSetup(id, options.config, options.invocationBase)
+	hookEngine := e.hookEngine(options, func() context.Context { return ctx }, setup.GetNetworkAccess())
+	for _, hook := range hooks {
+		runPreInvokeHook(ctx, hook, hookEngine, setup, logger)
+	}
+	return setup.bindValues(ctx)
+}
+
+// runPreInvokeHook runs one hook and recovers and logs its panic.
+func runPreInvokeHook(ctx context.Context, hook PreInvokeHook, engine Engine, setup InvokeSetup, logger *zerolog.Logger) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error().Msgf("pre-invoke hook panicked: %v\n%s", r, debug.Stack())
+		}
+	}()
+	hook(ctx, engine, setup)
 }
 
 // GetAnalytics returns the analytics object.
@@ -654,6 +741,20 @@ func (e *EngineImpl) AddPostInvokeHook(hook PostInvokeHook) error {
 		return fmt.Errorf("AddPostInvokeHook called after Init")
 	}
 	e.postInvokeHooks = append(e.postInvokeHooks, hook)
+	return nil
+}
+
+// AddPreInvokeHook appends a hook; see PreInvokeHook for the contract. Registration is rejected after Init and rolled back if Init fails.
+func (e *EngineImpl) AddPreInvokeHook(hook PreInvokeHook) error {
+	if hook == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.initialized.Load() {
+		return fmt.Errorf("AddPreInvokeHook called after Init")
+	}
+	e.preInvokeHooks = append(e.preInvokeHooks, hook)
 	return nil
 }
 
@@ -772,9 +873,7 @@ func (e *EngineImpl) selectInvocationProfile(options *engineRuntimeConfig) (invo
 	}
 
 	cfg := p.Configuration()
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return &engineWrapper{config: cfg, networkAccess: CreateNetworkAccess(e.networkAccess, cfg)}, true, nil
+	return &engineWrapper{config: cfg}, true, nil
 }
 
 // GetProfileRegistry returns the registry of configuration profiles that the engine selects from. Its profile files are
@@ -818,10 +917,7 @@ func (e *EngineImpl) profileRegistry() (profile.Registry, error) {
 }
 
 // failedInvocationProfile returns the profile of an invocation whose profile selection failed: an empty configuration that
-// reads no files and no environment, with a network access bound to it.
+// reads no files and no environment.
 func (e *EngineImpl) failedInvocationProfile() *engineWrapper {
-	cfg := configuration.NewWithOpts()
-	bare := networking.NewNetworkAccess(cfg)
-	bare.SetLogger(e.logger)
-	return &engineWrapper{config: cfg, networkAccess: bare}
+	return &engineWrapper{config: configuration.NewWithOpts()}
 }

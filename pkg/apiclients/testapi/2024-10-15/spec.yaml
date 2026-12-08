@@ -488,6 +488,31 @@ components:
     ContainerScanConfiguration:
       description: Scan configuration parameters for the Container scanner.
       type: object
+    Coverage:
+      description: Coverage contains information on the extent of the scan.
+      properties:
+        extension:
+          description: The file extension this coverage fact describes, including
+            leading ".".
+          type: string
+        file_count:
+          description: Number of files of this extension seen by the scanner for the
+            component.
+          format: int64
+          type: integer
+        is_supported:
+          description: Whether files of this extension are supported by the scanner.
+          type: boolean
+        support_level:
+          description: The granular support and analysis outcome for files of this
+            extension.
+          type: string
+      required:
+      - file_count
+      - is_supported
+      - extension
+      - support_level
+      type: object
     CreateFindingsDocumentRequestBody:
       description: Request body for creating a new findings document.
       properties:
@@ -2428,6 +2453,9 @@ components:
 
             When omitted (e.g. older clients), Reachability analysis is performed
             if the Test Resources include both an SBOM and a Source upload.
+
+            Setting true on an SBOM upload or bundle without a Source upload or
+            bundle is rejected with a 400. SCM scans count as a Source.
           type: boolean
       type: object
     ScanConfiguration:
@@ -3458,6 +3486,11 @@ components:
           allOf:
           - $ref: '#/components/schemas/Uuid'
           description: ID of Asset associated with Component.
+        coverage:
+          description: Coverage details from the scan.
+          items:
+            $ref: '#/components/schemas/Coverage'
+          type: array
         key:
           allOf:
           - $ref: '#/components/schemas/String256'
@@ -3466,12 +3499,19 @@ components:
           allOf:
           - $ref: '#/components/schemas/Uuid'
           description: ID of Project associated with Component.
+        project_name:
+          description: Name of Project associated with Component.
+          type: string
         scan_type:
           allOf:
           - $ref: '#/components/schemas/FindingType'
           description: |-
             Class of Scanner used to discover Findings associated with this
             Component.
+        snapshot_url:
+          description: Link to the relevant snapshot if one was created for an associated
+            project.
+          type: string
         tool:
           allOf:
           - $ref: '#/components/schemas/String256'
@@ -3479,6 +3519,7 @@ components:
       required:
       - key
       - scan_type
+      - coverage
       type: object
     TestConfiguration:
       description: Test configuration.
@@ -3486,6 +3527,12 @@ components:
         asset_name:
           maxLength: 256
           type: string
+        discover_scm:
+          description: |-
+            No-op in most environments.
+            Used in conjunction with scans on SCM repos to create missing Snyk targets and
+            projects as necessary so that results can be persisted.
+          type: boolean
         local_policy:
           allOf:
           - $ref: '#/components/schemas/LocalPolicy'
