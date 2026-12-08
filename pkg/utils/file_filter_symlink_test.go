@@ -77,7 +77,11 @@ func requireSkippedReported(t *testing.T, logs *bytes.Buffer, recorder *metrics.
 		want = append(want, (&symlinkError{Path: path}).Error())
 	}
 	assert.ElementsMatch(t, want, logged)
-	assert.Equal(t, len(expected), recordedMetrics(t, recorder)[metricVariantLegacy].ints["symlinks.skippedCount"])
+	recorded := recordedMetrics(t, recorder)
+	require.Len(t, recorded, 1)
+	for _, m := range recorded {
+		assert.Equal(t, len(expected), m.ints[metricSkippedSymlinkCount])
+	}
 }
 
 func TestGetAllFiles_SkipsSymlinks(t *testing.T) {
