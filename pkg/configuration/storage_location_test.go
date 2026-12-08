@@ -1,6 +1,7 @@
 package configuration
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +12,8 @@ import (
 )
 
 func fileURLString(path string) string {
-	return "file:///" + strings.TrimPrefix(filepath.ToSlash(path), "/")
+	u := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(path), "/")}
+	return u.String()
 }
 
 func Test_StorageLocation_IsTheFileOfTheStorage(t *testing.T) {
@@ -34,6 +36,17 @@ func Test_StorageLocation_IsTheFileOfTheStorage(t *testing.T) {
 
 		require.NotNil(t, location)
 		assert.Equal(t, fileURLString(file), location.String())
+	})
+
+	t.Run("pinned_file_in_dir_with_space", func(t *testing.T) {
+		isolateHome(t)
+		dir := filepath.Join(t.TempDir(), "with space")
+		require.NoError(t, os.Mkdir(dir, 0o700))
+
+		location := StorageLocation(NewWithOpts(WithPinnedFile(filepath.Join(dir, "profile.json"))))
+
+		require.NotNil(t, location)
+		assert.True(t, strings.HasSuffix(location.String(), "/with%20space/profile.json"), location.String())
 	})
 }
 
