@@ -156,12 +156,13 @@ func ImmutableDefaultValueFunction(defaultValue interface{}) DefaultValueFunctio
 // so nothing is read from or written to the working directory instead. os.UserHomeDir returns the HOME (or USERPROFILE)
 // variable as it is, which is why the absolute check is needed.
 func basePath() (string, error) {
+	const homeAdvice = "Set the HOME environment variable (USERPROFILE on Windows) to an absolute path, then try again."
 	homedir, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrNoHomeDirectory, err)
+		return "", fmt.Errorf("%w: %w. %s", ErrNoHomeDirectory, err, homeAdvice)
 	}
 	if !filepath.IsAbs(homedir) {
-		return "", fmt.Errorf("%w: %q is not an absolute path", ErrNoHomeDirectory, homedir)
+		return "", fmt.Errorf("%w: %q is not an absolute path. %s", ErrNoHomeDirectory, homedir, homeAdvice)
 	}
 
 	return filepath.Join(homedir, ".config", "configstore"), nil

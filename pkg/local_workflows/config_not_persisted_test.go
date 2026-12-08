@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/golang/mock/gomock"
@@ -36,7 +37,7 @@ func configWithoutHomeDirectory(t *testing.T) (config configuration.Configuratio
 }
 
 // noHomeDirectoryReason is part of the detail when the home directory could not be determined.
-const noHomeDirectoryReason = "Set the HOME environment variable (USERPROFILE on Windows) to an absolute path"
+const noHomeDirectoryReason = "Set the HOME environment variable (USERPROFILE on Windows) to an absolute path, then try again."
 
 // expectStorageCheck expects the unchanged rewrite with which configuration.CheckStorage proves the storage can be written.
 func expectStorageCheck(storage *mocks.MockStorage) {
@@ -62,7 +63,7 @@ func assertConfigNotPersistedError(t *testing.T, err error, wantDetail string, w
 	assert.Equal(t, "SNYK-CLI-0042", catalogErr.ErrorCode)
 	assert.Equal(t, "Configuration cannot be saved", catalogErr.Title)
 	assert.Contains(t, catalogErr.Detail, wantDetail)
-	assert.Contains(t, catalogErr.Detail, wantReason)
+	assert.Equal(t, 1, strings.Count(catalogErr.Detail, wantReason), "the detail holds the reason once: %s", catalogErr.Detail)
 }
 
 func Test_AuthEntryPointDI_WithoutStorage_RefusesBeforeTheLogin(t *testing.T) {

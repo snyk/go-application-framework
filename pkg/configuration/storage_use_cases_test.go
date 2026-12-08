@@ -26,6 +26,7 @@ const (
 	answerPinnedUnusable = "the configured configuration file cannot be used"
 	answerCannotLock     = "the configuration storage cannot be locked"
 	answerCannotWrite    = "the configuration file cannot be read and written"
+	answerHomeAdvice     = "Set the HOME environment variable (USERPROFILE on Windows) to an absolute path, then try again."
 )
 
 // storageAnswer is everything a caller can observe about the storage of a configuration.
@@ -128,7 +129,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 			name:  "home directory unset",
 			setup: withHome(""),
 			want: storageAnswer{
-				err: answerNoHome + ": " + homeNotDefined(), is: []error{ErrNoHomeDirectory}, absent: true,
+				err: answerNoHome + ": " + homeNotDefined() + ". " + answerHomeAdvice, is: []error{ErrNoHomeDirectory}, absent: true,
 				logged: "continuing in memory without configuration files",
 			},
 		},
@@ -136,7 +137,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 			name:  "home directory relative",
 			setup: withHome("relative-home"),
 			want: storageAnswer{
-				err: answerNoHome + `: "relative-home" is not an absolute path`, is: []error{ErrNoHomeDirectory}, absent: true,
+				err: answerNoHome + `: "relative-home" is not an absolute path. ` + answerHomeAdvice, is: []error{ErrNoHomeDirectory}, absent: true,
 				logged: "continuing in memory without configuration files",
 			},
 		},
@@ -150,7 +151,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 				return config, file
 			},
 			want: storageAnswer{
-				err: answerNoHome + ": " + homeNotDefined(), is: []error{ErrNoHomeDirectory}, absent: true,
+				err: answerNoHome + ": " + homeNotDefined() + ". " + answerHomeAdvice, is: []error{ErrNoHomeDirectory}, absent: true,
 				logged: "continuing in memory without configuration files", description: "the reason recorded at creation outlives SetStorage",
 			},
 		},

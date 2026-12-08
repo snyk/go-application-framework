@@ -195,15 +195,6 @@ func autoDetectAuthType(config configuration.Configuration) string {
 	return auth.AUTH_TYPE_OAUTH
 }
 
-// storageErrorDetail gives the reason of a CheckStorage error for a Detail, with the advice that the SNYK-CLI-0042
-// description lacks.
-func storageErrorDetail(err error) string {
-	if errors.Is(err, configuration.ErrNoHomeDirectory) {
-		return err.Error() + ". Set the HOME environment variable (USERPROFILE on Windows) to an absolute path, then try again."
-	}
-	return err.Error()
-}
-
 // clearCredentialTimeout bounds the wait for the storage lock held by another process.
 const clearCredentialTimeout = 10 * time.Second
 
@@ -267,7 +258,7 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 	}
 
 	if storageErr := configuration.CheckStorage(invocationCtx.Context(), config); storageErr != nil && !errors.Is(storageErr, configuration.ErrNoStorage) {
-		return cli.NewConfigNotPersistedError(fmt.Sprintf("The login is refused because the credentials cannot be stored: %s", storageErrorDetail(storageErr)), snyk_errors.WithCause(storageErr))
+		return cli.NewConfigNotPersistedError(fmt.Sprintf("The login is refused because the credentials cannot be stored: %s", storageErr), snyk_errors.WithCause(storageErr))
 	}
 
 	// A person logging in must not authenticate as the enrolled machine, yet the machine keeps its
