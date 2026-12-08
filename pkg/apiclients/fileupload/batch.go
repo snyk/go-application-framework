@@ -59,9 +59,6 @@ func readAndTranscode(path, name string, transcode ContentTranscoder) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	if current.Mode()&os.ModeSymlink != 0 {
-		return nil, &utils.SymlinkError{Path: path}
-	}
 	if !current.Mode().IsRegular() {
 		return nil, uploadrevision.NewSpecialFileError(name, current.Mode())
 	}
