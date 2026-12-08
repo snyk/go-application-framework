@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"math/rand/v2"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -86,7 +88,8 @@ func TestScopedMatcher_MatchesExpectedPaths(t *testing.T) {
 	actual := newScopedMatcher(globs)
 	globOf := func(glob string) *scopedGlob { return &actual.globs[slices.Index(globs, glob)] }
 	assert.Equal(t, []string{"repo/a", ".java"}, globOf("/repo/a/**/*.java").required) // "/**/" compiles to "(/|/.+/)"
-	assert.Nil(t, globOf("/repo/(x").regexp, "\"(\" without \")\" does not compile, so the glob is dropped")
+	assert.Nil(t, globOf("/repo/(x").regexp(), "\"(\" without \")\" does not compile, so the glob is dropped")
+	assert.Nil(t, globOf("/repo/(x").required)
 	applicable := actual.globsFor("/repo/main/")
 	require.Len(t, applicable, len(expectedGlobs), "unscoped globs and globs scoped to /repo/")
 	for i, glob := range expectedGlobs {
@@ -234,5 +237,27 @@ func TestRequiredLiterals(t *testing.T) {
 		`^(|.*/)a\x{FFFD}b(|/.*)$`:               nil,
 	} {
 		assert.Equal(t, expected, requiredLiterals(expr), expr)
+	}
+}
+
+func TestLazyRegexp(t *testing.T) {
+	assert.Nil(t, lazyRegexp("")())
+	assert.Nil(t, lazyRegexp("^(x")())
+	compiled := lazyRegexp("^a$")
+	assert.True(t, compiled().MatchString("a"))
+	assert.False(t, compiled().MatchString("ab"))
+	assert.Same(t, compiled(), compiled())
+}
+
+func TestLazyRegexp_CompilesOnceForConcurrentCallers(t *testing.T) {
+	compiled := lazyRegexp("^a$")
+	results := make([]*regexp.Regexp, 8)
+	var callers sync.WaitGroup
+	for i := range results {
+		callers.Go(func() { results[i] = compiled() })
+	}
+	callers.Wait()
+	for _, result := range results {
+		assert.Same(t, results[0], result)
 	}
 }
