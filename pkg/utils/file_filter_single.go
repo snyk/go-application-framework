@@ -15,7 +15,7 @@ import (
 // The path is made absolute, resolving ".." lexically. A path that is a symlink returns a catalog validation error
 // wrapping a *SymlinkError, rule files that are symlinks are skipped, and a file below a symlinked folder below the
 // boundary is not allowed. The boundary and the folders above it may be symlinks, which without a .git means every
-// folder in the file's path. Skipped symlinks are reported on every call, see WithSkippedPathHandler. It returns an
+// folder in the file's path. Skipped symlinks are logged and counted by WithMetrics on every call. It returns an
 // error if the path cannot be stat'ed or is a directory, or if a rule file cannot be read.
 func (fw *FileFilter) IsFileAllowed(ruleFiles []string, globs []string) (bool, error) {
 	defer fw.flushSkippedSymlinkCount()
@@ -23,7 +23,7 @@ func (fw *FileFilter) IsFileAllowed(ruleFiles []string, globs []string) (bool, e
 	if err != nil {
 		return false, err
 	}
-	if err = CheckNotSymlink(file); err != nil {
+	if err = checkNotSymlink(file); err != nil {
 		fw.reportSkippedSymlink(file)
 		return false, err
 	}
