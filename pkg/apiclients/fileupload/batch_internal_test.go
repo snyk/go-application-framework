@@ -1,11 +1,10 @@
 package fileupload
 
 import (
-	"errors"
+	"bytes"
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,12 +28,7 @@ func Test_createUploadFile_ReadAfterBatching(t *testing.T) {
 		secret := filepath.Join(dir, "secret")
 		require.NoError(t, os.WriteFile(secret, []byte("secret"), 0o600))
 		require.NoError(t, os.Remove(path))
-		if err := os.Symlink(secret, path); err != nil {
-			if errors.Is(err, syscall.Errno(1314)) { // ERROR_PRIVILEGE_NOT_HELD on Windows
-				t.Skip("creating symlinks on Windows needs Developer Mode or administrator rights")
-			}
-			require.NoError(t, err)
-		}
+		require.NoError(t, os.Symlink(secret, path))
 
 		content, err := io.ReadAll(reader)
 
@@ -54,5 +48,53 @@ func Test_createUploadFile_ReadAfterBatching(t *testing.T) {
 		content, err := io.ReadAll(reader)
 		require.NoError(t, err)
 		assert.Equal(t, "saved", string(content))
+	})
+}
+
+func Test_openChecked(t *testing.T) {
+	t.Run("rejects a file whose identity changed since it was stat-ed", func(t *testing.T) {
+		dir := t.TempDir()
+		original := filepath.Join(dir, "a.txt")
+		replacement := filepath.Join(dir, "b.txt")
+		require.NoError(t, os.WriteFile(original, []byte("original"), 0o600))
+		require.NoError(t, os.WriteFile(replacement, []byte("replacement"), 0o600))
+
+		expected, err := os.Lstat(original)
+		require.NoError(t, err)
+
+		file, info, err := openChecked(replacement, "a.txt", expected)
+
+		assert.Nil(t, file)
+		assert.Nil(t, info)
+		var accessErr *FileAccessError
+		require.ErrorAs(t, err, &accessErr)
+		assert.Equal(t, "a.txt", accessErr.FilePath)
+		assert.ErrorIs(t, err, errFileChanged)
+	})
+}
+
+func Test_createUploadFile_WithTranscoder(t *testing.T) {
+	t.Run("transcodes once and serves the transcoded bytes without re-reading", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "a.txt")
+		require.NoError(t, os.WriteFile(path, []byte("hello"), 0o600))
+
+		var calls int
+		transcode := func(content []byte) ([]byte, error) {
+			calls++
+			return append(bytes.ToUpper(content), '!'), nil
+		}
+
+		file, skipped := createUploadFile(dir, path, identity, transcode)
+		require.Nil(t, skipped)
+		assert.Equal(t, int64(len("HELLO!")), file.Size)
+		assert.Equal(t, 1, calls)
+
+		require.NoError(t, os.Remove(path))
+
+		content, err := io.ReadAll(file.Reader)
+		require.NoError(t, err)
+		assert.Equal(t, "HELLO!", string(content))
+		assert.Equal(t, 1, calls)
 	})
 }

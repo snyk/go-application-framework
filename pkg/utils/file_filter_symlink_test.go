@@ -74,7 +74,7 @@ func requireSkippedReported(t *testing.T, logs *bytes.Buffer, recorder *metrics.
 		logged = append(logged, entry.Error)
 	}
 	for _, path := range expected {
-		want = append(want, (&SymlinkError{Path: path}).Error())
+		want = append(want, (&symlinkError{Path: path}).Error())
 	}
 	assert.ElementsMatch(t, want, logged)
 	recorded := recordedMetrics(t, recorder)
