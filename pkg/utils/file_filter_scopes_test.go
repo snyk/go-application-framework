@@ -200,6 +200,7 @@ func TestGlobRegexp(t *testing.T) {
 // these globs and paths when it was generated. The library is not a dependency, so the file is the only
 // check of the matchers against it.
 func TestScopedMatcher_MatchesGoGitignoreGolden(t *testing.T) {
+	t.Parallel()
 	var golden struct {
 		Paths []string `json:"paths"`
 		Cases []struct {
