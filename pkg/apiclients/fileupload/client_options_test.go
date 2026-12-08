@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/google/uuid"
@@ -18,7 +17,6 @@ import (
 
 	uploadrevision2 "github.com/snyk/go-application-framework/internal/api/fileupload/uploadrevision"
 	"github.com/snyk/go-application-framework/pkg/apiclients/fileupload"
-	"github.com/snyk/go-application-framework/pkg/utils"
 )
 
 func setupOptionsTest(
@@ -188,7 +186,7 @@ func Test_CreateRevisionFromChan_Options(t *testing.T) {
 		ctx, _, client, dir := setupOptionsTest(t, defaultLimits, files)
 
 		link := filepath.Join(dir.Name(), "link.go")
-		symlinkOrSkip(t, path.Join(dir.Name(), "my file.go"), link)
+		require.NoError(t, os.Symlink(filepath.Join(dir.Name(), "my file.go"), link))
 
 		paths := make(chan string, 1)
 		paths <- link
@@ -196,49 +194,41 @@ func Test_CreateRevisionFromChan_Options(t *testing.T) {
 
 		res, err := client.CreateRevisionFromChan(ctx, paths, dir.Name())
 		require.ErrorIs(t, err, fileupload.ErrNoFilesProvided)
-
-		var symlinkErr *utils.SymlinkError
-		require.Len(t, res.SkippedFiles, 1)
-		assert.Equal(t, "link.go", res.SkippedFiles[0].Path)
-		require.ErrorAs(t, res.SkippedFiles[0].Reason, &symlinkErr)
-		assert.Equal(t, link, symlinkErr.Path)
 
 		var specialFileErr *fileupload.SpecialFileError
-		assert.NotErrorAs(t, res.SkippedFiles[0].Reason, &specialFileErr)
-	})
-
-	t.Run("skips a broken symlink as a symlink", func(t *testing.T) {
-		ctx, _, client, dir := setupOptionsTest(t, defaultLimits, files)
-
-		link := filepath.Join(dir.Name(), "broken.go")
-		symlinkOrSkip(t, filepath.Join(dir.Name(), "missing.go"), link)
-
-		paths := make(chan string, 1)
-		paths <- link
-		close(paths)
-
-		res, err := client.CreateRevisionFromChan(ctx, paths, dir.Name())
-		require.ErrorIs(t, err, fileupload.ErrNoFilesProvided)
-
-		var symlinkErr *utils.SymlinkError
 		require.Len(t, res.SkippedFiles, 1)
-		require.ErrorAs(t, res.SkippedFiles[0].Reason, &symlinkErr)
-		assert.Equal(t, link, symlinkErr.Path)
+		assert.Equal(t, "link.go", res.SkippedFiles[0].Path)
+		require.ErrorAs(t, res.SkippedFiles[0].Reason, &specialFileErr)
+		assert.Equal(t, "link.go", specialFileErr.FilePath)
+		assert.NotZero(t, specialFileErr.Mode&os.ModeSymlink)
 
 		var fileAccessErr *fileupload.FileAccessError
 		assert.NotErrorAs(t, res.SkippedFiles[0].Reason, &fileAccessErr)
 	})
-}
 
-// symlinkOrSkip skips the test where the privilege to create symlinks is missing, which on Windows needs Developer Mode or administrator rights.
-func symlinkOrSkip(t *testing.T, target, link string) {
-	t.Helper()
-	if err := os.Symlink(target, link); err != nil {
-		if errors.Is(err, syscall.Errno(1314)) { // ERROR_PRIVILEGE_NOT_HELD
-			t.Skipf("creating symlinks needs Developer Mode or administrator rights on Windows: %v", err)
-		}
-		require.NoError(t, err)
-	}
+	t.Run("skips a broken symlink as a special file", func(t *testing.T) {
+		ctx, _, client, dir := setupOptionsTest(t, defaultLimits, files)
+
+		link := filepath.Join(dir.Name(), "broken.go")
+		require.NoError(t, os.Symlink(filepath.Join(dir.Name(), "missing.go"), link))
+
+		paths := make(chan string, 1)
+		paths <- link
+		close(paths)
+
+		res, err := client.CreateRevisionFromChan(ctx, paths, dir.Name())
+		require.ErrorIs(t, err, fileupload.ErrNoFilesProvided)
+
+		var specialFileErr *fileupload.SpecialFileError
+		require.Len(t, res.SkippedFiles, 1)
+		assert.Equal(t, "broken.go", res.SkippedFiles[0].Path)
+		require.ErrorAs(t, res.SkippedFiles[0].Reason, &specialFileErr)
+		assert.Equal(t, "broken.go", specialFileErr.FilePath)
+		assert.NotZero(t, specialFileErr.Mode&os.ModeSymlink)
+
+		var fileAccessErr *fileupload.FileAccessError
+		assert.NotErrorAs(t, res.SkippedFiles[0].Reason, &fileAccessErr)
+	})
 }
 
 func Test_CreateRevisionFromChan_UnreadableFile(t *testing.T) {
