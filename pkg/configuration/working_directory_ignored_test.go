@@ -26,13 +26,58 @@ func Test_WorkingDirConfigFile_ConfigstoreFileExists(t *testing.T) {
 	assert.Equal(t, filepath.Join(workingDir, "snyk.json"), WorkingDirConfigFile(snykConfig()))
 }
 
-func Test_WorkingDirConfigFileWarning_NamesTheFile(t *testing.T) {
-	isolateHome(t)
-	workingDir := enterTempCWD(t)
-	writeSnykJSON(t, workingDir)
+func Test_WorkingDirConfigFile(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T) (config Configuration, want string)
+	}{
+		{
+			name: "no working-directory file",
+			setup: func(t *testing.T) (Configuration, string) {
+				t.Helper()
+				enterTempCWD(t)
+				return snykConfig(), ""
+			},
+		},
+		{
+			name: "working-directory file is a directory",
+			setup: func(t *testing.T) (Configuration, string) {
+				t.Helper()
+				require.NoError(t, os.Mkdir(filepath.Join(enterTempCWD(t), "snyk.json"), 0o755))
+				return snykConfig(), ""
+			},
+		},
+		{
+			name: "working directory is the configstore directory",
+			setup: func(t *testing.T) (Configuration, string) {
+				t.Helper()
+				configStore := setupConfigstoreDir(t)
+				writeSnykJSON(t, configStore)
+				t.Chdir(configStore)
+				return snykConfig(), ""
+			},
+		},
+		{
+			name: "follows the configured file name",
+			setup: func(t *testing.T) (Configuration, string) {
+				t.Helper()
+				workingDir := enterTempCWD(t)
+				writeSnykJSON(t, workingDir)
+				other := filepath.Join(workingDir, "other.json")
+				require.NoError(t, os.WriteFile(other, []byte(workingDirSnykJSON), 0o644))
+				return NewWithOpts(WithFiles("other")), other
+			},
+		},
+	}
 
-	assert.Equal(t, filepath.Join(workingDir, "snyk.json")+" is ignored for security reasons. To use it, configure its absolute path explicitly.",
-		WorkingDirConfigFileWarning(snykConfig()))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateHome(t)
+			config, want := tc.setup(t)
+
+			assert.Equal(t, want, WorkingDirConfigFile(config))
+		})
+	}
 }
 
 func Test_WorkingDirConfigFileWarning_ConfigstoreFileMissing(t *testing.T) {
@@ -70,16 +115,16 @@ func Test_WorkingDirConfigFileWarning_ConfigstoreFileIsADirectory(t *testing.T) 
 	assert.NotEmpty(t, WorkingDirConfigFileWarning(snykConfig()))
 }
 
-func Test_WorkingDirConfigFileWarning_ConfigstoreFileExists(t *testing.T) {
+func Test_WorkingDirConfigFileWarning_NoneWhenTheConfigstoreFileExists(t *testing.T) {
 	isolateHome(t)
 	writeSnykJSON(t, setupConfigstoreDir(t))
 	workingDir := enterTempCWD(t)
 	writeSnykJSON(t, workingDir)
 
-	assert.NotEmpty(t, WorkingDirConfigFileWarning(snykConfig()))
+	assert.Empty(t, WorkingDirConfigFileWarning(snykConfig()))
 }
 
-func Test_WorkingDirConfigFileWarning_ConfigstoreFileIsUnreadable(t *testing.T) {
+func Test_WorkingDirConfigFileWarning_NoneWhenTheConfigstoreFileIsUnreadable(t *testing.T) {
 	isolateHome(t)
 	store := setupConfigstoreDir(t)
 	writeSnykJSON(t, store)
@@ -87,7 +132,7 @@ func Test_WorkingDirConfigFileWarning_ConfigstoreFileIsUnreadable(t *testing.T) 
 	workingDir := enterTempCWD(t)
 	writeSnykJSON(t, workingDir)
 
-	assert.NotEmpty(t, WorkingDirConfigFileWarning(snykConfig()))
+	assert.Empty(t, WorkingDirConfigFileWarning(snykConfig()))
 }
 
 func Test_WorkingDirConfigFileWarning_NoneWithoutAWorkingDirectoryFile(t *testing.T) {
@@ -138,13 +183,13 @@ func Test_WorkingDirConfigFileWarning_ClonedConfiguration(t *testing.T) {
 	assert.NotEmpty(t, WorkingDirConfigFileWarning(snykConfig().Clone()))
 }
 
-func Test_WorkingDirConfigFileWarning_ClonedConfigurationWhenTheConfigstoreFileExists(t *testing.T) {
+func Test_WorkingDirConfigFileWarning_NoneForAClonedConfigurationWhenTheConfigstoreFileExists(t *testing.T) {
 	isolateHome(t)
 	writeSnykJSON(t, setupConfigstoreDir(t))
 	workingDir := enterTempCWD(t)
 	writeSnykJSON(t, workingDir)
 
-	assert.NotEmpty(t, WorkingDirConfigFileWarning(snykConfig().Clone()))
+	assert.Empty(t, WorkingDirConfigFileWarning(snykConfig().Clone()))
 }
 
 func Test_WorkingDirConfigFileWarning_NoneForTheEmptyNameOfAClone(t *testing.T) {

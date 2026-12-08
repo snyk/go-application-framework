@@ -209,7 +209,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 				writeFile(`{"api":"token"}`, 0o600)(t, filepath.Join(workingDir, "snyk.json"))
 				return NewWithOpts(WithFiles("snyk")), filepath.Join(home, ".config", "configstore", "snyk.json")
 			},
-			want: storageAnswer{storage: true, fileMode: 0o600, warnBefore: true, warnAfter: true, description: "the ignored file is still reported after CheckStorage creates the default file"},
+			want: storageAnswer{storage: true, fileMode: 0o600, warnBefore: true, description: "the warning stops once CheckStorage creates the default file"},
 		},
 		{
 			name: "snyk.json in the working directory with a default file",
@@ -221,7 +221,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 				writeFile(`{"api":"token"}`, 0o600)(t, filepath.Join(workingDir, "snyk.json"))
 				return config, file
 			},
-			want: storageAnswer{storage: true, fileMode: 0o600, keeps: `{"org":"my-org"}`, warnBefore: true, warnAfter: true, description: "the ignored file is reported while the default file is in use"},
+			want: storageAnswer{storage: true, fileMode: 0o600, keeps: `{"org":"my-org"}`, description: "no warning while the default file is in use"},
 		},
 
 		// WithPinnedFile: the file a user names
