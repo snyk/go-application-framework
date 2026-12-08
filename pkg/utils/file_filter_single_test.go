@@ -24,13 +24,13 @@ func singleFileTree(t *testing.T, files map[string]string) string {
 	return root
 }
 
-func singleFileFilter(file string) *FileFilter {
-	return singleFileFilterLogging(file, &log.Logger)
+func singleFileFilter() *FileFilter {
+	return singleFileFilterLogging(&log.Logger)
 }
 
-func singleFileFilterLogging(file string, logger *zerolog.Logger, options ...FileFilterOption) *FileFilter {
+func singleFileFilterLogging(logger *zerolog.Logger, options ...FileFilterOption) *FileFilter {
 	sections := WithDotSnykSections([]DotSnykExcludeSectionName{DotSnykExcludeGlobal, DotSnykExcludeSecrets})
-	return NewFileFilter(file, logger, append(options, sections)...)
+	return NewFileFilter("", logger, append(options, sections)...)
 }
 
 func requireAllowed(t *testing.T, want bool, file string, options ...FileFilterOption) {
@@ -40,7 +40,7 @@ func requireAllowed(t *testing.T, want bool, file string, options ...FileFilterO
 
 func requireAllowedLogging(t *testing.T, want bool, file string, logger *zerolog.Logger, options ...FileFilterOption) {
 	t.Helper()
-	allowed, err := singleFileFilterLogging(file, logger, options...).IsFileAllowed(singleFileRuleFiles, nil)
+	allowed, err := singleFileFilterLogging(logger, options...).IsFileAllowed(file, singleFileRuleFiles, nil)
 	require.NoError(t, err)
 	assert.Equal(t, want, allowed, file)
 }
@@ -91,9 +91,10 @@ func TestIsFileAllowed(t *testing.T) {
 
 func TestIsFileAllowed_GlobsRelativeAndErrors(t *testing.T) {
 	root := singleFileTree(t, map[string]string{"a.txt": "x", "b.go": "x", "b": "x", "c.txt": "x", "x.txt": "x", ".gitignore": "b\n!a.txt\nx.txt\n", ".snyk": "exclude:\n  global:\n    - '!x.txt'\n"})
+	filter := singleFileFilter()
 	for _, names := range [][]string{singleFileRuleFiles, {".snyk", ".gitignore"}} {
 		for file, want := range map[string]bool{"a.txt": true, "c.txt": false, "b.go": true, "x.txt": true} {
-			allowed, err := singleFileFilter(filepath.Join(root, file)).IsFileAllowed(names, []string{"**/*.txt"})
+			allowed, err := filter.IsFileAllowed(filepath.Join(root, file), names, []string{"**/*.txt"})
 			require.NoError(t, err)
 			assert.Equal(t, want, allowed, file)
 		}
@@ -101,20 +102,27 @@ func TestIsFileAllowed_GlobsRelativeAndErrors(t *testing.T) {
 	t.Chdir(root)
 	requireAllowed(t, true, "a.txt")
 	requireAllowed(t, false, "b")
-	_, err := singleFileFilter(root).IsFileAllowed(singleFileRuleFiles, nil)
+	allowed, err := filter.IsFileAllowed("", singleFileRuleFiles, nil)
+	require.ErrorContains(t, err, "empty")
+	assert.False(t, allowed)
+	allowed, err = filter.IsFileAllowed(root, singleFileRuleFiles, nil)
 	require.ErrorContains(t, err, "is a directory")
-	_, err = singleFileFilter(filepath.Join(root, "missing.go")).IsFileAllowed(singleFileRuleFiles, nil)
+	require.ErrorContains(t, err, root)
+	assert.False(t, allowed)
+	allowed, err = filter.IsFileAllowed(filepath.Join(root, "missing.go"), singleFileRuleFiles, nil)
 	require.ErrorIs(t, err, fs.ErrNotExist)
+	assert.False(t, allowed)
 	skipWithoutPermissions(t)
 	lockPath(t, filepath.Join(root, ".gitignore"), 0o644)
-	_, err = singleFileFilter(filepath.Join(root, "a.txt")).IsFileAllowed(singleFileRuleFiles, nil)
+	allowed, err = filter.IsFileAllowed(filepath.Join(root, "a.txt"), singleFileRuleFiles, nil)
 	require.ErrorIs(t, err, fs.ErrPermission)
+	assert.False(t, allowed)
 }
 
 func TestIsFileAllowed_IgnoresRuleFileNamesWithSeparator(t *testing.T) {
 	root := singleFileTree(t, map[string]string{"outside.ign": "*.txt\n", "proj/a.txt": "x"})
 	names := []string{"../outside.ign", filepath.Join("..", "outside.ign")}
-	allowed, err := singleFileFilter(filepath.Join(root, "proj", "a.txt")).IsFileAllowed(names, nil)
+	allowed, err := singleFileFilter().IsFileAllowed(filepath.Join(root, "proj", "a.txt"), names, nil)
 	require.NoError(t, err)
 	assert.True(t, allowed)
 }
@@ -166,14 +174,17 @@ func TestIsFileAllowed_SymlinkedFile(t *testing.T) {
 			recorder := newMetricsRecorder(t)
 			var logs bytes.Buffer
 			logger := zerolog.New(zerolog.SyncWriter(&logs))
+			filter := singleFileFilterLogging(&logger, option, WithMetrics(recorder))
 			for _, file := range []string{link, broken} {
-				filter := singleFileFilterLogging(file, &logger, option, WithMetrics(recorder))
 				for range 2 {
-					allowed, err := filter.IsFileAllowed(singleFileRuleFiles, nil)
+					allowed, err := filter.IsFileAllowed(file, singleFileRuleFiles, nil)
 					requireSymlinkCatalogError(t, err, file)
 					assert.False(t, allowed)
 				}
 			}
+			allowed, err := filter.IsFileAllowed(filepath.Join(root, "real.go"), singleFileRuleFiles, nil)
+			require.NoError(t, err)
+			assert.True(t, allowed)
 			requireLoggedAndCounted(t, &logs, recorder, link, link, broken, broken)
 		})
 	}

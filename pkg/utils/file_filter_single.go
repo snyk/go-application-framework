@@ -7,19 +7,24 @@ import (
 	"slices"
 )
 
-// IsFileAllowed reports whether the rules allow the file at the FileFilter's path, without walking a folder.
+// IsFileAllowed reports whether the rules allow the file at filePath, without walking a folder.
+// The FileFilter's path is ignored; only its options, configuration, logger, and metrics apply.
 // The rule files named in ruleFiles apply from the file's folder up to the folder that contains .git, or only in
-// the file's folder without a .git. As in GetRules, a name that is not a plain file name never matches, and the
-// default rules and options apply. Nearer rules take precedence and globs come first, as with GetFilteredFiles.
+// the file's folder without a .git. As in GetRules, a name that is not a plain file name never matches.
+// Extra exclude patterns in globs are evaluated before default rules and ruleFiles, so later and nearer rules
+// take precedence, as with GetFilteredFiles.
 //
-// The path is made absolute, resolving ".." lexically. A path that is a symlink returns a catalog validation error
-// wrapping a *SymlinkError, rule files that are symlinks are skipped, and a file below a symlinked folder below the
-// boundary is not allowed. The boundary and the folders above it may be symlinks, which without a .git means every
-// folder in the file's path. Skipped symlinks are logged and counted by WithMetrics on every call. It returns an
-// error if the path cannot be stat'ed or is a directory, or if a rule file cannot be read.
-func (fw *FileFilter) IsFileAllowed(ruleFiles []string, globs []string) (bool, error) {
+// filePath is made absolute, resolving ".." lexically. A symlink returns a catalog validation error (SNYK-CLI-0010),
+// rule files that are symlinks are skipped, and a file below a symlinked folder below the boundary is not allowed.
+// The boundary and the folders above it may be symlinks, which without a .git means every folder in the file's path.
+// Skipped symlinks are logged and counted by WithMetrics on every call. It returns an error if filePath is empty,
+// cannot be stat'ed, or is a directory, or if a rule file cannot be read.
+func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs []string) (bool, error) {
+	if filePath == "" {
+		return false, fmt.Errorf("file path must not be empty")
+	}
 	defer fw.flushSkippedSymlinkCount()
-	file, err := filepath.Abs(fw.path)
+	file, err := filepath.Abs(filePath)
 	if err != nil {
 		return false, err
 	}
@@ -32,7 +37,7 @@ func (fw *FileFilter) IsFileAllowed(ruleFiles []string, globs []string) (bool, e
 		return false, err
 	}
 	if info.IsDir() {
-		return false, fmt.Errorf("%s is a directory, not a file", fw.path)
+		return false, fmt.Errorf("%s is a directory, not a file", filePath)
 	}
 	root, dirs := ruleFolders(filepath.Dir(file))
 	rootIndex, names := slices.Index(dirs, root), slices.Sorted(slices.Values(ruleFiles))
