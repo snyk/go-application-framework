@@ -130,7 +130,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 			setup: withHome(""),
 			want: storageAnswer{
 				err: answerNoHome + ": " + homeNotDefined() + ". " + answerHomeAdvice, is: []error{ErrNoHomeDirectory}, absent: true,
-				logged: "continuing in memory without configuration files",
+				logged: "continuing in memory, " + answerNoHome,
 			},
 		},
 		{
@@ -138,7 +138,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 			setup: withHome("relative-home"),
 			want: storageAnswer{
 				err: answerNoHome + `: "relative-home" is not an absolute path. ` + answerHomeAdvice, is: []error{ErrNoHomeDirectory}, absent: true,
-				logged: "continuing in memory without configuration files",
+				logged: "continuing in memory, " + answerNoHome,
 			},
 		},
 		{
@@ -152,7 +152,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 			},
 			want: storageAnswer{
 				err: answerNoHome + ": " + homeNotDefined() + ". " + answerHomeAdvice, is: []error{ErrNoHomeDirectory}, absent: true,
-				logged: "continuing in memory without configuration files", description: "the reason recorded at creation outlives SetStorage",
+				logged: "continuing in memory, " + answerNoHome, description: "the reason recorded at creation outlives SetStorage",
 			},
 		},
 		{
