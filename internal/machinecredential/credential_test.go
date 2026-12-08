@@ -189,7 +189,6 @@ func TestCheckStorage_ClassifiesAFailedLockAfterTheCheck(t *testing.T) {
 	}{
 		"deadline": {
 			lockErr: context.DeadlineExceeded,
-			want:    configuration.ErrStorageBusy,
 			message: "the configuration storage is busy: context deadline exceeded",
 		},
 		"canceled": {
@@ -199,7 +198,6 @@ func TestCheckStorage_ClassifiesAFailedLockAfterTheCheck(t *testing.T) {
 		},
 		"another reason": {
 			lockErr: errors.New("read-only file system"),
-			want:    configuration.ErrStorageUnwritable,
 			message: "the configuration storage cannot be locked or written: read-only file system",
 		},
 	}
@@ -218,7 +216,7 @@ func TestCheckStorage_ClassifiesAFailedLockAfterTheCheck(t *testing.T) {
 			err := machinecredential.CheckStorage(t.Context(), config)
 
 			assert.EqualError(t, err, tc.message)
-			for _, target := range []error{configuration.ErrStorageBusy, configuration.ErrStorageUnwritable, context.Canceled, context.DeadlineExceeded} {
+			for _, target := range []error{context.Canceled, context.DeadlineExceeded} {
 				assert.Equal(t, errors.Is(tc.want, target), errors.Is(err, target), "errors.Is(err, %q)", target)
 			}
 			if !errors.Is(tc.lockErr, context.DeadlineExceeded) {

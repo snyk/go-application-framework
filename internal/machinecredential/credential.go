@@ -165,9 +165,9 @@ func CheckStorage(ctx context.Context, config configuration.Configuration) error
 		case errors.Is(err, context.Canceled):
 			return fmt.Errorf("the configuration storage cannot be locked: %w", err)
 		case errors.Is(err, context.DeadlineExceeded):
-			return fmt.Errorf("%w: %v", configuration.ErrStorageBusy, err) //nolint:errorlint // a host maps a wrapped context.DeadlineExceeded to its own exit code
+			return fmt.Errorf("the configuration storage is busy: %v", err) //nolint:errorlint // a host maps a wrapped context.DeadlineExceeded to its own exit code
 		default:
-			return fmt.Errorf("%w: %w", configuration.ErrStorageUnwritable, err)
+			return fmt.Errorf("the configuration storage cannot be locked or written: %w", err)
 		}
 	}
 	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock

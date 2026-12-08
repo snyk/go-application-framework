@@ -64,17 +64,13 @@ var (
 	ErrNoStorage = errors.New("the configuration has no storage")
 	// ErrNoHomeDirectory means a configuration of WithFiles has no storage because the home directory is unset or relative.
 	ErrNoHomeDirectory = errors.New("the home directory could not be determined")
-	// ErrPinnedFileUnusable means the file of WithPinnedFile cannot be used. The reason is wrapped after it. When its lock
-	// or write fails, the error also matches ErrStorageBusy or ErrStorageUnwritable.
+	// ErrPinnedFileUnusable means the file of WithPinnedFile could not be used. The reason is wrapped after it.
 	ErrPinnedFileUnusable = errors.New("the configured configuration file cannot be used")
-	// ErrStorageUnwritable means the storage cannot be locked or written.
-	ErrStorageUnwritable = errors.New("the configuration storage cannot be locked or written")
-	// ErrStorageBusy means the lock was not acquired before the context deadline. It does not wrap
-	// context.DeadlineExceeded.
-	ErrStorageBusy = errors.New("the configuration storage is busy")
 )
 
-// CheckStorage returns why config cannot persist values. The error matches the sentinels above with errors.Is.
+// CheckStorage returns why config cannot persist values. Without storage the error matches a sentinel above with
+// errors.Is. A lock or write failure wraps its cause, except a lock still busy at the deadline, which does not wrap
+// context.DeadlineExceeded.
 func CheckStorage(ctx context.Context, config Configuration) error {
 	storage := config.GetStorage()
 	if _, empty := storage.(*EmptyStorage); storage == nil || empty {
@@ -84,17 +80,7 @@ func CheckStorage(ctx context.Context, config Configuration) error {
 		return ErrNoStorage
 	}
 
-	err := lockAndWrite(ctx, storage)
-	if err != nil && !errors.Is(err, context.Canceled) && isPinnedStorage(config, storage) {
-		return fmt.Errorf("%w: %w", ErrPinnedFileUnusable, err)
-	}
-	return err
-}
-
-// isPinnedStorage reports whether storage is the file of WithPinnedFile rather than a storage that replaced it.
-func isPinnedStorage(config Configuration, storage Storage) bool {
-	js, ok := storage.(*JsonStorage)
-	return ok && PinnedFile(config) != "" && js.path == PinnedFile(config)
+	return lockAndWrite(ctx, storage)
 }
 
 func lockAndWrite(ctx context.Context, storage Storage) error {
@@ -106,27 +92,17 @@ func lockAndWrite(ctx context.Context, storage Storage) error {
 		case errors.Is(err, context.Canceled):
 			return fmt.Errorf("%s: %w", msg, err)
 		case errors.Is(err, context.DeadlineExceeded):
-			return classified{fmt.Errorf("%s: %v", msg, err), ErrStorageBusy} //nolint:errorlint // a host maps a wrapped context.DeadlineExceeded to its own exit code
+			return fmt.Errorf("%s: %v", msg, err) //nolint:errorlint // a host maps a wrapped context.DeadlineExceeded to its own exit code
 		default:
-			return classified{fmt.Errorf("%s: %w", msg, err), ErrStorageUnwritable}
+			return fmt.Errorf("%s: %w", msg, err)
 		}
 	}
 	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
 	if err := storage.Set(storageCheckKey, keyDeleted); err != nil {
-		return classified{fmt.Errorf("the configuration file cannot be read and written: %w", err), ErrStorageUnwritable}
+		return fmt.Errorf("the configuration file cannot be read and written: %w", err)
 	}
 	return nil
 }
-
-// classified matches class with errors.Is without adding the text of class to the message of the error.
-type classified struct {
-	error
-	class error
-}
-
-func (c classified) Is(target error) bool { return target == c.class }
-
-func (c classified) Unwrap() error { return c.error }
 
 // keyDeleted is a marker value which, when set, causes a key to be deleted from
 // stored configuration.

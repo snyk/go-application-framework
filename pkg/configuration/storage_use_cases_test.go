@@ -87,7 +87,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 			name:  "default file blank",
 			setup: defaultFile(writeFile(" \n", 0o600)),
 			want: storageAnswer{
-				err: answerCannotWrite + ": unexpected end of JSON input", is: []error{ErrStorageUnwritable}, cause: isJSONSyntaxError,
+				err: answerCannotWrite + ": unexpected end of JSON input", cause: isJSONSyntaxError,
 				storage: true, fileMode: 0o600, keeps: " \n",
 			},
 		},
@@ -95,7 +95,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 			name:  "default file corrupt",
 			setup: defaultFile(writeFile(`{`, 0o600)),
 			want: storageAnswer{
-				err: answerCannotWrite + ": unexpected end of JSON input", is: []error{ErrStorageUnwritable}, cause: isJSONSyntaxError,
+				err: answerCannotWrite + ": unexpected end of JSON input", cause: isJSONSyntaxError,
 				storage: true, fileMode: 0o600, keeps: `{`, description: "NewWithOpts reads nothing and logs nothing",
 			},
 		},
@@ -109,7 +109,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 				})(t)
 				return config, ""
 			},
-			want: storageAnswer{err: answerCannotWrite + ": <read storage>", is: []error{ErrStorageUnwritable}, storage: true},
+			want: storageAnswer{err: answerCannotWrite + ": <read storage>", storage: true},
 		},
 		{
 			name: "default storage removed",
@@ -164,7 +164,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 				return config, file
 			},
 			want: storageAnswer{
-				err: answerCannotLock + ": mkdir <home>/.config: permission denied", is: []error{ErrStorageUnwritable}, cause: isPermissionError,
+				err: answerCannotLock + ": mkdir <home>/.config: permission denied", cause: isPermissionError,
 				storage: true, absent: true, description: "NewWithOpts gives a storage that cannot write",
 			},
 		},
@@ -177,7 +177,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 				readOnly(t, filepath.Dir(file))
 			}),
 			want: storageAnswer{
-				err: answerCannotLock + ": open <store>/snyk.json.lock: permission denied", is: []error{ErrStorageUnwritable}, cause: isPermissionError,
+				err: answerCannotLock + ": open <store>/snyk.json.lock: permission denied", cause: isPermissionError,
 				storage: true, fileMode: 0o600, keeps: `{"org":"my-org"}`,
 			},
 		},
@@ -185,7 +185,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 			name:    "default file locked by another process",
 			timeout: 300 * time.Millisecond,
 			setup:   defaultFile(holdLock),
-			want:    storageAnswer{err: answerCannotLock + ": context deadline exceeded", is: []error{ErrStorageBusy}, storage: true, absent: true},
+			want:    storageAnswer{err: answerCannotLock + ": context deadline exceeded", storage: true, absent: true},
 		},
 		{
 			name:     "default file with a canceled context",
@@ -282,8 +282,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 				readOnly(t, filepath.Dir(file))
 			}),
 			want: storageAnswer{
-				err: answerPinnedUnusable + ": " + answerCannotLock + ": open <dir>/snyk.json.lock: permission denied",
-				is:  []error{ErrPinnedFileUnusable, ErrStorageUnwritable}, cause: isPermissionError,
+				err: answerCannotLock + ": open <dir>/snyk.json.lock: permission denied", cause: isPermissionError,
 				storage: true, pinned: true, fileMode: 0o600, keeps: `{"org":"my-org"}`,
 			},
 		},
@@ -292,7 +291,7 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 			timeout: 300 * time.Millisecond,
 			setup:   pinnedFile("snyk.json", holdLock),
 			want: storageAnswer{
-				err: answerPinnedUnusable + ": " + answerCannotLock + ": context deadline exceeded", is: []error{ErrPinnedFileUnusable, ErrStorageBusy},
+				err:     answerCannotLock + ": context deadline exceeded",
 				storage: true, pinned: true, absent: true,
 			},
 		},
@@ -318,8 +317,8 @@ func Test_CheckStorage_UseCases(t *testing.T) {
 				return config, replacement
 			},
 			want: storageAnswer{
-				err: answerCannotLock + ": open <dir>/snyk.json.lock: permission denied", is: []error{ErrStorageUnwritable}, cause: isPermissionError,
-				storage: true, pinned: true, fileMode: 0o600, keeps: `{"org":"ide-org"}`, description: "a replaced storage is not the pinned file",
+				err: answerCannotLock + ": open <dir>/snyk.json.lock: permission denied", cause: isPermissionError,
+				storage: true, pinned: true, fileMode: 0o600, keeps: `{"org":"ide-org"}`, description: "CheckStorage checks the storage that replaced the pinned file",
 			},
 		},
 		{
@@ -490,8 +489,7 @@ func Test_Set_KeepsAValueInMemoryWhenTheFileCannotBeWritten(t *testing.T) {
 // checkedErrors are the errors a caller tells apart with errors.Is. A busy lock must not match context.DeadlineExceeded,
 // which a host maps to its own exit code.
 var checkedErrors = []error{
-	ErrNoStorage, ErrNoHomeDirectory, ErrPinnedFileUnusable, ErrStorageUnwritable, ErrStorageBusy,
-	context.DeadlineExceeded, context.Canceled,
+	ErrNoStorage, ErrNoHomeDirectory, ErrPinnedFileUnusable, context.DeadlineExceeded, context.Canceled,
 }
 
 func assertCheckStorageAnswer(t *testing.T, want storageAnswer, err error) {
