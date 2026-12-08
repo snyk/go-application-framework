@@ -184,30 +184,16 @@ func openLargeFile(path, name string, maxSize int64) (*os.File, int64, error) {
 	if err != nil {
 		return nil, 0, uploadrevision.NewFileAccessError(name, err)
 	}
-	if pre.Mode()&os.ModeSymlink != 0 {
-		return nil, 0, &utils.SymlinkError{Path: path}
-	}
 	if !pre.Mode().IsRegular() {
 		return nil, 0, uploadrevision.NewSpecialFileError(name, pre.Mode())
 	}
 
-	file, err := os.Open(path)
+	file, info, err := openChecked(path, name, pre)
 	if err != nil {
-		return nil, 0, uploadrevision.NewFileAccessError(name, err)
-	}
-
-	// The opened file must be the one that was Lstat-ed, so a replacement by a symlink or any other file
-	// between the Lstat and the open is rejected.
-	info, err := file.Stat()
-	if err != nil {
-		file.Close()
-		return nil, 0, uploadrevision.NewFileAccessError(name, err)
+		return nil, 0, err
 	}
 
 	switch {
-	case !os.SameFile(pre, info):
-		file.Close()
-		return nil, 0, uploadrevision.NewFileAccessError(name, errFileChanged)
 	case !info.Mode().IsRegular():
 		file.Close()
 		return nil, 0, uploadrevision.NewSpecialFileError(name, info.Mode())
