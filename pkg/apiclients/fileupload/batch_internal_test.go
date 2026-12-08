@@ -10,8 +10,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/snyk/go-application-framework/pkg/utils"
 )
 
 func Test_createUploadFile_ReadAfterBatching(t *testing.T) {
@@ -40,9 +38,10 @@ func Test_createUploadFile_ReadAfterBatching(t *testing.T) {
 
 		content, err := io.ReadAll(reader)
 
-		var symlinkErr *utils.SymlinkError
-		require.ErrorAs(t, err, &symlinkErr)
-		assert.Equal(t, path, symlinkErr.Path)
+		var specialErr *SpecialFileError
+		require.ErrorAs(t, err, &specialErr)
+		assert.Equal(t, "a.txt", specialErr.FilePath)
+		assert.NotZero(t, specialErr.Mode&os.ModeSymlink)
 		assert.Empty(t, content)
 	})
 
