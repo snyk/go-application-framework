@@ -314,6 +314,14 @@ func StorageLocation(config Configuration) *url.URL {
 	return &url.URL{Scheme: "file", Path: p}
 }
 
+// LoadError returns why config could not use the file it was asked to read, or nil.
+func LoadError(config Configuration) error {
+	if ev, ok := config.(*extendedViper); ok {
+		return ev.loadErr
+	}
+	return nil
+}
+
 // WithCachingEnabled can be used to enable TTL based caching. Use NoCacheExpiration to keep values cached indefinitely.
 func WithCachingEnabled(cacheDuration time.Duration) Opts {
 	return func(c Configuration) {
