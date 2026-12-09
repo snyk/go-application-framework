@@ -488,6 +488,7 @@ func Test_GetGlobalConfiguration(t *testing.T) {
 	assert.NotNil(t, fs.Lookup(configuration.TENANT))
 	assert.NotNil(t, fs.Lookup(configuration.DEBUG))
 	assert.NotNil(t, fs.Lookup(configuration.INSECURE_HTTPS))
+	assert.NotNil(t, fs.Lookup(configuration.FLAG_FOLLOW_SYMLINKS))
 }
 
 func Test_GlobalTenantFlag_isVisibleToInvokedWorkflow(t *testing.T) {

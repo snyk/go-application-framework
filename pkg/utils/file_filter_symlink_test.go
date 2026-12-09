@@ -13,6 +13,8 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
 func symlinkOrSkip(t *testing.T, target, link string) {
@@ -184,4 +186,20 @@ func TestGetAllFiles_RealRootWithTrailingSeparator(t *testing.T) {
 			assert.ElementsMatch(t, []string{filepath.Join(root, "a.js"), filepath.Join(root, "dir", "b.js")}, files)
 		})
 	}
+}
+
+func TestFollowSymlinks(t *testing.T) {
+	opt := WithConfig(newTestConfig(map[string]bool{configuration.FLAG_FOLLOW_SYMLINKS: true}))
+	root := symlinkedRoots(t)[1].root
+	rf := NewFileFilter(root, &log.Logger, opt)
+	globs, err := rf.GetRules([]string{".gitignore"})
+	require.NoError(t, err)
+	assert.Greater(t, len(globs), 1)
+	assert.ElementsMatch(t, []string{filepath.Join(root, "secret.js"), filepath.Join(root, ".gitignore")}, drainFilteredFiles(t, rf.GetAllFiles()))
+	tree := createSymlinkTree(t)
+	tf := NewFileFilter(tree, &log.Logger, opt)
+	walked := []string{filepath.Join(tree, "real.js"), filepath.Join(tree, "real-dir", "file.js"), filepath.Join(tree, "linked_vuln.js"), filepath.Join(tree, "inside-link.js"), filepath.Join(tree, "linked-dir")}
+	assert.ElementsMatch(t, walked, drainFilteredFiles(t, tf.GetAllFiles()))
+	filtered := append(walked, filepath.Join(tree, "linked-dir", "file.js"))
+	assert.ElementsMatch(t, filtered, drainFilteredFiles(t, tf.GetFilteredFiles(filesChannel(filtered), []string{"**/.git/**"})))
 }

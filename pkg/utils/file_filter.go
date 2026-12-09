@@ -183,6 +183,10 @@ func (fw *FileFilter) gitSemantics() bool {
 	return fw.config.GetBool(FF_FILE_FILTER_GIT_SEMANTICS)
 }
 
+func (fw *FileFilter) followSymlinks() bool {
+	return fw.config.GetBool(configuration.FLAG_FOLLOW_SYMLINKS)
+}
+
 // Avoid computing metrics when no recorder is configured.
 func (fw *FileFilter) recordBool(variant, key string, getMetric func() bool) {
 	if fw.metrics.IsRecording() {
@@ -242,10 +246,13 @@ func (fw *FileFilter) GetAllFiles() chan string {
 	go func() {
 		defer close(filesCh)
 
+		followSymlinks := fw.followSymlinks()
 		// A path with a trailing separator makes the OS follow a symlinked root, so WalkDir would list its target.
-		if err := checkNotSymlink(fw.path); err != nil {
-			fw.symlinkRootWarn.Do(func() { fw.logger.Warn().Str("path", fw.path).Err(err).Msg("skipping files of symlinked root") })
-			return
+		if !followSymlinks {
+			if err := checkNotSymlink(fw.path); err != nil {
+				fw.symlinkRootWarn.Do(func() { fw.logger.Warn().Str("path", fw.path).Err(err).Msg("skipping files of symlinked root") })
+				return
+			}
 		}
 
 		gitSemantics := fw.gitSemantics()
@@ -254,7 +261,7 @@ func (fw *FileFilter) GetAllFiles() chan string {
 				return err
 			}
 
-			if d.Type()&fs.ModeSymlink != 0 {
+			if !followSymlinks && d.Type()&fs.ModeSymlink != 0 {
 				// WalkDir does not enter symlinks and treats them differently: SkipDir on a symlink would skip
 				// the rest of its parent folder, so return nil.
 				return nil
@@ -282,8 +289,10 @@ func (fw *FileFilter) GetAllFiles() chan string {
 // Rule files that are symlinks are never read, as GetAllFiles does not return them.
 // It returns a catalog validation error (SNYK-CLI-0010) if the root itself is a symlink.
 func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
-	if err := checkNotSymlink(fw.path); err != nil {
-		return nil, err
+	if !fw.followSymlinks() {
+		if err := checkNotSymlink(fw.path); err != nil {
+			return nil, err
+		}
 	}
 
 	variant := fw.metricVariant()
