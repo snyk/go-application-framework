@@ -1,20 +1,13 @@
 package configuration
 
 import (
-	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func fileURLString(path string) string {
-	u := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(path), "/")}
-	return u.String()
-}
 
 func Test_StorageLocation_IsTheFileOfTheStorage(t *testing.T) {
 	t.Run("default_file", func(t *testing.T) {
@@ -24,8 +17,7 @@ func Test_StorageLocation_IsTheFileOfTheStorage(t *testing.T) {
 
 		location := StorageLocation(NewWithOpts(WithFiles(configFileName)))
 
-		require.NotNil(t, location)
-		assert.Equal(t, fileURLString(filepath.Join(dir, configFile)), location.String())
+		assert.Equal(t, filepath.Join(dir, configFile), location)
 	})
 
 	t.Run("pinned_file", func(t *testing.T) {
@@ -34,23 +26,11 @@ func Test_StorageLocation_IsTheFileOfTheStorage(t *testing.T) {
 
 		location := StorageLocation(NewWithOpts(WithPinnedFile(file)))
 
-		require.NotNil(t, location)
-		assert.Equal(t, fileURLString(file), location.String())
-	})
-
-	t.Run("pinned_file_in_dir_with_space", func(t *testing.T) {
-		isolateHome(t)
-		dir := filepath.Join(t.TempDir(), "with space")
-		require.NoError(t, os.Mkdir(dir, 0o700))
-
-		location := StorageLocation(NewWithOpts(WithPinnedFile(filepath.Join(dir, "profile.json"))))
-
-		require.NotNil(t, location)
-		assert.True(t, strings.HasSuffix(location.String(), "/with%20space/profile.json"), location.String())
+		assert.Equal(t, file, location)
 	})
 }
 
-func Test_StorageLocation_NilWithoutFileStorage(t *testing.T) {
+func Test_StorageLocation_EmptyWithoutFileStorage(t *testing.T) {
 	isolateHome(t)
 	captureLog(t)
 	corrupt := filepath.Join(t.TempDir(), "profile.json")
@@ -67,7 +47,7 @@ func Test_StorageLocation_NilWithoutFileStorage(t *testing.T) {
 	}
 	for name, config := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Nil(t, StorageLocation(config))
+			assert.Empty(t, StorageLocation(config))
 		})
 	}
 }
