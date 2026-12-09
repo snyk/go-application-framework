@@ -18,7 +18,7 @@ import (
 // the git index, also of a repository above the project root.
 //
 // filePath and the FileFilter's path are made absolute, resolving ".." lexically. Unless
-// configuration.FLAG_FOLLOW_SYMLINKS is true, a symlink filePath returns a catalog validation error (SNYK-CLI-0010),
+// FollowSymlinks is true, a symlink filePath returns a catalog validation error (SNYK-CLI-0010),
 // rule files that are symlinks are skipped, and a file below a symlinked folder below the boundary is not allowed.
 // The boundary and the folders above it may be symlinks, which without a project root or .git means every folder in
 // the file's path. The FileFilter's path may name the project through a symlink that filePath does not use, or the
