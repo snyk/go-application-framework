@@ -101,7 +101,7 @@ func inGitFolder(slashPath string) bool {
 		strings.Contains(slashPath, "/"+gitFolderName+"/")
 }
 
-// isSymlink covers callers that pass their own file channel, since GetAllFiles never returns symlinks. A path
+// isSymlink reports whether file is a symbolic link; paths that cannot be stat'ed return false. A path
 // that cannot be stat'ed is not reported as a symlink.
 func isSymlink(file string) bool {
 	info, err := os.Lstat(file)
