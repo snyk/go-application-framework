@@ -183,12 +183,21 @@ func TestGetAllFiles_RealRootWithTrailingSeparator(t *testing.T) {
 
 func TestFollowSymlinks(t *testing.T) {
 	opt := WithConfig(newTestConfig(map[string]bool{configuration.FLAG_FOLLOW_SYMLINKS: true}))
-	root := symlinkedRoots(t)[1].root
-	rf := NewFileFilter(root, &log.Logger, opt)
-	globs, err := rf.GetRules([]string{".gitignore"})
-	require.NoError(t, err)
-	assert.Greater(t, len(globs), 1)
-	assert.ElementsMatch(t, []string{filepath.Join(root, "secret.js"), filepath.Join(root, ".gitignore")}, drainFilteredFiles(t, rf.GetAllFiles()))
+	for _, tc := range symlinkedRoots(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			rf := NewFileFilter(tc.root, &log.Logger, opt)
+			globs, err := rf.GetRules([]string{".gitignore"})
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []string{filepath.Join(tc.root, "secret.js"), filepath.Join(tc.root, ".gitignore")}, drainFilteredFiles(t, rf.GetAllFiles()))
+			assert.ElementsMatch(t, []string{filepath.Join(tc.root, ".gitignore")}, drainFilteredFiles(t, rf.GetFilteredFiles(rf.GetAllFiles(), globs)))
+		})
+	}
+	t.Run("broken symlinked root", func(t *testing.T) {
+		broken := filepath.Join(t.TempDir(), "broken")
+		symlinkOrSkip(t, filepath.Join(t.TempDir(), "missing"), broken)
+		assert.Empty(t, drainFilteredFiles(t, NewFileFilter(broken, &log.Logger, opt).GetAllFiles()))
+		assert.Empty(t, drainFilteredFiles(t, NewFileFilter(broken+string(os.PathSeparator), &log.Logger, opt).GetAllFiles()))
+	})
 	tree := createSymlinkTree(t)
 	tf := NewFileFilter(tree, &log.Logger, opt)
 	walked := []string{filepath.Join(tree, "real.js"), filepath.Join(tree, "real-dir", "file.js"), filepath.Join(tree, "linked_vuln.js"), filepath.Join(tree, "inside-link.js"), filepath.Join(tree, "linked-dir")}
