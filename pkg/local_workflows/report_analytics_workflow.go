@@ -3,6 +3,8 @@ package localworkflows
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +26,7 @@ import (
 	"github.com/snyk/go-application-framework/internal/proxy"
 	"github.com/snyk/go-application-framework/pkg/analytics"
 	"github.com/snyk/go-application-framework/pkg/configuration"
+	"github.com/snyk/go-application-framework/pkg/configuration/profile"
 	"github.com/snyk/go-application-framework/pkg/instrumentation"
 	"github.com/snyk/go-application-framework/pkg/local_workflows/json_schemas"
 	"github.com/snyk/go-application-framework/pkg/networking"
@@ -256,6 +259,15 @@ func addPlatformConfiguration(rt *api.Runtime, config configuration.Configuratio
 	// the retry middleware makes a single attempt when the setting is below 1
 	setIfAbsent("network_request_attempts", func() any { return max(config.GetInt(middleware.ConfigurationKeyRequestAttempts), 1) })
 	setIfAbsent("extra_ca_certs", func() any { return config.GetString(configuration.ADD_TRUSTED_CA_FILE) != "" })
+	profileName := profile.Name(config)
+	setIfAbsent("profile", func() any { return profileName != "" })
+	if profileName != "" {
+		// tells profiles apart without sending the name itself
+		setIfAbsent("profile_hash", func() any {
+			sum := sha256.Sum256([]byte(profileName))
+			return hex.EncodeToString(sum[:])
+		})
+	}
 	if _, found := platformConfig["proxy"]; !found {
 		proxied, err := isProxied(config.GetString(configuration.API_URL))
 		if err != nil {

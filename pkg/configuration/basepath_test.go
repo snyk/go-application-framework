@@ -29,7 +29,10 @@ func Test_BasePath_WithoutHomeDirectory_IsAnErrorNotTheWorkingDirectory(t *testi
 	t.Setenv("USERPROFILE", "")
 
 	p, err := basePath()
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrNoHomeDirectory)
+	var wrapped interface{ Unwrap() []error }
+	require.ErrorAs(t, err, &wrapped)
+	assert.Len(t, wrapped.Unwrap(), 2, "the os.UserHomeDir error is wrapped too, not only formatted")
 	assert.Empty(t, p)
 	assert.Empty(t, determineBasePath(), `a relative "." must never be returned`)
 }
@@ -54,9 +57,11 @@ func Test_BasePath_WithRelativeHomeDirectory_IsAnErrorNotTheWorkingDirectory(t *
 
 	p, err := basePath()
 	assert.ErrorContains(t, err, "not an absolute path")
+	assert.ErrorIs(t, err, ErrNoHomeDirectory)
 	assert.Empty(t, p)
 	dir, err := DefaultStorageDir()
 	assert.ErrorContains(t, err, "not an absolute path")
+	assert.ErrorIs(t, err, ErrNoHomeDirectory)
 	assert.Empty(t, dir)
 
 	c := NewWithOpts(WithFiles("snyk"))
@@ -66,6 +71,7 @@ func Test_BasePath_WithRelativeHomeDirectory_IsAnErrorNotTheWorkingDirectory(t *
 	c.Set("org", "written-by-cli")
 	_, err = CreateConfigurationFile("snyk.json")
 	assert.ErrorContains(t, err, "not an absolute path")
+	assert.ErrorIs(t, err, ErrNoHomeDirectory)
 
 	content, err := os.ReadFile(storeFile)
 	require.NoError(t, err)
@@ -91,6 +97,10 @@ func Test_DefaultStorageDir_WithoutHomeDirectory_IsAnErrorWrappingTheCause(t *te
 	assert.ErrorContains(t, err, "configuration storage unavailable")
 	assert.ErrorContains(t, err, "home directory could not be determined")
 	assert.ErrorContains(t, err, "not defined", "the os.UserHomeDir error is wrapped; its text differs per platform")
+	assert.ErrorIs(t, err, ErrNoHomeDirectory)
+
+	_, err = CreateConfigurationFile("snyk.json")
+	assert.ErrorIs(t, err, ErrNoHomeDirectory)
 }
 
 func Test_WithFiles_WithoutHomeDirectory_IsInMemoryWithoutStorage(t *testing.T) {
