@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -110,6 +109,9 @@ type extendedViper struct {
 	pinnedFile string
 	// pinRejected is true when pinnedFile cannot name a configuration file, see validatePinnedFile.
 	pinRejected bool
+	// loadErr is the error of loadFiles, kept for CheckStorage: why the configuration has no storage although it asked
+	// for one. It wraps ErrPinnedFileUnusable or ErrNoHomeDirectory, or is nil.
+	loadErr error
 
 	// persistedKeys stores the keys that need to be persisted to storage when Set is called.
 	// Only specific keys are persisted, so viper's native functionality is not used.
@@ -153,12 +155,13 @@ func ImmutableDefaultValueFunction(defaultValue interface{}) DefaultValueFunctio
 // so nothing is read from or written to the working directory instead. os.UserHomeDir returns the HOME (or USERPROFILE)
 // variable as it is, which is why the absolute check is needed.
 func basePath() (string, error) {
+	const homeAdvice = "Set the HOME environment variable (USERPROFILE on Windows) to an absolute path, then try again."
 	homedir, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("home directory could not be determined: %w", err)
+		return "", fmt.Errorf("%w: %w. %s", ErrNoHomeDirectory, err, homeAdvice)
 	}
 	if !filepath.IsAbs(homedir) {
-		return "", fmt.Errorf("home directory could not be determined: %q is not an absolute path", homedir)
+		return "", fmt.Errorf("%w: %q is not an absolute path. %s", ErrNoHomeDirectory, homedir, homeAdvice)
 	}
 
 	return filepath.Join(homedir, ".config", "configstore"), nil
@@ -259,10 +262,11 @@ func WithFiles(files ...string) Opts {
 
 // WithPinnedFile pins the configuration to one absolute file. The file is read and written as JSON, and it is also the
 // storage, whose lock file sits next to it. A missing file is created by the first persisted write, and an empty or blank
-// file is an empty configuration. Unlike WithFiles, nothing is searched, and a problem is reported: NewWithOpts logs it
-// and gives an in-memory configuration without storage, Derive returns it. A corrupt or unreadable file is never
-// overwritten. The path is cleaned lexically but not checked for trust, so it must not come from user input such as an
-// IDE setting or a request parameter. When WithPinnedFile is given, WithFiles is ignored.
+// file is an empty configuration. Unlike WithFiles, nothing is searched, and a problem is reported: the configuration is
+// in memory without storage, NewWithError, Derive and CheckStorage return an error that matches ErrPinnedFileUnusable, and
+// NewWithOpts logs it. A corrupt or unreadable file is never overwritten. The path is cleaned lexically but not checked
+// for trust, so it must not come from user input such as an IDE setting or a request parameter. When WithPinnedFile is
+// given, WithFiles is ignored.
 func WithPinnedFile(path string) Opts {
 	return func(c Configuration) {
 		ev, ok := c.(*extendedViper)
@@ -292,6 +296,20 @@ func IsPinned(config Configuration) bool {
 	return ok && ev.pinnedFile != ""
 }
 
+// StorageLocation returns the absolute path of the file where config persists values. It is empty when config has no
+// file storage of this package: it is in memory, its pinned file could not be used, or its storage was replaced with
+// SetStorage.
+func StorageLocation(config Configuration) string {
+	if config == nil {
+		return ""
+	}
+	js, ok := config.GetStorage().(*JsonStorage)
+	if !ok || js == nil || !filepath.IsAbs(js.path) {
+		return ""
+	}
+	return js.path
+}
+
 // WithCachingEnabled can be used to enable TTL based caching. Use NoCacheExpiration to keep values cached indefinitely.
 func WithCachingEnabled(cacheDuration time.Duration) Opts {
 	return func(c Configuration) {
@@ -307,13 +325,24 @@ func WithCachingEnabled(cacheDuration time.Duration) Opts {
 	}
 }
 
-// NewWithOpts creates a new snyk configuration file with optional parameters
+// NewWithOpts creates a configuration from opts and logs the error that NewWithError returns.
 func NewWithOpts(opts ...Opts) Configuration {
-	config, err := createViperDefaultConfig(opts...)
+	config, err := NewWithError(opts...)
 	if err != nil {
 		log.Printf("configuration: continuing in memory, %v", err)
 	}
 	return config
+}
+
+// NewWithError creates a configuration like NewWithOpts and also returns why a configuration file could not be used. The error
+// matches ErrPinnedFileUnusable or ErrNoHomeDirectory. The configuration is never nil: when the error is not nil, it is
+// usable in memory, without storage.
+func NewWithError(opts ...Opts) (Configuration, error) {
+	config := newExtendedViper()
+	for _, opt := range opts {
+		opt(config)
+	}
+	return config, config.loadFiles()
 }
 
 // New creates a new snyk configuration file.
@@ -363,28 +392,22 @@ func newExtendedViper() *extendedViper {
 	return config
 }
 
-// createViperDefaultConfig applies opts and reads the files. A problem with the pinned file is returned, and the
-// configuration is then in memory.
-func createViperDefaultConfig(opts ...Opts) (*extendedViper, error) {
-	config := newExtendedViper()
-	for _, opt := range opts {
-		opt(config)
-	}
-	return config, config.loadFiles()
-}
-
 // loadFiles reads the pinned file, or else the files of WithFiles as before.
 func (ev *extendedViper) loadFiles() error {
 	if ev.pinnedFile != "" {
 		ev.configFiles = nil
-		return ev.pinFile()
+		err := ev.pinFile()
+		if err != nil {
+			err = fmt.Errorf("%w: %w", ErrPinnedFileUnusable, err)
+		}
+		ev.loadErr = err
+		return err
 	}
 	if len(ev.configFiles) > 0 {
 		ev.configType = jsonFile
-		readConfigFilesIntoViper(ev.configFiles, ev)
-	} else {
-		ev.configType = inMemory
+		return readConfigFilesIntoViper(ev.configFiles, ev)
 	}
+	ev.configType = inMemory
 	return nil
 }
 
@@ -412,7 +435,12 @@ func (ev *extendedViper) pinFile() error {
 	}
 	if err != nil {
 		ev.useMemory()
-		return fmt.Errorf("configuration file %s is not used: %w", path, err)
+		var parseErr viper.ConfigParseError
+		if errors.As(err, &parseErr) {
+			return fmt.Errorf("%s is not valid JSON: %w", path, parseErr.Unwrap())
+		}
+		// a read error names the path
+		return err
 	}
 	return nil
 }
@@ -449,16 +477,15 @@ func validatePinnedFile(path string) error {
 	return nil
 }
 
-func readConfigFilesIntoViper(files []string, config *extendedViper) {
+func readConfigFilesIntoViper(files []string, config *extendedViper) error {
 	configPath, err := basePath()
 	if err != nil {
-		// The working directory is never a source of configuration (CLI-1124), so nothing is read or stored. Values set
-		// with PersistInStorage are then kept in memory only, and are lost when the process exits. The configuration has no
-		// injected logger here, so the standard logger reports it; it is repeated for each configuration created with
-		// WithFiles. A caller that persists values must check GetStorage() == nil and report an error instead.
-		log.Printf("configuration: continuing in memory without configuration files, %v", err)
+		// The working directory is never a source of configuration, so nothing is read or stored. Values set
+		// with PersistInStorage are then kept in memory only, and are lost when the process exits. A caller that persists
+		// values must call CheckStorage, which returns err, and report an error instead.
 		config.configType = inMemory
-		return
+		config.loadErr = err
+		return err
 	}
 	config.storage = config.createFileStorage(configPath)
 
@@ -472,6 +499,7 @@ func readConfigFilesIntoViper(files []string, config *extendedViper) {
 	// read config files
 	//nolint:errcheck // breaking api change needed to fix this
 	_ = config.viper.ReadInConfig()
+	return nil
 }
 
 // Derive returns a configuration with the registrations of base, but none of its values, cache contents or storage.
@@ -485,12 +513,13 @@ func readConfigFilesIntoViper(files []string, config *extendedViper) {
 // explicit MACHINE_ID, are not visible; Set what is needed.
 //
 // Persisted keys are copied, so a Set of one of them writes to the storage of the result. Without a storage, for example
-// without WithPinnedFile, Set changes memory only; check GetStorage() != nil.
+// without WithPinnedFile, Set changes memory only; CheckStorage tells why.
 //
 // A cache enabled on base is enabled on the result, with the TTL of base, unless opts enable a cache. Values are not
 // carried over, so a cache that base has turned off with its CONFIG_CACHE_DISABLED value is enabled on the result.
 //
-// WithFiles works as in NewWithOpts. WithPinnedFile makes Derive return an error for a file that cannot be used.
+// WithFiles works as in NewWithOpts: without a home directory, the result is in memory and the reason is logged.
+// WithPinnedFile makes Derive return an error for a file that cannot be used.
 // Derive returns an error when automatic environment mode is enabled and ignored env vars are set, because
 // AutomaticEnv bypasses the ignore checks that apply when binding supported env vars.
 func Derive(base Configuration, opts ...Opts) (Configuration, error) {
@@ -509,8 +538,12 @@ func Derive(base Configuration, opts ...Opts) (Configuration, error) {
 		return nil, errors.New("cannot derive configuration: AutomaticEnv is incompatible with ignored environment variables")
 	}
 
-	if err := derived.loadFiles(); err != nil {
+	err := derived.loadFiles()
+	if errors.Is(err, ErrPinnedFileUnusable) {
 		return nil, fmt.Errorf("cannot derive configuration: %w", err)
+	}
+	if err != nil {
+		log.Printf("configuration: continuing in memory, %v", err)
 	}
 
 	// last, so that the caller's cache option wins and no cache is set up for an invalid file
@@ -650,6 +683,7 @@ func (ev *extendedViper) Clone() Configuration {
 		panic("cloned configuration is of different type")
 	}
 	evClone.ignoredEnvVars = slices.Clone(ev.ignoredEnvVars)
+	evClone.loadErr = ev.loadErr
 
 	for k, v := range ev.alternativeKeys {
 		clone.AddAlternativeKeys(k, v)
@@ -1044,7 +1078,7 @@ func (ev *extendedViper) GetStorage() Storage {
 // createFileStorage creates attempts to create a JSON file storage in the configPath.
 // If it fails, a dummy storage is returned.
 func (ev *extendedViper) createFileStorage(configPath string) Storage {
-	file := path.Join(configPath, configFile)
+	file := filepath.Join(configPath, configFile)
 	return NewJsonStorage(file, WithConfiguration(ev))
 }
 

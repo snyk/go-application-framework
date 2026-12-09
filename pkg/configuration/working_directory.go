@@ -46,3 +46,37 @@ func WorkingDirConfigFileWarning(config Configuration) string {
 
 	return ""
 }
+
+// WorkingDirConfigFile returns the absolute path of a configuration file of config that is in the working directory and
+// therefore ignored, or "" when there is none.
+func WorkingDirConfigFile(config Configuration) string {
+	workingDir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	storeDir, storeErr := basePath()
+
+	for _, name := range config.GetFiles() {
+		if name == "" {
+			continue
+		}
+		cfgFile := name + "." + configFileType
+
+		ignored := filepath.Join(workingDir, cfgFile)
+		info, statErr := os.Stat(ignored)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+
+		// in the configstore directory the working-directory file is the one that is read
+		if storeErr == nil {
+			if storeInfo, err := os.Stat(filepath.Join(storeDir, cfgFile)); err == nil && os.SameFile(info, storeInfo) {
+				continue
+			}
+		}
+
+		return ignored
+	}
+
+	return ""
+}
