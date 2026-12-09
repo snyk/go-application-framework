@@ -264,7 +264,7 @@ func WithFiles(files ...string) Opts {
 // WithPinnedFile pins the configuration to one absolute file. The file is read and written as JSON, and it is also the
 // storage, whose lock file sits next to it. A missing file is created by the first persisted write, and an empty or blank
 // file is an empty configuration. Unlike WithFiles, nothing is searched, and a problem is reported: the configuration is
-// in memory without storage, Load, Derive and CheckStorage return an error that matches ErrPinnedFileUnusable, and
+// in memory without storage, NewWithError, Derive and CheckStorage return an error that matches ErrPinnedFileUnusable, and
 // NewWithOpts logs it. A corrupt or unreadable file is never overwritten. The path is cleaned lexically but not checked
 // for trust, so it must not come from user input such as an IDE setting or a request parameter. When WithPinnedFile is
 // given, WithFiles is ignored.
@@ -330,19 +330,19 @@ func WithCachingEnabled(cacheDuration time.Duration) Opts {
 	}
 }
 
-// NewWithOpts creates a configuration from opts and logs the error that Load returns.
+// NewWithOpts creates a configuration from opts and logs the error that NewWithError returns.
 func NewWithOpts(opts ...Opts) Configuration {
-	config, err := Load(opts...)
+	config, err := NewWithError(opts...)
 	if err != nil {
 		log.Printf("configuration: continuing in memory, %v", err)
 	}
 	return config
 }
 
-// Load creates a configuration like NewWithOpts and also returns why a configuration file could not be used. The error
+// NewWithError creates a configuration like NewWithOpts and also returns why a configuration file could not be used. The error
 // matches ErrPinnedFileUnusable or ErrNoHomeDirectory. The configuration is never nil: when the error is not nil, it is
 // usable in memory, without storage.
-func Load(opts ...Opts) (Configuration, error) {
+func NewWithError(opts ...Opts) (Configuration, error) {
 	config := newExtendedViper()
 	for _, opt := range opts {
 		opt(config)

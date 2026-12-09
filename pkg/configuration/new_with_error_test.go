@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func Test_Load(t *testing.T) {
+func Test_NewWithError(t *testing.T) {
 	cases := []struct {
 		name    string
 		setup   func(t *testing.T) []Opts
@@ -66,7 +66,7 @@ func Test_Load(t *testing.T) {
 			logs := captureLog(t)
 			opts := tc.setup(t)
 
-			config, err := Load(opts...)
+			config, err := NewWithError(opts...)
 
 			require.NotNil(t, config)
 			if tc.is == nil {
@@ -78,11 +78,11 @@ func Test_Load(t *testing.T) {
 				assert.Equal(t, errors.Is(tc.is, sentinel), errors.Is(err, sentinel), "errors.Is(err, %q)", sentinel)
 			}
 			assert.Equal(t, tc.storage, config.GetStorage() != nil, "GetStorage() != nil")
-			assert.Empty(t, logs.String(), "Load logs nothing")
+			assert.Empty(t, logs.String(), "NewWithError logs nothing")
 
 			NewWithOpts(opts...)
 			if err != nil {
-				assert.Contains(t, logs.String(), err.Error(), "NewWithOpts logs the error of Load")
+				assert.Contains(t, logs.String(), err.Error(), "NewWithOpts logs the error of NewWithError")
 			}
 		})
 	}
