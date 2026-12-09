@@ -259,6 +259,14 @@ func buildScenarios(t *testing.T) []scenario {
 			ruleLines("real-dir/some-file.txt", "!symlink-to-real-dir/some-file.txt"),
 			[]string{".gitignore"}),
 		{
+			name:              "symlinked-rule-file-not-read",
+			files:             repoFiles(map[string]string{"shared/ignore": "dist/\n"}, "pkg/dist/big.js", "pkg/keep.js"),
+			links:             map[string]string{"pkg/.gitignore": "../shared/ignore"},
+			want:              []string{"pkg/dist/big.js", "pkg/keep.js", "shared/ignore"},
+			ignoreLinkEntries: true,
+			why:               "git does not read a rule file that is a symlink, so the rules it names exclude nothing",
+		},
+		{
 			name:    "tracked-file-in-ignored-dir",
 			files:   repoFiles(map[string]string{".gitignore": ruleLines("vendor/")}, "vendor/lib.go", "vendor/untracked.go", "main.go"),
 			tracked: []string{"vendor/lib.go"},
