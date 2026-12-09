@@ -164,7 +164,11 @@ func referenceMatcher(globs []string) func(path string) bool {
 	}
 	var rules []rule
 	for _, glob := range globs {
-		expr, negated := globRegexp(glob)
+		rest, exact := cutGlobMark(glob)
+		expr, negated := globRegexp(rest)
+		if exact {
+			expr = exactExpr(expr)
+		}
 		if compiled, err := regexp.Compile(expr); expr != "" && err == nil {
 			rules = append(rules, rule{compiled, negated})
 		}

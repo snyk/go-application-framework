@@ -47,10 +47,15 @@ func newScopedMatcher(globs []string) *scopedMatcher {
 
 	indexOfScope := map[string]int{}
 	for i, glob := range globs {
-		expr, negated := globRegexp(glob)
-		m.globs[i] = scopedGlob{regexp: lazyRegexp(expr), required: requiredLiterals(expr), negated: negated, scopeIndex: -1}
+		rest, exact := cutGlobMark(glob)
+		expr, negated := globRegexp(rest)
+		required := requiredLiterals(expr)
+		if exact {
+			expr = exactExpr(expr)
+		}
+		m.globs[i] = scopedGlob{regexp: lazyRegexp(expr), required: required, negated: negated, scopeIndex: -1}
 
-		scope := scopeOfGlob(glob)
+		scope := scopeOfGlob(rest)
 		if scope == "" {
 			continue
 		}

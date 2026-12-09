@@ -113,6 +113,7 @@ func TestScopedMatcher_MatchesReferenceForGeneratedGlobs(t *testing.T) {
 
 	matched := 0
 	for i := range 2000 {
+		exact := r.IntN(2) == 0 // runs the same globs through the exact path
 		var globs []string
 		for range 1 + r.IntN(6) {
 			rule := pick(names)
@@ -124,7 +125,12 @@ func TestScopedMatcher_MatchesReferenceForGeneratedGlobs(t *testing.T) {
 			case 2:
 				rule = "!" + rule
 			}
-			globs = append(globs, parseIgnoreRuleToGlobs(rule, pick(bases), defaultInvalidRules, i%2 == 0, i/2%2 == 0)...)
+			for _, glob := range parseIgnoreRuleToGlobs(rule, pick(bases), defaultInvalidRules, i%2 == 0, i/2%2 == 0) {
+				if exact {
+					glob = exactGlobPrefix + glob
+				}
+				globs = append(globs, glob)
+			}
 		}
 
 		reference := referenceMatcher(globs)
@@ -166,6 +172,19 @@ func TestScopedMatcher_MatchesEdgeGlobs(t *testing.T) {
 		}
 		for _, path := range paths {
 			assert.Equal(t, slices.Contains(tc.ignored, path), actual.MatchesPath(path), "path %q, globs %q", path, tc.globs)
+		}
+	}
+
+	// Compared with the reference only: the hand-written table above does not list these paths.
+	referencePaths := append(slices.Clone(paths), "/a/", "b", "/a/b/c")
+	exactGlobs := []string{"#exact:/a/**", "#exact:!", "#exact:#b", "#exact:", "#exact:/a/**/", "#exact:!/a/b", "#exact:\\#b", "#exact:a�b", "#exact:[ab]"}
+	for _, glob := range exactGlobs {
+		for _, globs := range [][]string{{glob}, {"/a/**", glob}} {
+			scoped := newScopedMatcher(globs)
+			reference := referenceMatcher(globs)
+			for _, path := range referencePaths {
+				assert.Equal(t, reference(path), scoped.MatchesPath(path), "path %q, globs %q", path, globs)
+			}
 		}
 	}
 }
@@ -259,5 +278,67 @@ func TestLazyRegexp_CompilesOnceForConcurrentCallers(t *testing.T) {
 	callers.Wait()
 	for _, result := range results {
 		assert.Same(t, results[0], result)
+	}
+}
+
+func TestScopedMatcher_MatchesExactGlobsOnlyTheNamedPath(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		globs   []string
+		ignored []string
+		kept    []string
+	}{
+		{
+			name:    "unanchored name",
+			globs:   []string{"#exact:foo"},
+			ignored: []string{"foo", "a/foo"},
+			kept:    []string{"foo/a", "a/foo/b", "foobar"},
+		},
+		{
+			name:    "anchored name",
+			globs:   []string{"#exact:/repo/a/b"},
+			ignored: []string{"/repo/a/b"},
+			kept:    []string{"/repo/a/b/c", "/repo/a/bc", "/other/repo/a/b"},
+		},
+		{
+			name:    "contents glob also names the folder itself",
+			globs:   []string{"#exact:/repo/a/**"},
+			ignored: []string{"/repo/a", "/repo/a/x", "/repo/a/x/y"},
+			kept:    []string{"/repo/ab/x", "/repo/b/a/x"},
+		},
+		{
+			name:    "negation re-includes only the path it names",
+			globs:   []string{"#exact:/repo/a/**", "#exact:!/repo/a/keep"},
+			ignored: []string{"/repo/a/x", "/repo/a/keep/x"},
+			kept:    []string{"/repo/a/keep"},
+		},
+		{
+			name:    "gitignore prefix outside the mark makes a comment",
+			globs:   []string{"#gitignore:#exact:foo"},
+			ignored: nil,
+			kept:    []string{"foo", "a/foo"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			matcher := newScopedMatcher(tc.globs)
+			for _, path := range tc.ignored {
+				assert.True(t, matcher.MatchesPath(path), "path %q should be ignored", path)
+			}
+			for _, path := range tc.kept {
+				assert.False(t, matcher.MatchesPath(path), "path %q should be kept", path)
+			}
+		})
+	}
+}
+
+func TestExactExpr(t *testing.T) {
+	for expr, expected := range map[string]string{
+		`^(|.*/)foo(|/.*)$`:       `^(|.*/)foo$`,
+		`^(|/)repo/a/b(|/.*)$`:    `^(|/)repo/a/b$`,
+		`^(|.*/)foo(|/.*)(|/.*)$`: `^(|.*/)foo(|/.*)$`, // "foo/**"
+		`^(|.*/)foo/(|.*)$`:       `^(|.*/)foo/$`,      // a trailing slash in a hand-written glob
+		`^(|.*/)foo$`:             `^(|.*/)foo$`,       // no tail to remove
+	} {
+		assert.Equal(t, expected, exactExpr(expr), expr)
 	}
 }

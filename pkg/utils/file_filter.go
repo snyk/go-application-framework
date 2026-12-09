@@ -411,6 +411,7 @@ type trackedFiles struct {
 type ruleMatcher struct {
 	rules     *scopedMatcher
 	negations *scopedMatcher // nil when no rule is negated
+	marked    bool           // a glob has an exact mark, see exactGlobPrefix
 }
 
 // matchEveryPath compiles to "^(|.*/)|(|/.*)$" and matches every path; "*" misses some paths with newlines.
@@ -423,8 +424,11 @@ func compileRuleMatcher(globs []string) ruleMatcher {
 	rules := newScopedMatcher(globs)
 
 	var negated []string
+	marked := false
 	for _, glob := range globs {
-		if _, isNegated := globPattern(glob); isNegated {
+		unmarked, exact := cutGlobMark(glob)
+		marked = marked || exact
+		if _, isNegated := globPattern(unmarked); isNegated {
 			negated = append(negated, glob)
 		}
 	}
@@ -434,7 +438,7 @@ func compileRuleMatcher(globs []string) ruleMatcher {
 		negations = newScopedMatcher(append([]string{matchEveryPath}, negated...))
 	}
 
-	return ruleMatcher{rules: rules, negations: negations}
+	return ruleMatcher{rules: rules, negations: negations, marked: marked}
 }
 
 // potentiallyReincluded reports whether file, inside an excluded folder, may be re-included by a negation rule.
@@ -442,7 +446,11 @@ func compileRuleMatcher(globs []string) ruleMatcher {
 //
 // go-gitignore compiled patterns always end in "(|/.*)$" or "/(|.*)$", so a non-negated pattern that
 // matches a folder also matches every path below it, and only a negation can re-include the file.
+// An exact glob does not match below the folder it names, so with any mark the full match decides.
 func (m ruleMatcher) potentiallyReincluded(file string) bool {
+	if m.marked {
+		return true
+	}
 	if strings.ContainsRune(file, '\n') {
 		// "." in the compiled patterns does not match a newline, so we can't confidently say nothing re-includes it.
 		// Leave it to the full matcher.
