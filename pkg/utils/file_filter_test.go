@@ -1346,14 +1346,11 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			expectedGlobs: []string{"#exact:/tmp/test/**/foo"},
 		},
 		{
-			// A rule with enough "../" climbs above baseDir once filepath.Join cleans it, so the
-			// base is no longer a prefix and buildGlob takes the fallback path. The base content
-			// is gone at that point, so the remaining glob wildcards must be preserved.
-			name:          "rule climbing above base uses fallback",
+			name:          "rule climbing above base matches nothing, as in git",
 			rule:          "../../../../../../foo",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"#exact:/foo"},
+			expectedGlobs: []string{},
 		},
 		{
 			name:          "base path with metacharacters uses native separator",
@@ -1421,7 +1418,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "foo/**",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"#exact:/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"#exact:/tmp/test/foo/*/**"},
 		},
 		{
 			name:          "/foo/** anchored contents, not foo itself",
@@ -1442,7 +1439,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "src/*",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"#exact:/tmp/test/**/src/*"},
+			expectedGlobs: []string{"#exact:/tmp/test/src/*"},
 		},
 		{
 			name:          "**/foo/** floating contents, not foo itself",
@@ -1463,21 +1460,98 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "!foo/**",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"#exact:!/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"#exact:!/tmp/test/foo/*/**"},
 		},
 		{
 			name:          "foo/**/ with trailing slash matches like foo/**",
 			rule:          "foo/**/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"#exact:/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"#exact:/tmp/test/foo/*/**"},
 		},
 		{
 			name:          "!foo/**/ with trailing slash re-includes like !foo/**",
 			rule:          "!foo/**/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"#exact:!/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"#exact:!/tmp/test/foo/*/**"},
+		},
+		{
+			name:          "doc/frotz with an inner slash anchors to its rule file folder",
+			rule:          "doc/frotz",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/doc/frotz"},
+		},
+		{
+			name:          "a/**/b.txt with an inner slash anchors to its rule file folder",
+			rule:          "a/**/b.txt",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/a/**/b.txt"},
+		},
+		{
+			name:          "!doc/frotz with an inner slash anchors to its rule file folder",
+			rule:          "!doc/frotz",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:!/tmp/test/doc/frotz"},
+		},
+		{
+			name:          "trailing slash is dropped before the inner slash check",
+			rule:          "doc/frotz/",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/doc/frotz"},
+		},
+		{
+			name:          "rule without an inner slash floats to any depth",
+			rule:          "frotz",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/**/frotz"},
+		},
+		{
+			name:          "glob without an inner slash floats to any depth",
+			rule:          "*.log",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/**/*.log"},
+		},
+		{
+			name:          "folder-only rule without an inner slash floats to any depth",
+			rule:          "foo/",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/**/foo"},
+		},
+		{
+			name:          "rule with a dot-dot segment matches nothing, as in git",
+			rule:          "../other/x",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "rule with a dot-dot segment in the middle matches nothing, as in git",
+			rule:          "a/../b",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "negated rule with a dot-dot segment matches nothing, as in git",
+			rule:          "!../x",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "dots inside a segment are not a dot-dot segment",
+			rule:          "a..b/c",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/a..b/c"},
 		},
 	}
 
@@ -1529,7 +1603,7 @@ func TestParseIgnoreRuleToGlobs_legacyBehavior(t *testing.T) {
 			name:          "foo/** excludes contents, not foo itself",
 			rule:          "foo/**",
 			baseDir:       "/tmp/test",
-			expectedGlobs: []string{"#exact:/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"#exact:/tmp/test/foo/*/**"},
 		},
 		{
 			name:          "/foo/** anchored contents, not foo itself",
@@ -1553,7 +1627,7 @@ func TestParseIgnoreRuleToGlobs_legacyBehavior(t *testing.T) {
 			name:          "!foo/** re-includes contents via negation",
 			rule:          "!foo/**",
 			baseDir:       "/tmp/test",
-			expectedGlobs: []string{"#exact:!/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"#exact:!/tmp/test/foo/*/**"},
 		},
 	}
 

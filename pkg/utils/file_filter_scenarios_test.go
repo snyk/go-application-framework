@@ -185,12 +185,37 @@ func ruleParsingCases() []scenario {
 			worksWithMetacharacterFixAsWell: true,
 		},
 		{
-			name:             "Anchoring of rules with an inner slash",
-			why:              "a rule with a slash inside matches relative to its rule file's folder only",
-			currentIncorrect: true, // a rule with an inner slash floats instead of anchoring to its rule file's folder
+			name:                            "Anchoring of rules with an inner slash",
+			why:                             "a rule with a slash inside matches relative to its rule file's folder only",
+			worksWithMetacharacterFixAsWell: true,
 			files: repoFiles(map[string]string{".gitignore": ruleLines("doc/frotz", "a/**/b.txt", "foo/**")},
-				"doc/frotz", "a/doc/frotz", "a/b.txt", "a/x/b.txt", "a/x/y/b.txt", "c/a/b.txt", "bar/foo/a"),
-			want: []string{".gitignore", "a/doc/frotz", "bar/foo/a", "c/a/b.txt"},
+				"doc/frotz", "a/doc/frotz", "a/b.txt", "a/x/b.txt", "a/x/y/b.txt", "c/a/b.txt", "bar/foo/a", "q/foo"),
+			want:                    []string{".gitignore", "a/doc/frotz", "bar/foo/a", "c/a/b.txt", "q/foo"},
+			wantWithoutGitSemantics: []string{".gitignore"},
+		},
+		{
+			name:                            "Anchoring in a nested rule file",
+			why:                             "a rule with a slash inside is relative to the folder of the rule file that names it",
+			worksWithMetacharacterFixAsWell: true,
+			files:                           repoFiles(map[string]string{"sub/.gitignore": ruleLines("doc/frotz")}, "sub/doc/frotz", "sub/a/doc/frotz", "doc/frotz"),
+			want:                            []string{"doc/frotz", "sub/.gitignore", "sub/a/doc/frotz"},
+			wantWithoutGitSemantics:         []string{"doc/frotz", "sub/.gitignore"},
+		},
+		{
+			name:                            "Dot-dot rule in a nested rule file matches nothing",
+			why:                             "a dot-dot segment in a rule matches nothing, as in git, so it cannot reach a sibling folder",
+			worksWithMetacharacterFixAsWell: true,
+			files:                           repoFiles(map[string]string{"sub/.gitignore": ruleLines("../other/x")}, "other/x", "sub/x"),
+			want:                            []string{"other/x", "sub/.gitignore", "sub/x"},
+		},
+		{
+			name:                            "Anchoring in .snyk and .dcignore",
+			why:                             "an inner-slash path in .snyk or .dcignore is relative to the folder of that file, as in .gitignore",
+			gitDiffers:                      true, // special .dcignore and .snyk handling
+			worksWithMetacharacterFixAsWell: true,
+			files:                           repoFiles(map[string]string{".snyk": "exclude:\n  global:\n    - src/generated/**\n", ".dcignore": ruleLines("doc/frotz")}, "src/generated/g.js", "packages/x/src/generated/g.js", "doc/frotz", "packages/x/doc/frotz"),
+			want:                            []string{".dcignore", ".snyk", "packages/x/doc/frotz", "packages/x/src/generated/g.js"},
+			wantWithoutGitSemantics:         []string{".dcignore", ".snyk"},
 		},
 	}
 }

@@ -951,12 +951,16 @@ func gitSemanticsGlobstar(rule string, gitSemantics bool) string {
 }
 
 // exactRuleGlobs returns the one glob of a rule with git semantics on. The glob names only the path the rule
-// names (see exactGlobPrefix): under baseDir if the rule starts with "/" or "**", else under any folder below it.
-// baseDir is already escaped, and escape escapes the rule text.
+// names (see exactGlobPrefix): under baseDir if the rule starts with "/" or "**" or has a slash inside, else under
+// any folder below it. baseDir is already escaped, and escape escapes the rule text.
 func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule string, escape func(string) string) []string {
 	const all = "**"
 	const slash = "/"
-	anchored := strings.HasPrefix(rule, slash) || strings.HasPrefix(rule, all)
+	// Git compares ".." literally, so such a rule matches nothing; joining would clean it and reach outside the folder.
+	if hasDotDotSegment(rule) {
+		return nil
+	}
+	anchored := strings.HasPrefix(rule, slash) || strings.HasPrefix(rule, all) || hasInnerSlash(rule)
 	rule = gitSemanticsGlobstar(strings.TrimSuffix(rule, slash), true)
 	if rule == "" || rule == slash {
 		return nil
@@ -970,6 +974,16 @@ func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule str
 		return []string{exactGlobPrefix + prefix + join(baseDir, rule)}
 	}
 	return []string{exactGlobPrefix + prefix + join(baseDir, all, rule)}
+}
+
+// hasInnerSlash reports whether a rule still contains a slash after one leading and one trailing slash are removed.
+func hasInnerSlash(rule string) bool {
+	return strings.Contains(strings.TrimSuffix(strings.TrimPrefix(rule, "/"), "/"), "/")
+}
+
+// hasDotDotSegment reports whether a path segment of the rule is exactly "..". "a..b" is an ordinary name.
+func hasDotDotSegment(rule string) bool {
+	return slices.Contains(strings.Split(rule, "/"), "..")
 }
 
 // parseIgnoreRuleToGlobsLegacy to be removed in future releases.
