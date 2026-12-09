@@ -11,6 +11,8 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
 var singleFileRuleFiles = []string{".gitignore", ".snyk"}
@@ -215,6 +217,69 @@ func TestIsFileAllowed_SkipsSymlinkedRuleFile(t *testing.T) {
 			logger := zerolog.New(zerolog.SyncWriter(&logs))
 			requireAllowedLogging(t, true, filepath.Join(root, "a.js"), &logger, option, WithMetrics(recorder))
 			requireLoggedAndCounted(t, &logs, recorder, ruleLink)
+		})
+	}
+}
+
+func TestIsFileAllowed_FollowSymlinks(t *testing.T) {
+	for _, gitSemantics := range []bool{true, false} {
+		name := "git semantics on"
+		if !gitSemantics {
+			name = "git semantics off"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := singleFileTree(t, map[string]string{
+				".git/HEAD":    "x",
+				"a.js":         "x",
+				"b.go":         "x",
+				"real/main.go": "x",
+			})
+			rules := filepath.Join(singleFileTree(t, map[string]string{"rules": "*.js\n"}), "rules")
+			symlinkOrSkip(t, rules, filepath.Join(root, ".gitignore"))
+
+			fileLink := filepath.Join(root, "link.go")
+			brokenLink := filepath.Join(root, "broken.go")
+			dirLink := filepath.Join(root, "alias")
+			symlinkOrSkip(t, "b.go", fileLink)
+			symlinkOrSkip(t, "missing.go", brokenLink)
+			symlinkOrSkip(t, "real", dirLink)
+
+			recorder := newMetricsRecorder(t)
+			var logs bytes.Buffer
+			logger := zerolog.New(zerolog.SyncWriter(&logs))
+			opt := WithConfig(newTestConfig(map[string]bool{
+				FF_FILE_FILTER_GIT_SEMANTICS:       gitSemantics,
+				configuration.FLAG_FOLLOW_SYMLINKS: true,
+			}))
+			filter := singleFileFilterLogging(&logger, opt, WithMetrics(recorder))
+
+			allowed, err := filter.IsFileAllowed(fileLink, singleFileRuleFiles, nil)
+			require.NoError(t, err)
+			assert.True(t, allowed)
+
+			allowed, err = filter.IsFileAllowed(filepath.Join(dirLink, "main.go"), singleFileRuleFiles, nil)
+			require.NoError(t, err)
+			assert.True(t, allowed)
+
+			allowed, err = filter.IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
+			require.NoError(t, err)
+			assert.False(t, allowed)
+
+			allowed, err = filter.IsFileAllowed(filepath.Join(root, "b.go"), singleFileRuleFiles, nil)
+			require.NoError(t, err)
+			assert.True(t, allowed)
+
+			allowed, err = filter.IsFileAllowed(dirLink, singleFileRuleFiles, nil)
+			require.ErrorContains(t, err, "is a directory")
+			require.ErrorContains(t, err, dirLink)
+			assert.False(t, allowed)
+
+			allowed, err = filter.IsFileAllowed(brokenLink, singleFileRuleFiles, nil)
+			require.ErrorIs(t, err, fs.ErrNotExist)
+			assert.False(t, allowed)
+
+			assert.Empty(t, logs.String())
+			assert.Empty(t, recordedMetrics(t, recorder))
 		})
 	}
 }

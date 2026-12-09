@@ -14,8 +14,9 @@ import (
 // Extra exclude patterns in globs are evaluated before default rules and ruleFiles, so later and nearer rules
 // take precedence, as with GetFilteredFiles.
 //
-// filePath is made absolute, resolving ".." lexically. A symlink returns a catalog validation error (SNYK-CLI-0010),
-// rule files that are symlinks are skipped, and a file below a symlinked folder below the boundary is not allowed.
+// filePath is made absolute, resolving ".." lexically. Unless configuration.FLAG_FOLLOW_SYMLINKS is true, a symlink
+// returns a catalog validation error (SNYK-CLI-0010), rule files that are symlinks are skipped, and a file below a
+// symlinked folder below the boundary is not allowed.
 // The boundary and the folders above it may be symlinks, which without a .git means every folder in the file's path.
 // Skipped symlinks are logged and counted by WithMetrics on every call. It returns an error if filePath is empty,
 // cannot be stat'ed, or is a directory, or if a rule file cannot be read.
@@ -28,11 +29,15 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 	if err != nil {
 		return false, err
 	}
-	if err = checkNotSymlink(file); err != nil {
+	followSymlinks := fw.followSymlinks()
+	stat := os.Lstat
+	if followSymlinks {
+		stat = os.Stat
+	} else if err = checkNotSymlink(file); err != nil {
 		fw.reportSkippedSymlink(file)
 		return false, err
 	}
-	info, err := os.Lstat(file)
+	info, err := stat(file)
 	if err != nil {
 		return false, err
 	}
@@ -40,17 +45,35 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 		return false, fmt.Errorf("%s is a directory, not a file", filePath)
 	}
 	root, dirs := ruleFolders(filepath.Dir(file))
-	rootIndex, names := slices.Index(dirs, root), slices.Sorted(slices.Values(ruleFiles))
+	ruleFilePaths, ok := fw.collectRuleFiles(dirs, slices.Index(dirs, root), ruleFiles, followSymlinks)
+	if !ok {
+		return false, nil
+	}
+	fileRules, err := fw.buildGlobs(ruleFilePaths)
+	if err != nil {
+		return false, err
+	}
+	return !fw.newFolderExclusions(root, slices.Concat(globs, fw.defaultRules, fileRules)).isExcluded(file), nil
+}
+
+// collectRuleFiles gathers readable rule files across dirs. It returns ok=false when followSymlinks is false
+// and a folder below the boundary is a symlink.
+func (fw *FileFilter) collectRuleFiles(dirs []string, rootIndex int, ruleFiles []string, followSymlinks bool) ([]string, bool) {
+	stat := os.Lstat
+	if followSymlinks {
+		stat = os.Stat
+	}
+	names := slices.Sorted(slices.Values(ruleFiles))
 	names = slices.DeleteFunc(names, func(name string) bool { return filepath.Base(name) != name })
 	var ruleFilePaths []string
 	for i, dir := range dirs {
-		if i > rootIndex && isSymlink(dir) {
+		if !followSymlinks && i > rootIndex && isSymlink(dir) {
 			fw.reportSkippedSymlink(dir)
-			return false, nil
+			return nil, false
 		}
 		for _, name := range names {
 			candidate := filepath.Join(dir, name)
-			ruleInfo, statErr := os.Lstat(candidate)
+			ruleInfo, statErr := stat(candidate)
 			if statErr != nil {
 				continue
 			}
@@ -62,11 +85,7 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 			}
 		}
 	}
-	fileRules, err := fw.buildGlobs(ruleFilePaths)
-	if err != nil {
-		return false, err
-	}
-	return !fw.newFolderExclusions(root, slices.Concat(globs, fw.defaultRules, fileRules)).isExcluded(file), nil
+	return ruleFilePaths, true
 }
 
 // ruleFolders returns the folder that bounds the rules of dir, which is the folder containing .git, and the folders
