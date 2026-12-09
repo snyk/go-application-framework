@@ -422,11 +422,11 @@ func buildScenarios(t *testing.T) []scenario {
 			why:                     "src/sub stays excluded by *, so git never looks inside it for !*.js",
 		},
 		{
-			name:             "globstar-rule-with-trailing-slash",
-			files:            repoFiles(map[string]string{".gitignore": ruleLines("foo/**/")}, "q/foo", "foo/a", "foo/sub/b.js"),
-			want:             []string{".gitignore", "foo/a", "q/foo"},
-			currentIncorrect: true, // foo/*/** also matches the file foo/a, like a rule ending in a slash matches files
-			why:              "the trailing slash makes foo/** match folders only, so folders inside foo are excluded and the file foo/a is kept",
+			name:                    "globstar-rule-with-trailing-slash",
+			files:                   repoFiles(map[string]string{".gitignore": ruleLines("foo/**/")}, "q/foo", "foo/a", "foo/sub/b.js"),
+			want:                    []string{".gitignore", "foo/a", "q/foo"},
+			wantWithoutGitSemantics: []string{".gitignore", "q/foo"},
+			why:                     "the trailing slash makes foo/** match folders only, so folders inside foo are excluded and the file foo/a is kept",
 		},
 		{
 			name:                    "negation-without-slash",
@@ -479,26 +479,51 @@ func buildScenarios(t *testing.T) []scenario {
 
 		// Section 2: known gaps of today's implementation.
 		{
-			name:             "dir-only-rule-file-named-like-rule",
-			currentIncorrect: true, // a rule ending in a slash also matches files
-			files:            repoFiles(map[string]string{".gitignore": ruleLines("foo/")}, "foo", "sub/foo/x", "other/foo"),
-			want:             []string{".gitignore", "foo", "other/foo"},
-			why:              "a rule ending in a slash matches folders only, never a file of that name",
+			name:                    "dir-only-rule-file-named-like-rule",
+			files:                   repoFiles(map[string]string{".gitignore": ruleLines("foo/")}, "foo", "sub/foo/x", "other/foo"),
+			want:                    []string{".gitignore", "foo", "other/foo"},
+			wantWithoutGitSemantics: []string{".gitignore"},
+			why:                     "a rule ending in a slash matches folders only, never a file of that name",
 		},
 		{
-			name:             "dir-only-rule-allowlist",
-			currentIncorrect: true, // "!*/" re-includes files, not only folders
-			files: repoFiles(map[string]string{".gitignore": ruleLines("*", "!*/", "!keep.txt")},
-				"keep.txt", "sub/keep.txt", "sub/other.txt", "other.txt"),
-			want: []string{"keep.txt", "sub/keep.txt"},
-			why:  "!*/ re-includes folders only, so only keep.txt files are sent",
+			name:  "dir-only-rule-allowlist",
+			files: repoFiles(map[string]string{".gitignore": ruleLines("*", "!*/", "!keep.txt")}, "keep.txt", "sub/keep.txt", "sub/other.txt", "other.txt"),
+			// No git templates and the files ref format, so the .git folder content does not depend on the installed git.
+			gitEnv:                  []string{"GIT_TEMPLATE_DIR=", "GIT_DEFAULT_REF_FORMAT=files"},
+			want:                    []string{"keep.txt", "sub/keep.txt"},
+			wantWithoutGitSemantics: []string{".git/HEAD", ".git/config", ".gitignore", "keep.txt", "other.txt", "sub/keep.txt", "sub/other.txt"},
+			why:                     "!*/ re-includes folders only, so only keep.txt files are sent",
 		},
 		{
-			name:             "never-include-git-dir",
-			currentIncorrect: true, // .git/ is never returned, but the allowlist depends on dir-only-rule-allowlist (for "!*/").
-			files:            repoFiles(map[string]string{".gitignore": ruleLines("*", "!*/", "!keep.txt")}, "keep.txt", "other.txt"),
-			want:             []string{"keep.txt"},
-			why:              "nothing under .git/ is returned, whatever the other rules say",
+			name: "never-include-git-dir",
+			// No git templates and the files ref format, so the .git folder content does not depend on the installed git.
+			gitEnv:                  []string{"GIT_TEMPLATE_DIR=", "GIT_DEFAULT_REF_FORMAT=files"},
+			files:                   repoFiles(map[string]string{".gitignore": ruleLines("*", "!*/", "!keep.txt")}, "keep.txt", "other.txt"),
+			want:                    []string{"keep.txt"},
+			wantWithoutGitSemantics: []string{".git/HEAD", ".git/config", ".gitignore", "keep.txt", "other.txt"},
+			why:                     "nothing under .git/ is returned, whatever the other rules say",
+		},
+		{
+			name:                    "dir-only-rule-then-folder-negation",
+			files:                   repoFiles(map[string]string{".gitignore": ruleLines("*/", "!src/")}, "src/a.js", "top.js"),
+			want:                    []string{".gitignore", "src/a.js", "top.js"},
+			wantWithoutGitSemantics: []string{"src/a.js"},
+			why:                     "*/ excludes folders only, and !src/ re-includes the folder src, so src/a.js is kept",
+		},
+		{
+			name: "allowlist-nested-negation",
+			// No git templates and the files ref format, so the .git folder content does not depend on the installed git.
+			gitEnv:                  []string{"GIT_TEMPLATE_DIR=", "GIT_DEFAULT_REF_FORMAT=files"},
+			files:                   repoFiles(map[string]string{".gitignore": ruleLines("*", "!*/", "!a/keep")}, "a/keep", "a/other", "b/x", "top.txt"),
+			want:                    []string{"a/keep"},
+			wantWithoutGitSemantics: []string{".git/HEAD", ".git/config", ".gitignore", "a/keep", "a/other", "b/x", "top.txt"},
+			why:                     "!*/ re-includes folders only, and !a/keep re-includes the one file it names",
+		},
+		{
+			name:  "folder-only-rule-with-trailing-space",
+			files: repoFiles(map[string]string{".gitignore": "foo/ \n"}, "foo", "other/foo", "sub/foo/x"),
+			want:  []string{".gitignore", "foo", "other/foo"},
+			why:   "git drops the trailing space, so foo/ matches folders named foo and keeps the file foo",
 		},
 		{
 			name:             "unreadable-entry-is-not-silent",

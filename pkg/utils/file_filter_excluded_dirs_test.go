@@ -135,12 +135,11 @@ func TestFileFilter_ReIncludeBelowExcludedFolder(t *testing.T) {
 			wantMain:   []string{".gitignore", "keep.txt", "node_modules/.pnpm/pkg-0/file-0.js", "node_modules/keep.js", "sub/keep.txt"},
 		},
 		{
-			// git keeps foo because foo/ matches folders only. With git semantics on, wantGit drops it: the trimmed rule
-			// foo/ also matches the file, as it does without the trailing space.
+			// git drops the trailing space, so foo/ matches only folders: the file foo is kept, sub/foo is excluded.
 			name:       "foo/ with a trailing space and a file named foo",
 			rules:      "foo/ \n",
 			extraFiles: map[string]string{"foo": "x", "sub/foo/x": "x"},
-			wantGit:    []string{".gitignore", "keep.txt", "node_modules/.pnpm/pkg-0/file-0.js", "node_modules/keep.js", "sub/keep.txt"},
+			wantGit:    []string{".gitignore", "foo", "keep.txt", "node_modules/.pnpm/pkg-0/file-0.js", "node_modules/keep.js", "sub/keep.txt"},
 			wantMain:   []string{".gitignore", "foo", "keep.txt", "node_modules/.pnpm/pkg-0/file-0.js", "node_modules/keep.js", "sub/keep.txt"},
 		},
 		{

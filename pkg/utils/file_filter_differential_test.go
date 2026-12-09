@@ -127,6 +127,42 @@ func TestGetFilteredFiles_MatchesReference(t *testing.T) {
 			},
 		},
 		{
+			name: "folder-only rule and a file named like it",
+			files: map[string]string{
+				".gitignore": "foo/\n",
+				"foo":        "x",
+				"other/foo":  "x",
+				"sub/foo/x":  "x",
+			},
+		},
+		{
+			name: "folder-only rule and a tracked file named like it",
+			files: map[string]string{
+				".gitignore": "foo/\n",
+				"foo":        "x",
+				"sub/foo/x":  "x",
+			},
+			tracked: []string{"foo"},
+		},
+		{
+			name: "folder allowlist keeps only the files a negation names",
+			files: map[string]string{
+				".gitignore":    "*\n!*/\n!keep.txt\n",
+				"keep.txt":      "x",
+				"sub/keep.txt":  "x",
+				"sub/other.txt": "x",
+				"other.txt":     "x",
+			},
+		},
+		{
+			name: "folder-only rule then folder negation",
+			files: map[string]string{
+				".gitignore": "*/\n!src/\n",
+				"src/a.js":   "x",
+				"top.js":     "x",
+			},
+		},
+		{
 			name: "contents glob then re-include",
 			files: map[string]string{
 				".gitignore":  "X/**\n!X/keep\n",
@@ -273,7 +309,7 @@ func TestGetFilteredFiles_MatchesReferenceOnRandomTrees(t *testing.T) {
 	t.Parallel()
 	folderNames := []string{"node_modules", "dist", "src", "a", "X", "keep", "a(b)", "ab"}
 	fileNames := []string{"a.js", "keep.js", "b.log", "c.tmp", "keep", "x.config.js"}
-	ruleLines := []string{"node_modules/", "dist/", "*.log", "!keep.js", "!*.log", "X/**", "!X/keep", "!node_modules/", "/a", "!keep", "**/dist/**", "*.tmp", "!a/keep.js", "ab/", "!src", "src/*", "!a/"}
+	ruleLines := []string{"node_modules/", "dist/", "*.log", "!keep.js", "!*.log", "X/**", "!X/keep", "!node_modules/", "/a", "!keep", "**/dist/**", "*.tmp", "!a/keep.js", "ab/", "!src", "src/*", "!a/", "keep/", "!*/", "a.js/"}
 
 	// every tree has its own seed, so a failing tree can be rebuilt from its index
 	randomTree := func(seed uint64) map[string]string {
@@ -426,6 +462,9 @@ func TestCompileRuleMatcher_detectsNegationsLikeTheLibrary(t *testing.T) {
 		{line: gitIgnoreGlobPrefix + "!a", negated: false},
 		{line: "#exact:!a", negated: true},
 		{line: "#exact:a", negated: false},
+		{line: "#folder:!a", negated: true},
+		{line: "#folder:a", negated: false},
+		{line: gitIgnoreGlobPrefix + "#folder:!a", negated: false},
 		{line: gitIgnoreGlobPrefix + "#exact:!a", negated: false},
 	} {
 		t.Run(fmt.Sprintf("%q", test.line), func(t *testing.T) {
@@ -434,32 +473,71 @@ func TestCompileRuleMatcher_detectsNegationsLikeTheLibrary(t *testing.T) {
 	}
 }
 
-// TestGetFilteredFiles_MatchesReferenceForExactGlobs uses hand-written #exact: globs. Marks count with the flag off
-// too, so a folder that an exact glob names must not exclude the files below it.
-func TestGetFilteredFiles_MatchesReferenceForExactGlobs(t *testing.T) {
-	root := t.TempDir()
-	for _, path := range []string{"foo", "a/foo/c.js", "foo2/d.js", "src/x.js", "build/out.js", "build/sub/y.js"} {
-		createFileInPath(t, filepath.Join(root, path), []byte("x"))
+// keptPaths returns the slash-separated paths under root that the filter keeps for rules, with the flags set.
+func keptPaths(t *testing.T, root string, flags map[string]bool, rules []string) []string {
+	t.Helper()
+	fileFilter := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(flags)))
+	files := drainFilteredFiles(t, fileFilter.GetAllFiles())
+	kept := drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(files), rules))
+	var relative []string
+	for _, file := range kept {
+		rel, err := filepath.Rel(root, file)
+		require.NoError(t, err)
+		relative = append(relative, filepath.ToSlash(rel))
 	}
-	rules := []string{"#exact:foo", "#exact:build", "#exact:!build/sub"}
+	return relative
+}
 
-	for _, combination := range differentialFlagCombinations {
-		t.Run(combination.name, func(t *testing.T) {
-			assertMatchesReference(t, root, combination.flags, rules...)
+// TestGetFilteredFiles_MatchesReferenceForMarkedGlobs uses hand-written #exact: and #folder: globs. Each case checks
+// the differential result under every flag combination, then the kept paths under the case's own flags.
+func TestGetFilteredFiles_MatchesReferenceForMarkedGlobs(t *testing.T) {
+	flagsOff := map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: false, FF_FILE_FILTER_METACHARACTER_FIX: false, FF_FILE_FILTER_GIT_SEMANTICS: false}
+	flagsGitOn := map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: false, FF_FILE_FILTER_METACHARACTER_FIX: false, FF_FILE_FILTER_GIT_SEMANTICS: true}
+
+	cases := []struct {
+		name  string
+		paths []string
+		rules []string
+		flags map[string]bool
+		want  []string
+	}{
+		{
+			name:  "exact globs with the flag off keep files below an exact folder",
+			paths: []string{"foo", "a/foo/c.js", "foo2/d.js", "src/x.js", "build/out.js", "build/sub/y.js"},
+			rules: []string{"#exact:foo", "#exact:build", "#exact:!build/sub"},
+			flags: flagsOff,
+			want:  []string{"a/foo/c.js", "foo2/d.js", "src/x.js", "build/out.js", "build/sub/y.js"},
+		},
+		{
+			name:  "folder globs with the flag off keep every file",
+			paths: []string{"foo", "a/foo/c.js", "build/out.js", "build/sub/y.js", "src/x.js"},
+			rules: []string{"#folder:foo", "#folder:build", "#folder:!build/sub"},
+			flags: flagsOff,
+			want:  []string{"foo", "a/foo/c.js", "build/out.js", "build/sub/y.js", "src/x.js"},
+		},
+		{
+			name:  "folder globs with git semantics drop the folders and keep a file named foo",
+			paths: []string{"foo", "a/foo/c.js", "build/out.js", "build/sub/y.js", "src/x.js"},
+			rules: []string{"#folder:foo", "#folder:build", "#folder:!build/sub"},
+			flags: flagsGitOn,
+			want:  []string{"foo", "src/x.js"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, path := range tc.paths {
+				createFileInPath(t, filepath.Join(root, path), []byte("x"))
+			}
+
+			for _, combination := range differentialFlagCombinations {
+				t.Run(combination.name, func(t *testing.T) {
+					assertMatchesReference(t, root, combination.flags, tc.rules...)
+				})
+			}
+
+			assert.ElementsMatch(t, tc.want, keptPaths(t, root, tc.flags, tc.rules))
 		})
 	}
-
-	t.Run("flag off keeps files below an exact folder", func(t *testing.T) {
-		flags := map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: false, FF_FILE_FILTER_METACHARACTER_FIX: false, FF_FILE_FILTER_GIT_SEMANTICS: false}
-		fileFilter := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(flags)))
-		files := drainFilteredFiles(t, fileFilter.GetAllFiles())
-		kept := drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(files), rules))
-		var relative []string
-		for _, file := range kept {
-			rel, err := filepath.Rel(root, file)
-			require.NoError(t, err)
-			relative = append(relative, filepath.ToSlash(rel))
-		}
-		assert.ElementsMatch(t, []string{"a/foo/c.js", "foo2/d.js", "src/x.js", "build/out.js", "build/sub/y.js"}, relative)
-	})
 }

@@ -31,7 +31,8 @@ type scopedGlob struct {
 	regexp     func() *regexp.Regexp // nil result when go-gitignore drops the glob
 	required   []string              // literals that every path the glob matches contains
 	negated    bool
-	scopeIndex int // index into scopes, -1 when the glob can match any path
+	folderOnly bool // matches folders only, see folderGlobPrefix
+	scopeIndex int  // index into scopes, -1 when the glob can match any path
 }
 
 // literalPrefixTerminators lists the characters that end the literal prefix of a glob, i.e. the part that
@@ -47,13 +48,13 @@ func newScopedMatcher(globs []string) *scopedMatcher {
 
 	indexOfScope := map[string]int{}
 	for i, glob := range globs {
-		rest, exact := cutGlobMark(glob)
+		rest, exact, folderOnly := cutGlobMark(glob)
 		expr, negated := globRegexp(rest)
 		required := requiredLiterals(expr)
 		if exact {
 			expr = exactExpr(expr)
 		}
-		m.globs[i] = scopedGlob{regexp: lazyRegexp(expr), required: required, negated: negated, scopeIndex: -1}
+		m.globs[i] = scopedGlob{regexp: lazyRegexp(expr), required: required, negated: negated, folderOnly: folderOnly, scopeIndex: -1}
 
 		scope := scopeOfGlob(rest)
 		if scope == "" {
@@ -113,13 +114,21 @@ func scopeOfGlob(glob string) string {
 	return scope
 }
 
-func (m *scopedMatcher) MatchesPath(filePath string) bool {
+func (m *scopedMatcher) MatchesPath(filePath string) bool { return m.matches(filePath, false) }
+
+// MatchesFolder reports whether the globs ignore filePath as a folder. Folder-only globs match only here.
+func (m *scopedMatcher) MatchesFolder(filePath string) bool { return m.matches(filePath, true) }
+
+func (m *scopedMatcher) matches(filePath string, isFolder bool) bool {
 	slashPath := filepath.ToSlash(filePath)
 	dir, _ := path.Split(slashPath)
 	globs := m.globsFor(dir)
 	// go-gitignore's result is decided by the last glob that matches the path.
 	for i := len(globs) - 1; i >= 0; i-- {
 		glob := globs[i]
+		if glob.folderOnly && !isFolder {
+			continue
+		}
 		if glob.matches(slashPath) {
 			return !glob.negated
 		}
