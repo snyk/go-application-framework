@@ -133,6 +133,7 @@ func Test_WithPinnedFile_CorruptFileIsNotUsedNorOverwritten(t *testing.T) {
 
 	_, err = Derive(NewWithOpts(), WithPinnedFile(file))
 	assert.ErrorContains(t, err, "invalid character")
+	assert.ErrorIs(t, err, ErrPinnedFileUnusable)
 }
 
 func Test_WithPinnedFile_UnreadableFileIsNotUsed(t *testing.T) {
@@ -177,6 +178,7 @@ func Test_WithPinnedFile_InvalidPathsGiveReasons(t *testing.T) {
 
 			_, err := Derive(NewWithOpts(), WithPinnedFile(tc.path))
 			assert.ErrorContains(t, err, tc.reason)
+			assert.ErrorIs(t, err, ErrPinnedFileUnusable)
 		})
 	}
 }
