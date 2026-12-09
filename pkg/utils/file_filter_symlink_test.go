@@ -3,7 +3,6 @@ package utils
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,17 +15,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/snyk/go-application-framework/internal/metrics"
-	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
-func symlinkOrSkip(t *testing.T, target, link string) {
+func createSymlink(t *testing.T, target, link string) {
 	t.Helper()
-	if err := os.Symlink(target, link); err != nil {
-		if errors.Is(err, errWindowsPrivilegeNotHeld) {
-			t.Skip("creating symlinks on Windows needs Developer Mode or administrator rights")
-		}
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.Symlink(target, link), "creating symlinks on Windows needs Developer Mode or administrator rights")
 }
 
 // createSymlinkTree creates real.js and real-dir/file.js below root, plus a link to a file outside
@@ -39,9 +32,9 @@ func createSymlinkTree(t *testing.T) string {
 	createFileInPath(t, filepath.Join(root, "real.js"), []byte("x"))
 	createFileInPath(t, filepath.Join(root, "real-dir", "file.js"), []byte("x"))
 	createFileInPath(t, filepath.Join(outside, "vuln.js"), []byte("x"))
-	symlinkOrSkip(t, filepath.Join(outside, "vuln.js"), filepath.Join(root, "linked_vuln.js"))
-	symlinkOrSkip(t, "real.js", filepath.Join(root, "inside-link.js"))
-	symlinkOrSkip(t, "real-dir", filepath.Join(root, "linked-dir"))
+	createSymlink(t, filepath.Join(outside, "vuln.js"), filepath.Join(root, "linked_vuln.js"))
+	createSymlink(t, "real.js", filepath.Join(root, "inside-link.js"))
+	createSymlink(t, "real-dir", filepath.Join(root, "linked-dir"))
 
 	return root
 }
@@ -130,7 +123,7 @@ func TestGetRules_IgnoresSymlinkedRuleFile(t *testing.T) {
 			root := t.TempDir()
 			rules := filepath.Join(t.TempDir(), "rules")
 			createFileInPath(t, rules, []byte("*.js\n"))
-			symlinkOrSkip(t, rules, filepath.Join(root, ".gitignore"))
+			createSymlink(t, rules, filepath.Join(root, ".gitignore"))
 			createFileInPath(t, filepath.Join(root, "a.js"), []byte("x"))
 			recorder := newMetricsRecorder(t)
 			var logs bytes.Buffer
@@ -152,7 +145,7 @@ func TestGetFilteredFiles_ExcludesSymlinks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := createSymlinkTree(t)
 			createFileInPath(t, filepath.Join(root, "real-dir", "nested", "deep.js"), []byte("x"))
-			symlinkOrSkip(t, "nested", filepath.Join(root, "real-dir", "nested-link"))
+			createSymlink(t, "nested", filepath.Join(root, "real-dir", "nested-link"))
 			recorder := newMetricsRecorder(t)
 			var logs bytes.Buffer
 			logger := zerolog.New(zerolog.SyncWriter(&logs))
@@ -225,7 +218,7 @@ func symlinkedRoots(t *testing.T) []struct{ name, root string } {
 	createFileInPath(t, filepath.Join(target, "secret.js"), []byte("x"))
 	createFileInPath(t, filepath.Join(target, ".gitignore"), []byte("*.js\n"))
 	link := filepath.Join(dir, "link")
-	symlinkOrSkip(t, target, link)
+	createSymlink(t, target, link)
 	return []struct{ name, root string }{
 		{name: "symlinked root", root: link},
 		{name: "symlinked root with trailing separator", root: link + string(os.PathSeparator)},
@@ -316,11 +309,10 @@ func TestGetAllFiles_RealRootWithTrailingSeparator(t *testing.T) {
 }
 
 func TestFollowSymlinks(t *testing.T) {
-	opt := WithConfig(newTestConfig(map[string]bool{configuration.FLAG_FOLLOW_SYMLINKS: true}))
+	opt := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: true}))
 	recorder := newMetricsRecorder(t)
 	var logs bytes.Buffer
 	logger := zerolog.New(zerolog.SyncWriter(&logs))
-
 	for _, tc := range symlinkedRoots(t) {
 		t.Run(tc.name, func(t *testing.T) {
 			rf := NewFileFilter(tc.root, &logger, opt, WithMetrics(recorder))
@@ -332,15 +324,15 @@ func TestFollowSymlinks(t *testing.T) {
 	}
 	t.Run("broken symlinked root", func(t *testing.T) {
 		broken := filepath.Join(t.TempDir(), "broken")
-		symlinkOrSkip(t, filepath.Join(t.TempDir(), "missing"), broken)
+		createSymlink(t, filepath.Join(t.TempDir(), "missing"), broken)
 		assert.Empty(t, drainFilteredFiles(t, NewFileFilter(broken, &log.Logger, opt).GetAllFiles()))
 		assert.Empty(t, drainFilteredFiles(t, NewFileFilter(broken+string(os.PathSeparator), &log.Logger, opt).GetAllFiles()))
 	})
 	t.Run("symlink cycle at root", func(t *testing.T) {
 		dir := t.TempDir()
 		a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
-		symlinkOrSkip(t, b, a)
-		symlinkOrSkip(t, a, b)
+		createSymlink(t, b, a)
+		createSymlink(t, a, b)
 		assert.Empty(t, drainFilteredFiles(t, NewFileFilter(a, &log.Logger, opt).GetAllFiles()))
 		assert.Empty(t, drainFilteredFiles(t, NewFileFilter(a+string(os.PathSeparator), &log.Logger, opt).GetAllFiles()))
 	})
@@ -348,7 +340,7 @@ func TestFollowSymlinks(t *testing.T) {
 		root := t.TempDir()
 		rules := filepath.Join(t.TempDir(), "rules")
 		createFileInPath(t, rules, []byte("*.js\n"))
-		symlinkOrSkip(t, rules, filepath.Join(root, ".gitignore"))
+		createSymlink(t, rules, filepath.Join(root, ".gitignore"))
 		createFileInPath(t, filepath.Join(root, "a.js"), []byte("x"))
 		rf := NewFileFilter(root, &log.Logger, opt)
 
@@ -363,36 +355,10 @@ func TestFollowSymlinks(t *testing.T) {
 	filtered := append(walked, filepath.Join(tree, "linked-dir", "file.js"))
 	assert.ElementsMatch(t, filtered, drainFilteredFiles(t, tf.GetFilteredFiles(filesChannel(filtered), []string{"**/.git/**"})))
 
-	t.Run("feature flag enables following symlinks", func(t *testing.T) {
-		ffOpt := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: true}))
-		_, err := NewFileFilter(symlinkedRoots(t)[0].root, &logger, ffOpt, WithMetrics(recorder)).GetRules([]string{".gitignore"})
-		require.NoError(t, err)
-	})
-
 	assert.Empty(t, logs.String())
 	recorded := recordedMetrics(t, recorder)
 	require.NotEmpty(t, recorded)
 	for _, m := range recorded {
 		assert.Zero(t, m.ints[metricSkippedSymlinkCount])
-	}
-}
-
-func TestFollowSymlinks_ConfigPrecedence(t *testing.T) {
-	tests := []struct {
-		name string
-		cfg  configuration.Configuration
-		want bool
-	}{
-		{name: "nil config", cfg: nil, want: false},
-		{name: "nothing set", cfg: configuration.NewWithOpts(), want: false},
-		{name: "feature flag true with no CLI flag", cfg: newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: true}), want: true},
-		{name: "CLI false beats feature flag true", cfg: newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: true, configuration.FLAG_FOLLOW_SYMLINKS: false}), want: false},
-		{name: "CLI true beats feature flag false", cfg: newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: false, configuration.FLAG_FOLLOW_SYMLINKS: true}), want: true},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, FollowSymlinks(tc.cfg))
-		})
 	}
 }
