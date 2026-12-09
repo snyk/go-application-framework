@@ -17,13 +17,14 @@ import (
 // rules take precedence, as with GetFilteredFiles. With FF_GITIGNORE_RESPECT_TRACKED_FILES, .gitignore rules read
 // the git index, also of a repository above the project root.
 //
-// filePath and the FileFilter's path are made absolute, resolving ".." lexically. A symlink filePath returns a
-// catalog validation error (SNYK-CLI-0010), rule files that are symlinks are skipped, and a file below a symlinked
-// folder below the boundary is not allowed. The boundary and the folders above it may be symlinks, which without a
-// project root or .git means every folder in the file's path. The FileFilter's path may name the project through a
-// symlink that filePath does not use, or the other way round, as long as both name the same folder. Skipped symlinks
-// are logged and counted by WithMetrics on every call. It returns an error if filePath is empty, cannot be stat'ed,
-// is a directory, or is not inside the FileFilter's path, or if a rule file cannot be read.
+// filePath and the FileFilter's path are made absolute, resolving ".." lexically. Unless
+// configuration.FLAG_FOLLOW_SYMLINKS is true, a symlink filePath returns a catalog validation error (SNYK-CLI-0010),
+// rule files that are symlinks are skipped, and a file below a symlinked folder below the boundary is not allowed.
+// The boundary and the folders above it may be symlinks, which without a project root or .git means every folder in
+// the file's path. The FileFilter's path may name the project through a symlink that filePath does not use, or the
+// other way round, as long as both name the same folder. Skipped symlinks are logged and counted by WithMetrics on
+// every call. It returns an error if filePath is empty, cannot be stat'ed, is a directory, or is not inside the
+// FileFilter's path, or if a rule file cannot be read.
 func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs []string) (bool, error) {
 	if filePath == "" {
 		return false, fmt.Errorf("file path must not be empty")
@@ -33,11 +34,15 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 	if err != nil {
 		return false, err
 	}
-	if err = checkNotSymlink(file); err != nil {
+	followSymlinks := fw.followSymlinks()
+	stat := os.Lstat
+	if followSymlinks {
+		stat = os.Stat
+	} else if err = checkNotSymlink(file); err != nil {
 		fw.reportSkippedSymlink(file)
 		return false, err
 	}
-	info, err := os.Lstat(file)
+	info, err := stat(file)
 	if err != nil {
 		return false, err
 	}
@@ -49,17 +54,35 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 		return false, err
 	}
 	root, dirs := ruleFolders(filepath.Dir(file), projectRoot)
-	rootIndex, names := slices.Index(dirs, root), slices.Sorted(slices.Values(ruleFiles))
+	ruleFilePaths, ok := fw.collectRuleFiles(dirs, slices.Index(dirs, root), ruleFiles, followSymlinks)
+	if !ok {
+		return false, nil
+	}
+	fileRules, err := fw.buildGlobs(ruleFilePaths)
+	if err != nil {
+		return false, err
+	}
+	return !fw.newFolderExclusions(root, slices.Concat(globs, fw.defaultRules, fileRules)).isExcluded(file), nil
+}
+
+// collectRuleFiles gathers readable rule files across dirs. It returns ok=false when followSymlinks is false
+// and a folder below the boundary is a symlink.
+func (fw *FileFilter) collectRuleFiles(dirs []string, rootIndex int, ruleFiles []string, followSymlinks bool) ([]string, bool) {
+	stat := os.Lstat
+	if followSymlinks {
+		stat = os.Stat
+	}
+	names := slices.Sorted(slices.Values(ruleFiles))
 	names = slices.DeleteFunc(names, func(name string) bool { return filepath.Base(name) != name })
 	var ruleFilePaths []string
 	for i, dir := range dirs {
-		if i > rootIndex && isSymlink(dir) {
+		if !followSymlinks && i > rootIndex && isSymlink(dir) {
 			fw.reportSkippedSymlink(dir)
-			return false, nil
+			return nil, false
 		}
 		for _, name := range names {
 			candidate := filepath.Join(dir, name)
-			ruleInfo, statErr := os.Lstat(candidate)
+			ruleInfo, statErr := stat(candidate)
 			if statErr != nil {
 				continue
 			}
@@ -71,11 +94,7 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 			}
 		}
 	}
-	fileRules, err := fw.buildGlobs(ruleFilePaths)
-	if err != nil {
-		return false, err
-	}
-	return !fw.newFolderExclusions(root, slices.Concat(globs, fw.defaultRules, fileRules)).isExcluded(file), nil
+	return ruleFilePaths, true
 }
 
 // absProjectRoot returns projectRoot made absolute, or "" if it is empty, and an error if it does not contain dir.

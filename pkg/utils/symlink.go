@@ -9,19 +9,15 @@ import (
 	"github.com/snyk/error-catalog-golang-public/snyk_errors"
 )
 
-// symlinkError reports that Path, as the caller passed it, is a symbolic link, which Snyk never follows.
-type symlinkError struct {
-	Path string
-}
+// symlinkError reports that Path is a symbolic link.
+type symlinkError struct{ Path string }
 
 func (e *symlinkError) Error() string {
 	return fmt.Sprintf("%s is a symbolic link. Snyk does not follow symbolic links; pass the real path instead.", e.Path)
 }
 
-// checkNotSymlink returns a catalog validation error wrapping a *symlinkError if the last element of path is a
-// symbolic link, also when path ends in separators or "." elements. Only the last element counts: a path through a symlinked parent folder is allowed.
-// A path that cannot be stat'ed, for example because it does not exist, is not reported, as it cannot be read either.
-// Windows junctions (mount points) are not symbolic links to Go and are not reported.
+// checkNotSymlink returns a catalog validation error wrapping *symlinkError if path's final element is a symlink
+// (ignoring trailing separators/".", unstatable paths, symlinked parents, and Windows junctions).
 func checkNotSymlink(path string) error {
 	if isSymlink(trimTrailingElements(path)) {
 		cause := &symlinkError{Path: path}
@@ -30,9 +26,8 @@ func checkNotSymlink(path string) error {
 	return nil
 }
 
-// trimTrailingElements drops trailing separators and "." elements, because the OS follows a symlink that is
-// followed by either when it resolves the path. ".." is kept, since removing it lexically would select another file.
-// A filesystem root keeps one separator.
+// trimTrailingElements strips trailing separators and "." elements so Lstat checks the symlink itself.
+// ".." is kept; a filesystem root retains one separator.
 func trimTrailingElements(path string) string {
 	separators := "/"
 	if filepath.Separator != '/' {

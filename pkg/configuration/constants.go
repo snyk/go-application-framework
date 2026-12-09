@@ -82,6 +82,7 @@ const (
 	FLAG_INCLUDE_IGNORES                string = "include-ignores"                              // FLAG_INCLUDE_IGNORES (boolean) sets/returns if ignores shall be displayed or not
 	FLAG_SEVERITY_THRESHOLD             string = "severity-threshold"                           // FLAG_SEVERITY_THRESHOLD (string) sets/returns the severity threshold
 	FLAG_REMOTE_REPO_URL                string = "remote-repo-url"                              // FLAG_REMOTE_REPO_URL (string) sets/returns the remote repository URL
+	FLAG_FOLLOW_SYMLINKS                string = "follow-symlinks"                              // FLAG_FOLLOW_SYMLINKS (boolean) sets/returns if symlinks shall be followed
 	INPUT_DIRECTORY                     string = "targetDirectory"                              // INPUT_DIRECTORY ([]string) sets/returns the input directories that the application shall process
 	CUSTOM_CONFIG_FILES                 string = "internal_custom_config_files"
 	WORKFLOW_USE_STDIO                  string = "internal_wflstdio"

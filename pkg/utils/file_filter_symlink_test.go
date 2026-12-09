@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/snyk/go-application-framework/internal/metrics"
+	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
 func symlinkOrSkip(t *testing.T, target, link string) {
@@ -219,14 +220,12 @@ func TestGetFilteredFiles_ReportsSymlinkOnceUnderConcurrency(t *testing.T) {
 
 func symlinkedRoots(t *testing.T) []struct{ name, root string } {
 	t.Helper()
-
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target")
 	createFileInPath(t, filepath.Join(target, "secret.js"), []byte("x"))
 	createFileInPath(t, filepath.Join(target, ".gitignore"), []byte("*.js\n"))
 	link := filepath.Join(dir, "link")
 	symlinkOrSkip(t, target, link)
-
 	return []struct{ name, root string }{
 		{name: "symlinked root", root: link},
 		{name: "symlinked root with trailing separator", root: link + string(os.PathSeparator)},
@@ -310,10 +309,37 @@ func TestGetAllFiles_RealRootWithTrailingSeparator(t *testing.T) {
 			root := t.TempDir()
 			createFileInPath(t, filepath.Join(root, "a.js"), []byte("x"))
 			createFileInPath(t, filepath.Join(root, "dir", "b.js"), []byte("x"))
-
 			files := drainFilteredFiles(t, NewFileFilter(root+string(os.PathSeparator), &log.Logger, option).GetAllFiles())
-
 			assert.ElementsMatch(t, []string{filepath.Join(root, "a.js"), filepath.Join(root, "dir", "b.js")}, files)
 		})
+	}
+}
+
+func TestFollowSymlinks(t *testing.T) {
+	opt := WithConfig(newTestConfig(map[string]bool{configuration.FLAG_FOLLOW_SYMLINKS: true}))
+	recorder := newMetricsRecorder(t)
+	var logs bytes.Buffer
+	logger := zerolog.New(zerolog.SyncWriter(&logs))
+
+	root := symlinkedRoots(t)[1].root
+	rf := NewFileFilter(root, &logger, opt, WithMetrics(recorder))
+	globs, err := rf.GetRules([]string{".gitignore"})
+	require.NoError(t, err)
+	assert.Greater(t, len(globs), 1)
+	assert.ElementsMatch(t, []string{filepath.Join(root, "secret.js"), filepath.Join(root, ".gitignore")}, drainFilteredFiles(t, rf.GetAllFiles()))
+	assert.Equal(t, []string{filepath.Join(root, ".gitignore")}, drainFilteredFiles(t, rf.GetFilteredFiles(rf.GetAllFiles(), globs)))
+
+	tree := createSymlinkTree(t)
+	tf := NewFileFilter(tree, &logger, opt, WithMetrics(recorder))
+	walked := []string{filepath.Join(tree, "real.js"), filepath.Join(tree, "real-dir", "file.js"), filepath.Join(tree, "linked_vuln.js"), filepath.Join(tree, "inside-link.js"), filepath.Join(tree, "linked-dir")}
+	assert.ElementsMatch(t, walked, drainFilteredFiles(t, tf.GetAllFiles()))
+	filtered := append(walked, filepath.Join(tree, "linked-dir", "file.js"))
+	assert.ElementsMatch(t, filtered, drainFilteredFiles(t, tf.GetFilteredFiles(filesChannel(filtered), []string{"**/.git/**"})))
+
+	assert.Empty(t, logs.String())
+	recorded := recordedMetrics(t, recorder)
+	require.NotEmpty(t, recorded)
+	for _, m := range recorded {
+		assert.Zero(t, m.ints[metricSkippedSymlinkCount])
 	}
 }
