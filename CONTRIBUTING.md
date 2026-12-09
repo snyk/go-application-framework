@@ -337,6 +337,7 @@ The commit type is used to summarize intent and to automate various steps.
 | docs            | Changes to documentation for existing features.  		| none         |
 | chore           | Build, workflow and pipeline changes.            		| none         |
 | revert          | Reverting a previous commit.                     		| patch        |
+| perf            | A performance improvement.                       		| patch        |
 
 There is no breaking-change type: see [Handling breaking changes](#handling-breaking-changes).
 
