@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/golang/mock/gomock"
@@ -36,7 +37,7 @@ func configWithoutHomeDirectory(t *testing.T) (config configuration.Configuratio
 }
 
 // noHomeDirectoryReason is part of the detail when the home directory could not be determined.
-const noHomeDirectoryReason = "Set the HOME environment variable (USERPROFILE on Windows) to an absolute path"
+const noHomeDirectoryReason = "Set the HOME environment variable (USERPROFILE on Windows) to an absolute path, then try again."
 
 // expectStorageCheck expects the unchanged rewrite with which configuration.CheckStorage proves the storage can be written.
 func expectStorageCheck(storage *mocks.MockStorage) {
@@ -62,7 +63,7 @@ func assertConfigNotPersistedError(t *testing.T, err error, wantDetail string, w
 	assert.Equal(t, "SNYK-CLI-0042", catalogErr.ErrorCode)
 	assert.Equal(t, "Configuration cannot be saved", catalogErr.Title)
 	assert.Contains(t, catalogErr.Detail, wantDetail)
-	assert.Contains(t, catalogErr.Detail, wantReason)
+	assert.Equal(t, 1, strings.Count(catalogErr.Detail, wantReason), "the detail holds the reason once: %s", catalogErr.Detail)
 }
 
 func Test_AuthEntryPointDI_WithoutStorage_RefusesBeforeTheLogin(t *testing.T) {
@@ -103,6 +104,7 @@ func Test_AuthEntryPointDI_WithoutStorage_RefusesBeforeTheLogin(t *testing.T) {
 			err := AuthEntryPointDI(invocationCtx, &logger, engine, authenticator)
 
 			assertConfigNotPersistedError(t, err, "The login is refused", noHomeDirectoryReason)
+			assert.ErrorIs(t, err, configuration.ErrNoHomeDirectory, "the storage error is the cause")
 			for _, config := range []configuration.Configuration{localConfig, globalConfig} {
 				assert.Equal(t, existingToken, config.GetString(auth.CONFIG_KEY_OAUTH_TOKEN), "the existing token is not cleared")
 			}
@@ -139,6 +141,7 @@ func Test_AuthEntryPointDI_ProfileWithoutStorage_RefusesBeforeTheLogin(t *testin
 	err := AuthEntryPointDI(invocationCtx, &logger, engine, authenticator)
 
 	assertConfigNotPersistedError(t, err, "The login is refused", "the configured configuration file cannot be used")
+	assert.ErrorIs(t, err, configuration.ErrPinnedFileUnusable, "the storage error is the cause")
 }
 
 func Test_AuthEntryPointDI_InMemoryConfiguration_LogsIn(t *testing.T) {
@@ -217,6 +220,7 @@ func Test_ConfigEnvironment_entryPoint_WithoutStorage_RefusesAndChangesNothing(t
 
 	assert.Nil(t, outputData)
 	assertConfigNotPersistedError(t, outputErr, "The environment is not changed", noHomeDirectoryReason)
+	assert.ErrorIs(t, outputErr, configuration.ErrNoHomeDirectory, "the storage error is the cause")
 	assert.Equal(t, "https://api.snyk.io", config.GetString(configuration.API_URL), "the environment is unchanged")
 	assert.Equal(t, "existing-org", config.GetString(configuration.ORGANIZATION), "the organization is not cleared")
 	assertEmptyDir(t, workingDir)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/snyk/error-catalog-golang-public/cli"
+	"github.com/snyk/error-catalog-golang-public/snyk_errors"
 	"github.com/spf13/pflag"
 
 	"github.com/snyk/go-application-framework/internal/authstdin"
@@ -257,7 +258,7 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 	}
 
 	if storageErr := configuration.CheckStorage(invocationCtx.Context(), config); storageErr != nil && !errors.Is(storageErr, configuration.ErrNoStorage) {
-		return cli.NewConfigNotPersistedError(fmt.Sprintf("The login is refused because the credentials cannot be stored: %s", storageErr))
+		return cli.NewConfigNotPersistedError(fmt.Sprintf("The login is refused because the credentials cannot be stored: %s", storageErr), snyk_errors.WithCause(storageErr))
 	}
 
 	// A person logging in must not authenticate as the enrolled machine, yet the machine keeps its

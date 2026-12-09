@@ -22,6 +22,7 @@ import (
 	"github.com/snyk/go-application-framework/pkg/analytics"
 	"github.com/snyk/go-application-framework/pkg/configtest"
 	"github.com/snyk/go-application-framework/pkg/configuration"
+	"github.com/snyk/go-application-framework/pkg/configuration/profile"
 	testutils "github.com/snyk/go-application-framework/pkg/local_workflows/test_utils"
 	"github.com/snyk/go-application-framework/pkg/mocks"
 	"github.com/snyk/go-application-framework/pkg/networking/middleware"
@@ -190,7 +191,7 @@ func Test_ReportAnalytics_ReportAnalyticsEntryPoint_keepsPlatformConfigurationOf
 	ctrl := gomock.NewController(t)
 	payload := testWithPlatformConfiguration(testGetAnalyticsV2PayloadString(), `{"insecure_https": false}`)
 	expected := testEnriched(testGetAnalyticsV2PayloadString(),
-		`{"extra_ca_certs": true, "fips": true, "insecure_https": false, "network_request_attempts": 3, "proxy": true}`)
+		`{"extra_ca_certs": true, "fips": true, "insecure_https": false, "network_request_attempts": 3, "profile": false, "proxy": true}`)
 	invocationCtx := testReportAnalyticsInvocationContext(t, ctrl, testGetMockHTTPClient(t, expected), nil)
 	testStubProxy(t, testProxy)
 	testConfigureNetwork(invocationCtx.GetConfiguration())
@@ -204,12 +205,33 @@ func Test_ReportAnalytics_ReportAnalyticsEntryPoint_keepsUnknownPlatformConfigur
 	ctrl := gomock.NewController(t)
 	payload := testWithPlatformConfiguration(testGetAnalyticsV2PayloadString(), `{"custom_flag": "enabled", "custom_count": 7, "custom_switch": true}`)
 	expected := testEnriched(testGetAnalyticsV2PayloadString(),
-		`{"custom_count": 7, "custom_flag": "enabled", "custom_switch": true, "extra_ca_certs": false, "fips": false, "insecure_https": false, "network_request_attempts": 1, "proxy": false}`)
+		`{"custom_count": 7, "custom_flag": "enabled", "custom_switch": true, "extra_ca_certs": false, "fips": false, "insecure_https": false, "network_request_attempts": 1, "profile": false, "proxy": false}`)
 	invocationCtx := testReportAnalyticsInvocationContext(t, ctrl, testGetMockHTTPClient(t, expected), nil)
 
 	_, err := reportAnalyticsEntrypoint(invocationCtx, []workflow.Data{testPayload(payload)})
 
 	require.NoError(t, err)
+}
+
+func Test_ReportAnalytics_ReportAnalyticsEntryPoint_reportsANamedProfileByTheHashOfItsName(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	configtest.IsolateEnvironmentForTest(t)
+	// decoded instead of compared with testGetMockHTTPClient, which strips every 64 character hex string
+	var sent api.AnalyticsRequestBody
+	client := testutils.NewTestClient(func(req *http.Request) *http.Response {
+		require.NoError(t, json.NewDecoder(req.Body).Decode(&sent))
+		return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(bytes.NewBufferString("{}")), Header: make(http.Header)}
+	})
+	invocationCtx := testReportAnalyticsInvocationContext(t, ctrl, client, nil)
+	profile.SetMarker(invocationCtx.GetConfiguration(), "work")
+
+	_, err := reportAnalyticsEntrypoint(invocationCtx, []workflow.Data{testPayload(testGetAnalyticsV2PayloadString())})
+
+	require.NoError(t, err)
+	configuration := *sent.Data.Attributes.Runtime.Platform.Configuration
+	require.Equal(t, true, configuration["profile"])
+	// sha256 of "work"
+	require.Equal(t, "00e13ed7af55b27622f1d6eab5bec0147e68efe28dc2b12461117afa1a5ed40e", configuration["profile_hash"])
 }
 
 func Test_ReportAnalytics_ReportAnalyticsEntryPoint_addsPlatformWhenMissing(t *testing.T) {
@@ -313,7 +335,7 @@ func Test_ReportAnalytics_ReportAnalyticsEntryPoint_reportsWhetherTheTransportPr
 		t.Run(name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			payload := testGetAnalyticsV2PayloadString()
-			expected := testEnriched(payload, `{"extra_ca_certs": false, "fips": false, "insecure_https": false, "network_request_attempts": 1`+tc.proxy+`}`)
+			expected := testEnriched(payload, `{"extra_ca_certs": false, "fips": false, "insecure_https": false, "network_request_attempts": 1, "profile": false`+tc.proxy+`}`)
 			invocationCtx := testReportAnalyticsInvocationContext(t, ctrl, testGetMockHTTPClient(t, expected), nil)
 			invocationCtx.GetConfiguration().Set(configuration.API_URL, apiURL)
 			var target string
@@ -351,7 +373,7 @@ func Test_ReportAnalytics_ReportAnalyticsEntryPoint_reportsExtraCaCertsOnlyForAN
 			ctrl := gomock.NewController(t)
 			payload := testGetAnalyticsV2PayloadString()
 			expected := testEnriched(payload,
-				fmt.Sprintf(`{"extra_ca_certs": %t, "fips": false, "insecure_https": false, "network_request_attempts": 1, "proxy": false}`, tc.extraCaCerts))
+				fmt.Sprintf(`{"extra_ca_certs": %t, "fips": false, "insecure_https": false, "network_request_attempts": 1, "profile": false, "proxy": false}`, tc.extraCaCerts))
 			invocationCtx := testReportAnalyticsInvocationContext(t, ctrl, testGetMockHTTPClient(t, expected), nil)
 			invocationCtx.GetConfiguration().Set(configuration.ADD_TRUSTED_CA_FILE, tc.caFile)
 
@@ -864,8 +886,8 @@ func testWithMachineID(payload string, machineID string) string {
 
 const (
 	// a bare configuration has no API URL to proxy and no attempt count, which the retry middleware treats as one attempt
-	testDefaultPlatformConfiguration    = `{"extra_ca_certs": false, "fips": false, "insecure_https": false, "network_request_attempts": 1, "proxy": false}`
-	testConfiguredPlatformConfiguration = `{"extra_ca_certs": true, "fips": true, "insecure_https": true, "network_request_attempts": 3, "proxy": true}`
+	testDefaultPlatformConfiguration    = `{"extra_ca_certs": false, "fips": false, "insecure_https": false, "network_request_attempts": 1, "profile": false, "proxy": false}`
+	testConfiguredPlatformConfiguration = `{"extra_ca_certs": true, "fips": true, "insecure_https": true, "network_request_attempts": 3, "profile": false, "proxy": true}`
 )
 
 // testWithPlatformConfiguration returns the v2 payload with runtime.platform.configuration set, in the key order the workflow encodes it.

@@ -204,6 +204,18 @@ func Test_Derive(t *testing.T) {
 		}
 	})
 
+	t.Run("WithFiles without a home directory is in memory, not an error", func(t *testing.T) {
+		t.Setenv("HOME", "relative-home")
+		t.Setenv("USERPROFILE", "relative-home")
+		logs := captureLog(t)
+
+		d, err := Derive(NewWithOpts(), WithFiles("snyk"))
+		require.NoError(t, err)
+		assert.Nil(t, d.GetStorage())
+		assert.ErrorIs(t, CheckStorage(t.Context(), d), ErrNoHomeDirectory)
+		assert.Contains(t, logs.String(), "is not an absolute path")
+	})
+
 	t.Run("rejects foreign implementations", func(t *testing.T) {
 		_, err := Derive(nil)
 		assert.ErrorContains(t, err, "cannot derive from configuration of type")
