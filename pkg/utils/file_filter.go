@@ -237,9 +237,8 @@ func NewFileFilterFromConfig(path string, logger *zerolog.Logger, config configu
 }
 
 // GetAllFiles traverses a given dir path and fetches all filesToFilter in the directory.
-// Symlinks are never followed or returned, because the file they point to may be outside the directory.
-// If the root itself is a symlink, nothing is returned and a warning is logged once per FileFilter. To tell that
-// apart from an empty folder, call GetRules, which returns a catalog validation error (SNYK-CLI-0010).
+// Unless configuration.FLAG_FOLLOW_SYMLINKS is true, symlinks are not followed or returned, and a symlinked root
+// returns nothing while logging one warning per FileFilter (GetRules returns SNYK-CLI-0010).
 // With FF_FILE_FILTER_GIT_SEMANTICS, folders named .git are not entered.
 func (fw *FileFilter) GetAllFiles() chan string {
 	var filesCh = make(chan string)
@@ -286,8 +285,7 @@ func (fw *FileFilter) GetAllFiles() chan string {
 }
 
 // GetRules builds a list of glob patterns that can be used to filter filesToFilter.
-// Rule files that are symlinks are never read, as GetAllFiles does not return them.
-// It returns a catalog validation error (SNYK-CLI-0010) if the root itself is a symlink.
+// Unless configuration.FLAG_FOLLOW_SYMLINKS is true, symlinked rule files are skipped and a symlinked root returns SNYK-CLI-0010.
 func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 	if !fw.followSymlinks() {
 		if err := checkNotSymlink(fw.path); err != nil {
@@ -329,7 +327,7 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 // With FF_FILE_FILTER_GIT_SEMANTICS, which is on unless the configuration sets it to false, a file inside an excluded
 // folder below the FileFilter's path is filtered out even if a later negation matches it, as in git, and paths with a
 // .git element are filtered out whatever the rules say. Symlinks, and files inside a symlinked folder below the
-// FileFilter's path, are always filtered out.
+// FileFilter's path, are filtered out unless configuration.FLAG_FOLLOW_SYMLINKS is true.
 func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan string {
 	var filteredFilesCh = make(chan string)
 

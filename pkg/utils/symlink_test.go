@@ -12,13 +12,11 @@ import (
 
 func requireSymlinkCatalogError(t *testing.T, err error, path string) {
 	t.Helper()
-
 	var catalogErr snyk_errors.Error
 	require.ErrorAs(t, err, &catalogErr)
 	assert.Equal(t, "SNYK-CLI-0010", catalogErr.ErrorCode)
 	assert.Equal(t, path, catalogErr.Meta["path"])
 	assert.Equal(t, path+" is a symbolic link. Snyk does not follow symbolic links; pass the real path instead.", catalogErr.Detail)
-
 	var symlinkErr *symlinkError
 	require.ErrorAs(t, err, &symlinkErr)
 	assert.Equal(t, path, symlinkErr.Path)
@@ -31,11 +29,9 @@ func TestCheckNotSymlink(t *testing.T) {
 	symlinkOrSkip(t, "real-dir", filepath.Join(dir, "dir-link"))
 	symlinkOrSkip(t, "missing", filepath.Join(dir, "broken-link"))
 	sep := string(os.PathSeparator)
-
 	cases := []struct {
-		name      string
-		path      string
-		isSymlink bool
+		name, path string
+		isSymlink  bool
 	}{
 		{name: "regular file", path: filepath.Join(dir, "real-dir", "file.js")},
 		{name: "directory", path: filepath.Join(dir, "real-dir")},
@@ -52,16 +48,14 @@ func TestCheckNotSymlink(t *testing.T) {
 		{name: "empty path", path: ""},
 		{name: "filesystem root", path: filepath.VolumeName(dir) + sep},
 	}
-
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			err := checkNotSymlink(tc.path)
-
-			if !tc.isSymlink {
+			if tc.isSymlink {
+				requireSymlinkCatalogError(t, err, tc.path)
+			} else {
 				assert.NoError(t, err)
-				return
 			}
-			requireSymlinkCatalogError(t, err, tc.path)
 		})
 	}
 }

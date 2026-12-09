@@ -121,14 +121,12 @@ func TestGetFilteredFiles_ExcludesSymlinks(t *testing.T) {
 
 func symlinkedRoots(t *testing.T) []struct{ name, root string } {
 	t.Helper()
-
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target")
 	createFileInPath(t, filepath.Join(target, "secret.js"), []byte("x"))
 	createFileInPath(t, filepath.Join(target, ".gitignore"), []byte("*.js\n"))
 	link := filepath.Join(dir, "link")
 	symlinkOrSkip(t, target, link)
-
 	return []struct{ name, root string }{
 		{name: "symlinked root", root: link},
 		{name: "symlinked root with trailing separator", root: link + string(os.PathSeparator)},
@@ -141,7 +139,6 @@ func TestGetRules_SymlinkedRoot(t *testing.T) {
 			for _, tc := range symlinkedRoots(t) {
 				t.Run(tc.name, func(t *testing.T) {
 					globs, err := NewFileFilter(tc.root, &log.Logger, option).GetRules([]string{".gitignore"})
-
 					requireSymlinkCatalogError(t, err, tc.root)
 					assert.Nil(t, globs)
 				})
@@ -158,10 +155,8 @@ func TestGetAllFiles_SymlinkedRoot(t *testing.T) {
 					var logs bytes.Buffer
 					logger := zerolog.New(&logs)
 					fileFilter := NewFileFilter(tc.root, &logger, option)
-
 					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetAllFiles()))
 					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetAllFiles()))
-
 					lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
 					require.Len(t, lines, 1, logs.String())
 					var entry map[string]any
@@ -180,9 +175,7 @@ func TestGetAllFiles_RealRootWithTrailingSeparator(t *testing.T) {
 			root := t.TempDir()
 			createFileInPath(t, filepath.Join(root, "a.js"), []byte("x"))
 			createFileInPath(t, filepath.Join(root, "dir", "b.js"), []byte("x"))
-
 			files := drainFilteredFiles(t, NewFileFilter(root+string(os.PathSeparator), &log.Logger, option).GetAllFiles())
-
 			assert.ElementsMatch(t, []string{filepath.Join(root, "a.js"), filepath.Join(root, "dir", "b.js")}, files)
 		})
 	}

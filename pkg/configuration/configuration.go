@@ -779,7 +779,10 @@ func (ev *extendedViper) IsSet(key string) bool {
 	isSet := ev.viper.IsSet(key)
 	if !isSet {
 		for _, altKey := range ev.alternativeKeys[key] {
-			isSet = ev.viper.IsSet(altKey)
+			if ev.viper.IsSet(altKey) {
+				isSet = true
+				break
+			}
 		}
 	}
 	return isSet
