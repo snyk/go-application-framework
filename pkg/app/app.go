@@ -511,7 +511,7 @@ func initConfiguration(engine workflow.Engine, config configuration.Configuratio
 	config_utils.AddFeatureFlagsToConfig(engine, map[string]string{
 		pkg_utils.FF_FILE_FILTER_METACHARACTER_FIX:   "clientFileFilterGitignore_MetaCharFix",
 		pkg_utils.FF_GITIGNORE_RESPECT_TRACKED_FILES: "clientFileFilterGitignore_TrackedFilesRollout",
-		configuration.FLAG_FOLLOW_SYMLINKS:           "clientFileFilter_FollowSymlinks",
+		pkg_utils.FF_FILE_FILTER_FOLLOW_SYMLINKS:     "clientFileFilter_FollowSymlinks",
 	})
 }
 

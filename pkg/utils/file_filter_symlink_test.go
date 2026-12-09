@@ -343,10 +343,36 @@ func TestFollowSymlinks(t *testing.T) {
 	filtered := append(walked, filepath.Join(tree, "linked-dir", "file.js"))
 	assert.ElementsMatch(t, filtered, drainFilteredFiles(t, tf.GetFilteredFiles(filesChannel(filtered), []string{"**/.git/**"})))
 
+	t.Run("feature flag enables following symlinks", func(t *testing.T) {
+		ffOpt := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: true}))
+		_, err := NewFileFilter(symlinkedRoots(t)[0].root, &logger, ffOpt, WithMetrics(recorder)).GetRules([]string{".gitignore"})
+		require.NoError(t, err)
+	})
+
 	assert.Empty(t, logs.String())
 	recorded := recordedMetrics(t, recorder)
 	require.NotEmpty(t, recorded)
 	for _, m := range recorded {
 		assert.Zero(t, m.ints[metricSkippedSymlinkCount])
+	}
+}
+
+func TestFollowSymlinks_ConfigPrecedence(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  configuration.Configuration
+		want bool
+	}{
+		{name: "nil config", cfg: nil, want: false},
+		{name: "nothing set", cfg: configuration.NewWithOpts(), want: false},
+		{name: "feature flag true with no CLI flag", cfg: newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: true}), want: true},
+		{name: "CLI false beats feature flag true", cfg: newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: true, configuration.FLAG_FOLLOW_SYMLINKS: false}), want: false},
+		{name: "CLI true beats feature flag false", cfg: newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: false, configuration.FLAG_FOLLOW_SYMLINKS: true}), want: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, FollowSymlinks(tc.cfg))
+		})
 	}
 }
