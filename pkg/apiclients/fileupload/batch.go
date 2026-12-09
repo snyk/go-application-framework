@@ -61,8 +61,8 @@ func openChecked(path, name string, expected os.FileInfo) (*os.File, os.FileInfo
 		return nil, nil, uploadrevision.NewFileAccessError(name, err)
 	}
 
-	// The opened file must be the one that was Lstat-ed, so a replacement by a symlink or any other file
-	// between the Lstat and the open is rejected.
+	// The opened file must be the one checked by statPath (Lstat by default, Stat when following symlinks),
+	// so a replacement between the stat and the open is rejected.
 	opened, err := file.Stat()
 	if err != nil {
 		file.Close()
@@ -106,8 +106,9 @@ func checkReadable(path string) error {
 // neither its content nor a file descriptor until it is streamed.
 //
 // Because the file is opened when the batch is streamed, long after batching, the type is
-// re-checked with Lstat before opening (opening a swapped-in named pipe would block). Comparing
-// against that fresh Lstat rather than the batching-time stat keeps atomic-rename saves working.
+// re-checked with statPath (Lstat by default, Stat when following symlinks) before opening
+// (opening a swapped-in named pipe would block). Comparing against that fresh stat rather than
+// the batching-time stat keeps atomic-rename saves working.
 type lazyFileReader struct {
 	path           string
 	name           string
