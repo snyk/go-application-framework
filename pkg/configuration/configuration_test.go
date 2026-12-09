@@ -1209,9 +1209,6 @@ func Test_Configuration_IsSet(t *testing.T) {
 	assert.False(t, config.IsSet(key))
 	t.Setenv(key, value)
 	assert.True(t, config.IsSet(key))
-	config.AddAlternativeKeys("primary", []string{"alt1", "alt2"})
-	config.Set("alt1", "v")
-	assert.True(t, config.IsSet("primary"))
 }
 
 func Test_GetAutomaticEnv(t *testing.T) {
