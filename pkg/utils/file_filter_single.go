@@ -5,21 +5,26 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 // IsFileAllowed reports whether the rules allow the file at filePath, without walking a folder.
-// The FileFilter's path is ignored; only its options, configuration, logger, and metrics apply.
-// The rule files named in ruleFiles apply from the file's folder up to the folder that contains .git, or only in
-// the file's folder without a .git. As in GetRules, a name that is not a plain file name never matches.
-// Extra exclude patterns in globs are evaluated before default rules and ruleFiles, so later and nearer rules
-// take precedence, as with GetFilteredFiles.
+// The rule files named in ruleFiles apply from the file's folder up to and including the boundary. When the
+// FileFilter's path is non-empty, it is used as the project root and boundary, which must contain filePath, and a
+// .git below it does not bound the rules. When the FileFilter's path is empty, the boundary is the folder that
+// contains .git, or the file's folder without a .git. As in GetRules, a name that is not a plain file name never
+// matches. Extra exclude patterns in globs are evaluated before default rules and ruleFiles, so later and nearer
+// rules take precedence, as with GetFilteredFiles. With FF_GITIGNORE_RESPECT_TRACKED_FILES, .gitignore rules read
+// the git index, also of a repository above the project root.
 //
-// filePath is made absolute, resolving ".." lexically. Unless FollowSymlinks is true, a symlink
-// returns a catalog validation error (SNYK-CLI-0010), rule files that are symlinks are skipped, and a file below a
-// symlinked folder below the boundary is not allowed.
-// The boundary and the folders above it may be symlinks, which without a .git means every folder in the file's path.
-// Skipped symlinks are logged and counted by WithMetrics on every call. It returns an error if filePath is empty,
-// cannot be stat'ed, or is a directory, or if a rule file cannot be read.
+// filePath and the FileFilter's path are made absolute, resolving ".." lexically. Unless
+// FollowSymlinks is true, a symlink filePath returns a catalog validation error (SNYK-CLI-0010),
+// rule files that are symlinks are skipped, and a file below a symlinked folder below the boundary is not allowed.
+// The boundary and the folders above it may be symlinks, which without a project root or .git means every folder in
+// the file's path. The FileFilter's path may name the project through a symlink that filePath does not use, or the
+// other way round, as long as both name the same folder. Skipped symlinks are logged and counted by WithMetrics on
+// every call. It returns an error if filePath is empty, cannot be stat'ed, is a directory, or is not inside the
+// FileFilter's path, or if a rule file cannot be read.
 func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs []string) (bool, error) {
 	if filePath == "" {
 		return false, fmt.Errorf("file path must not be empty")
@@ -44,7 +49,11 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 	if info.IsDir() {
 		return false, fmt.Errorf("%s is a directory, not a file", filePath)
 	}
-	root, dirs := ruleFolders(filepath.Dir(file))
+	projectRoot, err := absProjectRoot(fw.path, filepath.Dir(file))
+	if err != nil {
+		return false, err
+	}
+	root, dirs := ruleFolders(filepath.Dir(file), projectRoot)
 	ruleFilePaths, ok := fw.collectRuleFiles(dirs, slices.Index(dirs, root), ruleFiles, followSymlinks)
 	if !ok {
 		return false, nil
@@ -88,12 +97,48 @@ func (fw *FileFilter) collectRuleFiles(dirs []string, rootIndex int, ruleFiles [
 	return ruleFilePaths, true
 }
 
-// ruleFolders returns the folder that bounds the rules of dir, which is the folder containing .git, and the folders
-// from the outermost one that applies to dir. Without a .git, both are dir.
-func ruleFolders(dir string) (root string, dirs []string) {
+// absProjectRoot returns projectRoot made absolute, or "" if it is empty, and an error if it does not contain dir.
+// If dir is not below projectRoot by name, the outermost folder at or above dir that is the same folder as projectRoot
+// is returned instead, so that the boundary matches the spelling of dir, as when one of them goes through a symlink.
+func absProjectRoot(projectRoot, dir string) (string, error) {
+	if projectRoot == "" {
+		return "", nil
+	}
+	projectRoot, err := filepath.Abs(projectRoot)
+	if err != nil {
+		return "", err
+	}
+	if isBelow(projectRoot, dir) {
+		return projectRoot, nil
+	}
+	if rootInfo, err := os.Stat(projectRoot); err == nil && rootInfo.IsDir() {
+		var matched string
+		for current := dir; ; current = filepath.Dir(current) {
+			if info, err := os.Stat(current); err == nil && os.SameFile(rootInfo, info) {
+				matched = current
+			}
+			if filepath.Dir(current) == current {
+				break
+			}
+		}
+		if matched != "" {
+			return matched, nil
+		}
+	}
+	return "", fmt.Errorf("the folder %s is not inside the project root %s", dir, projectRoot)
+}
+
+func isBelow(root, dir string) bool {
+	rel, err := filepath.Rel(root, dir)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// ruleFolders returns the folder that bounds the rules of dir, which is projectRoot or, without it, the folder
+// containing .git, and the folders from the outermost one that applies to dir. Without a boundary, both are dir.
+func ruleFolders(dir, projectRoot string) (root string, dirs []string) {
 	for current := dir; ; current = filepath.Dir(current) {
 		dirs = append(dirs, current)
-		if _, err := os.Lstat(filepath.Join(current, gitFolderName)); err == nil {
+		if isRuleBoundary(current, projectRoot) {
 			slices.Reverse(dirs)
 			return current, dirs
 		}
@@ -101,4 +146,14 @@ func ruleFolders(dir string) (root string, dirs []string) {
 			return dir, []string{dir}
 		}
 	}
+}
+
+// isRuleBoundary compares with filepath.Rel, as absProjectRoot does, so that both agree where the OS ignores case.
+func isRuleBoundary(dir, projectRoot string) bool {
+	if projectRoot != "" {
+		rel, err := filepath.Rel(dir, projectRoot)
+		return err == nil && rel == "."
+	}
+	_, err := os.Lstat(filepath.Join(dir, gitFolderName))
+	return err == nil
 }

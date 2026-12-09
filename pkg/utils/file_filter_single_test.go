@@ -26,25 +26,32 @@ func singleFileTree(t *testing.T, files map[string]string) string {
 	return root
 }
 
-func singleFileFilter() *FileFilter {
-	return singleFileFilterLogging(&log.Logger)
+func singleFileFilter(projectRoot string, options ...FileFilterOption) *FileFilter {
+	return singleFileFilterLogging(projectRoot, &log.Logger, options...)
 }
 
-func singleFileFilterLogging(logger *zerolog.Logger, options ...FileFilterOption) *FileFilter {
+func singleFileFilterLogging(projectRoot string, logger *zerolog.Logger, options ...FileFilterOption) *FileFilter {
 	sections := WithDotSnykSections([]DotSnykExcludeSectionName{DotSnykExcludeGlobal, DotSnykExcludeSecrets})
-	return NewFileFilter("", logger, append(options, sections)...)
+	return NewFileFilter(projectRoot, logger, append(options, sections)...)
 }
 
 func requireAllowed(t *testing.T, want bool, file string, options ...FileFilterOption) {
 	t.Helper()
-	requireAllowedLogging(t, want, file, &log.Logger, options...)
+	requireAllowedLogging(t, want, "", file, &log.Logger, options...)
 }
 
-func requireAllowedLogging(t *testing.T, want bool, file string, logger *zerolog.Logger, options ...FileFilterOption) {
+func requireAllowedLogging(t *testing.T, want bool, projectRoot, file string, logger *zerolog.Logger, options ...FileFilterOption) {
 	t.Helper()
-	allowed, err := singleFileFilterLogging(logger, options...).IsFileAllowed(file, singleFileRuleFiles, nil)
+	allowed, err := singleFileFilterLogging(projectRoot, logger, options...).IsFileAllowed(file, singleFileRuleFiles, nil)
 	require.NoError(t, err)
 	assert.Equal(t, want, allowed, file)
+}
+
+func requireAllowedIn(t *testing.T, projectRoot, file string) {
+	t.Helper()
+	allowed, err := singleFileFilter(projectRoot).IsFileAllowed(file, singleFileRuleFiles, nil)
+	require.NoError(t, err)
+	assert.True(t, allowed, file)
 }
 
 func TestIsFileAllowed(t *testing.T) {
@@ -68,7 +75,7 @@ func TestIsFileAllowed(t *testing.T) {
 		{"rule file that is a directory is skipped", map[string]string{".snyk/x": "x", "a.txt": "x"}, "a.txt", true},
 		{"files under .git", map[string]string{".git/config": "x"}, ".git/config", false},
 		{"without a git repository rule files above the file's folder do not apply", map[string]string{".gitignore": "*.log\n", "a/b/c/debug.log": "x"}, "a/b/c/debug.log", true},
-		{"root dotsnyk does not apply without a git repository", map[string]string{".snyk": excludeAnywhere, "a/b/c/secret.txt": "x"}, "a/b/c/secret.txt", true},
+		{"root dotsnyk does not apply without a git repository or project root", map[string]string{".snyk": excludeAnywhere, "a/b/c/secret.txt": "x"}, "a/b/c/secret.txt", true},
 		{"root dotsnyk applies through a nested gitignore", map[string]string{".git/HEAD": "x", ".snyk": excludeAnywhere, "a/b/.gitignore": "*.log\n", "a/b/secret.txt": "x"}, "a/b/secret.txt", false},
 		{"nested dotsnyk is relative to its directory", map[string]string{"sub/.snyk": excludeSecret, "sub/secret.txt": "x"}, "sub/secret.txt", false},
 		{"nested dotsnyk does not apply outside its directory", map[string]string{"sub/.snyk": excludeSecret, "secret.txt": "x"}, "secret.txt", true},
@@ -91,9 +98,103 @@ func TestIsFileAllowed(t *testing.T) {
 	}
 }
 
+func TestIsFileAllowed_ProjectRoot(t *testing.T) {
+	const excludeAnywhere = "exclude:\n  global:\n    - '**/secret.txt'\n"
+	tests := []struct {
+		name  string
+		files map[string]string
+		input string
+		want  bool
+	}{
+		{"project root dotsnyk applies without a git repository", map[string]string{"proj/.snyk": excludeAnywhere, "proj/a/b/secret.txt": "x"}, "proj/a/b/secret.txt", false},
+		{"project root gitignore applies through a nested gitignore", map[string]string{"proj/.gitignore": "*.log\n", "proj/a/.gitignore": "*.tmp\n", "proj/a/debug.log": "x"}, "proj/a/debug.log", false},
+		{"rules above the project root do not apply", map[string]string{".snyk": excludeAnywhere, ".gitignore": "*.txt\n", "proj/a/secret.txt": "x"}, "proj/a/secret.txt", true},
+		{"rules above the project root do not apply inside a repository", map[string]string{".git/HEAD": "x", ".gitignore": "*.log\n", "proj/a/debug.log": "x"}, "proj/a/debug.log", true},
+		{"project root rules apply inside a nested repository", map[string]string{"proj/.gitignore": "*.log\n", "proj/repo/.git/HEAD": "x", "proj/repo/a/debug.log": "x"}, "proj/repo/a/debug.log", false},
+	}
+	for name, option := range gitSemanticsStates() {
+		t.Run(name, func(t *testing.T) {
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					tree := singleFileTree(t, tt.files)
+					allowed, err := singleFileFilter(filepath.Join(tree, "proj"), option).IsFileAllowed(filepath.Join(tree, filepath.FromSlash(tt.input)), singleFileRuleFiles, nil)
+					require.NoError(t, err)
+					assert.Equal(t, tt.want, allowed)
+				})
+			}
+		})
+	}
+}
+
+func TestIsFileAllowed_ProjectRootMustContainFile(t *testing.T) {
+	tree := singleFileTree(t, map[string]string{"proj/a.txt": "x", "projects/b.txt": "x"})
+	proj := filepath.Join(tree, "proj")
+	for file, root := range map[string]string{
+		filepath.Join(tree, "projects", "b.txt"): proj,
+		tree + "/proj/../projects/b.txt":         proj,
+		filepath.Join(proj, "a.txt"):             filepath.Join(proj, "a.txt"),
+	} {
+		allowed, err := singleFileFilter(root).IsFileAllowed(file, singleFileRuleFiles, nil)
+		require.ErrorContains(t, err, "is not inside the project root")
+		assert.False(t, allowed)
+	}
+	requireAllowedIn(t, proj, filepath.Join(proj, "a.txt"))
+	requireAllowedIn(t, proj+string(filepath.Separator), filepath.Join(proj, "a.txt"))
+	requireAllowedIn(t, tree+"/projects/../proj", filepath.Join(proj, "a.txt"))
+	createFileInPath(t, filepath.Join(proj, "..cache", "x.txt"), []byte("x"))
+	requireAllowedIn(t, proj, filepath.Join(proj, "..cache", "x.txt"))
+	t.Chdir(tree)
+	requireAllowedIn(t, "proj", filepath.Join("proj", "a.txt"))
+}
+
+func TestIsFileAllowed_SymlinkedProjectRoot(t *testing.T) {
+	tree := singleFileTree(t, map[string]string{"real/.gitignore": "*.log\n", "real/a/debug.log": "x", "real/a/main.go": "x"})
+	alias := filepath.Join(tree, "alias")
+	symlinkOrSkip(t, "real", alias)
+	filter := singleFileFilter(alias)
+	allowed, err := filter.IsFileAllowed(filepath.Join(alias, "a", "debug.log"), singleFileRuleFiles, nil)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+	allowed, err = filter.IsFileAllowed(filepath.Join(alias, "a", "main.go"), singleFileRuleFiles, nil)
+	require.NoError(t, err)
+	assert.True(t, allowed)
+}
+
+func TestIsFileAllowed_ProjectRootAndFileUseDifferentSpellingsOfTheSameFolder(t *testing.T) {
+	tree := singleFileTree(t, map[string]string{"real/.gitignore": "*.log\n", "real/main.go": "x", "real/a/debug.log": "x", "real/a/main.go": "x", "real/sub/x": "x"})
+	alias := filepath.Join(tree, "alias")
+	symlinkOrSkip(t, "real", alias)
+	realDir := filepath.Join(tree, "real")
+
+	for name, tc := range map[string]struct{ root, dir string }{
+		"real file, aliased root": {root: alias, dir: filepath.Join(realDir, "a")},
+		"aliased file, real root": {root: realDir, dir: filepath.Join(alias, "a")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			filter := singleFileFilter(tc.root)
+			allowed, err := filter.IsFileAllowed(filepath.Join(tc.dir, "debug.log"), singleFileRuleFiles, nil)
+			require.NoError(t, err)
+			assert.False(t, allowed)
+			allowed, err = filter.IsFileAllowed(filepath.Join(tc.dir, "main.go"), singleFileRuleFiles, nil)
+			require.NoError(t, err)
+			assert.True(t, allowed)
+		})
+	}
+
+	symlinkOrSkip(t, "..", filepath.Join(realDir, "sub", "back"))
+	backFile := filepath.Join(realDir, "sub", "back", "main.go")
+	allowed, err := singleFileFilter(alias).IsFileAllowed(backFile, singleFileRuleFiles, nil)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+	followOpt := WithConfig(newTestConfig(map[string]bool{configuration.FLAG_FOLLOW_SYMLINKS: true}))
+	allowed, err = singleFileFilter(alias, followOpt).IsFileAllowed(backFile, singleFileRuleFiles, nil)
+	require.NoError(t, err)
+	assert.True(t, allowed)
+}
+
 func TestIsFileAllowed_GlobsRelativeAndErrors(t *testing.T) {
 	root := singleFileTree(t, map[string]string{"a.txt": "x", "b.go": "x", "b": "x", "c.txt": "x", "x.txt": "x", ".gitignore": "b\n!a.txt\nx.txt\n", ".snyk": "exclude:\n  global:\n    - '!x.txt'\n"})
-	filter := singleFileFilter()
+	filter := singleFileFilter("")
 	for _, names := range [][]string{singleFileRuleFiles, {".snyk", ".gitignore"}} {
 		for file, want := range map[string]bool{"a.txt": true, "c.txt": false, "b.go": true, "x.txt": true} {
 			allowed, err := filter.IsFileAllowed(filepath.Join(root, file), names, []string{"**/*.txt"})
@@ -124,7 +225,7 @@ func TestIsFileAllowed_GlobsRelativeAndErrors(t *testing.T) {
 func TestIsFileAllowed_IgnoresRuleFileNamesWithSeparator(t *testing.T) {
 	root := singleFileTree(t, map[string]string{"outside.ign": "*.txt\n", "proj/a.txt": "x"})
 	names := []string{"../outside.ign", filepath.Join("..", "outside.ign")}
-	allowed, err := singleFileFilter().IsFileAllowed(filepath.Join(root, "proj", "a.txt"), names, nil)
+	allowed, err := singleFileFilter("").IsFileAllowed(filepath.Join(root, "proj", "a.txt"), names, nil)
 	require.NoError(t, err)
 	assert.True(t, allowed)
 }
@@ -145,21 +246,22 @@ func TestIsFileAllowed_ThroughDirectorySymlink(t *testing.T) {
 				symlinkOrSkip(t, "real", alias)
 				symlinkOrSkip(t, filepath.Join("real", "sub"), filepath.Join(root, "ln"))
 				requireAllowed(t, true, root+"/ln/../x.go", option)
+				projectRoot := ""
 				if marker != ".git/HEAD" {
 					var logs bytes.Buffer
 					logger := zerolog.New(zerolog.SyncWriter(&logs))
-					requireAllowedLogging(t, true, filepath.Join(alias, "main.go"), &logger, option)
-					requireAllowedLogging(t, false, filepath.Join(alias, "debug.log"), &logger, option)
-					requireAllowedLogging(t, marker == "not-git", filepath.Join(alias, "sub", "debug.log"), &logger, option)
+					requireAllowedLogging(t, true, "", filepath.Join(alias, "main.go"), &logger, option)
+					requireAllowedLogging(t, false, "", filepath.Join(alias, "debug.log"), &logger, option)
+					requireAllowedLogging(t, marker == "not-git", "", filepath.Join(alias, "sub", "debug.log"), &logger, option)
 					assert.Empty(t, logs.String())
-					continue
+					projectRoot = root
 				}
 				// The rule file behind a symlinked folder below the boundary must not even be opened.
 				lockPath(t, filepath.Join(root, "real", ".gitignore"), 0o644)
 				recorder := newMetricsRecorder(t)
 				var logs bytes.Buffer
 				logger := zerolog.New(zerolog.SyncWriter(&logs))
-				requireAllowedLogging(t, false, filepath.Join(alias, "main.go"), &logger, option, WithMetrics(recorder))
+				requireAllowedLogging(t, false, projectRoot, filepath.Join(alias, "main.go"), &logger, option, WithMetrics(recorder))
 				requireLoggedAndCounted(t, &logs, recorder, alias)
 			}
 		})
@@ -176,7 +278,7 @@ func TestIsFileAllowed_SymlinkedFile(t *testing.T) {
 			recorder := newMetricsRecorder(t)
 			var logs bytes.Buffer
 			logger := zerolog.New(zerolog.SyncWriter(&logs))
-			filter := singleFileFilterLogging(&logger, option, WithMetrics(recorder))
+			filter := singleFileFilterLogging("", &logger, option, WithMetrics(recorder))
 			for _, file := range []string{link, broken} {
 				for range 2 {
 					allowed, err := filter.IsFileAllowed(file, singleFileRuleFiles, nil)
@@ -215,71 +317,92 @@ func TestIsFileAllowed_SkipsSymlinkedRuleFile(t *testing.T) {
 			recorder := newMetricsRecorder(t)
 			var logs bytes.Buffer
 			logger := zerolog.New(zerolog.SyncWriter(&logs))
-			requireAllowedLogging(t, true, filepath.Join(root, "a.js"), &logger, option, WithMetrics(recorder))
+			requireAllowedLogging(t, true, "", filepath.Join(root, "a.js"), &logger, option, WithMetrics(recorder))
 			requireLoggedAndCounted(t, &logs, recorder, ruleLink)
 		})
 	}
 }
 
 func TestIsFileAllowed_FollowSymlinks(t *testing.T) {
-	for _, gitSemantics := range []bool{true, false} {
-		name := "git semantics on"
-		if !gitSemantics {
-			name = "git semantics off"
-		}
-		t.Run(name, func(t *testing.T) {
-			root := singleFileTree(t, map[string]string{
-				".git/HEAD":    "x",
-				"a.js":         "x",
-				"b.go":         "x",
-				"real/main.go": "x",
+	boundaries := []struct {
+		name           string
+		useProjectRoot bool
+	}{
+		{name: "git boundary", useProjectRoot: false},
+		{name: "project root", useProjectRoot: true},
+	}
+	for _, boundary := range boundaries {
+		for _, gitSemantics := range []bool{true, false} {
+			name := boundary.name + "/git semantics on"
+			if !gitSemantics {
+				name = boundary.name + "/git semantics off"
+			}
+			t.Run(name, func(t *testing.T) {
+				files := map[string]string{
+					"a.js":         "x",
+					"b.go":         "x",
+					"real/main.go": "x",
+					"real/a.js":    "x",
+				}
+				if !boundary.useProjectRoot {
+					files[".git/HEAD"] = "x"
+				}
+				root := singleFileTree(t, files)
+				projectRoot := ""
+				if boundary.useProjectRoot {
+					projectRoot = root
+				}
+				rules := filepath.Join(singleFileTree(t, map[string]string{"rules": "*.js\n"}), "rules")
+				symlinkOrSkip(t, rules, filepath.Join(root, ".gitignore"))
+
+				fileLink := filepath.Join(root, "link.go")
+				brokenLink := filepath.Join(root, "broken.go")
+				dirLink := filepath.Join(root, "alias")
+				symlinkOrSkip(t, "b.go", fileLink)
+				symlinkOrSkip(t, "missing.go", brokenLink)
+				symlinkOrSkip(t, "real", dirLink)
+
+				recorder := newMetricsRecorder(t)
+				var logs bytes.Buffer
+				logger := zerolog.New(zerolog.SyncWriter(&logs))
+				opt := WithConfig(newTestConfig(map[string]bool{
+					FF_FILE_FILTER_GIT_SEMANTICS:       gitSemantics,
+					configuration.FLAG_FOLLOW_SYMLINKS: true,
+				}))
+				filter := singleFileFilterLogging(projectRoot, &logger, opt, WithMetrics(recorder))
+
+				allowed, err := filter.IsFileAllowed(fileLink, singleFileRuleFiles, nil)
+				require.NoError(t, err)
+				assert.True(t, allowed)
+
+				allowed, err = filter.IsFileAllowed(filepath.Join(dirLink, "main.go"), singleFileRuleFiles, nil)
+				require.NoError(t, err)
+				assert.True(t, allowed)
+
+				allowed, err = filter.IsFileAllowed(filepath.Join(dirLink, "a.js"), singleFileRuleFiles, nil)
+				require.NoError(t, err)
+				assert.False(t, allowed)
+
+				allowed, err = filter.IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
+				require.NoError(t, err)
+				assert.False(t, allowed)
+
+				allowed, err = filter.IsFileAllowed(filepath.Join(root, "b.go"), singleFileRuleFiles, nil)
+				require.NoError(t, err)
+				assert.True(t, allowed)
+
+				allowed, err = filter.IsFileAllowed(dirLink, singleFileRuleFiles, nil)
+				require.ErrorContains(t, err, "is a directory")
+				require.ErrorContains(t, err, dirLink)
+				assert.False(t, allowed)
+
+				allowed, err = filter.IsFileAllowed(brokenLink, singleFileRuleFiles, nil)
+				require.ErrorIs(t, err, fs.ErrNotExist)
+				assert.False(t, allowed)
+
+				assert.Empty(t, logs.String())
+				assert.Empty(t, recordedMetrics(t, recorder))
 			})
-			rules := filepath.Join(singleFileTree(t, map[string]string{"rules": "*.js\n"}), "rules")
-			symlinkOrSkip(t, rules, filepath.Join(root, ".gitignore"))
-
-			fileLink := filepath.Join(root, "link.go")
-			brokenLink := filepath.Join(root, "broken.go")
-			dirLink := filepath.Join(root, "alias")
-			symlinkOrSkip(t, "b.go", fileLink)
-			symlinkOrSkip(t, "missing.go", brokenLink)
-			symlinkOrSkip(t, "real", dirLink)
-
-			recorder := newMetricsRecorder(t)
-			var logs bytes.Buffer
-			logger := zerolog.New(zerolog.SyncWriter(&logs))
-			opt := WithConfig(newTestConfig(map[string]bool{
-				FF_FILE_FILTER_GIT_SEMANTICS:       gitSemantics,
-				configuration.FLAG_FOLLOW_SYMLINKS: true,
-			}))
-			filter := singleFileFilterLogging(&logger, opt, WithMetrics(recorder))
-
-			allowed, err := filter.IsFileAllowed(fileLink, singleFileRuleFiles, nil)
-			require.NoError(t, err)
-			assert.True(t, allowed)
-
-			allowed, err = filter.IsFileAllowed(filepath.Join(dirLink, "main.go"), singleFileRuleFiles, nil)
-			require.NoError(t, err)
-			assert.True(t, allowed)
-
-			allowed, err = filter.IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
-			require.NoError(t, err)
-			assert.False(t, allowed)
-
-			allowed, err = filter.IsFileAllowed(filepath.Join(root, "b.go"), singleFileRuleFiles, nil)
-			require.NoError(t, err)
-			assert.True(t, allowed)
-
-			allowed, err = filter.IsFileAllowed(dirLink, singleFileRuleFiles, nil)
-			require.ErrorContains(t, err, "is a directory")
-			require.ErrorContains(t, err, dirLink)
-			assert.False(t, allowed)
-
-			allowed, err = filter.IsFileAllowed(brokenLink, singleFileRuleFiles, nil)
-			require.ErrorIs(t, err, fs.ErrNotExist)
-			assert.False(t, allowed)
-
-			assert.Empty(t, logs.String())
-			assert.Empty(t, recordedMetrics(t, recorder))
-		})
+		}
 	}
 }
