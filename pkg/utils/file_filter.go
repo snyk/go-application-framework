@@ -882,6 +882,10 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 		return globs
 	}
 
+	if gitSemantics {
+		return exactRuleGlobs(joinGlob, prefix, baseDir, rule, escapeIgnoreRuleMetaChars)
+	}
+
 	startingSlash := strings.HasPrefix(rule, slash)
 	startingGlobstar := strings.HasPrefix(rule, all)
 	endingSlash := strings.HasSuffix(rule, slash)
@@ -946,6 +950,28 @@ func gitSemanticsGlobstar(rule string, gitSemantics bool) string {
 	return rule
 }
 
+// exactRuleGlobs returns the one glob of a rule with git semantics on. The glob names only the path the rule
+// names (see exactGlobPrefix): under baseDir if the rule starts with "/" or "**", else under any folder below it.
+// baseDir is already escaped, and escape escapes the rule text.
+func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule string, escape func(string) string) []string {
+	const all = "**"
+	const slash = "/"
+	anchored := strings.HasPrefix(rule, slash) || strings.HasPrefix(rule, all)
+	rule = gitSemanticsGlobstar(strings.TrimSuffix(rule, slash), true)
+	if rule == "" || rule == slash {
+		return nil
+	}
+	rule = escape(rule)
+	// go-gitignore trims trailing spaces from a glob, so an escaped one is written as a character class.
+	if trimmed, ok := strings.CutSuffix(rule, `\ `); ok {
+		rule = trimmed + "[ ]"
+	}
+	if anchored {
+		return []string{exactGlobPrefix + prefix + join(baseDir, rule)}
+	}
+	return []string{exactGlobPrefix + prefix + join(baseDir, all, rule)}
+}
+
 // parseIgnoreRuleToGlobsLegacy to be removed in future releases.
 func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics bool) (globs []string) {
 	prefix := ""
@@ -962,6 +988,11 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics boo
 	// Special case: "/" pattern has no effect in gitignore
 	if rule == slash {
 		return globs
+	}
+
+	if gitSemantics {
+		legacyJoin := func(parts ...string) string { return filepath.ToSlash(filepath.Join(parts...)) }
+		return exactRuleGlobs(legacyJoin, prefix, escapeSpecialGlobCharsLegacy(baseDir), rule, escapeSpecialGlobCharsLegacy)
 	}
 
 	startingSlash := strings.HasPrefix(rule, slash)

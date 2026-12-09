@@ -98,16 +98,23 @@ func (fw *FileFilter) referenceTrackedFileExclusionPredicate(globs []string) fun
 	}
 }
 
-// referenceFolders returns the folders between root and file, outermost first.
+// referenceFolders returns the folders between root and file, outermost first. They are prefixes of the
+// slash path of file, not cleaned paths, as the folder pass sees them: "a/../b/x" has the folder "a/../b".
 func referenceFolders(root, file string) []string {
 	rel, err := filepath.Rel(root, file)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return nil
 	}
-	parts := strings.Split(rel, string(filepath.Separator))
-	folders := make([]string, 0, len(parts)-1)
-	for i := 1; i < len(parts); i++ {
-		folders = append(folders, filepath.Join(append([]string{root}, parts[:i]...)...))
+	slashFile := filepath.ToSlash(file)
+	rest, ok := strings.CutPrefix(slashFile, folderRootPrefix(root))
+	if !ok {
+		return nil
+	}
+	var folders []string
+	for i := 1; i < len(rest); i++ {
+		if rest[i] == '/' {
+			folders = append(folders, slashFile[:len(slashFile)-len(rest)+i])
+		}
 	}
 	return folders
 }
