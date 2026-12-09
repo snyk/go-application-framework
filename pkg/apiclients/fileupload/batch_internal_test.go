@@ -18,7 +18,7 @@ func Test_createUploadFile_ReadAfterBatching(t *testing.T) {
 		path = filepath.Join(dir, "a.txt")
 		require.NoError(t, os.WriteFile(path, []byte("original"), 0o600))
 
-		file, skipped := createUploadFile(dir, path, identity, nil)
+		file, skipped := createUploadFile(dir, path, identity, nil, false)
 		require.Nil(t, skipped)
 		return dir, path, file.Reader
 	}
@@ -85,7 +85,7 @@ func Test_createUploadFile_WithTranscoder(t *testing.T) {
 			return append(bytes.ToUpper(content), '!'), nil
 		}
 
-		file, skipped := createUploadFile(dir, path, identity, transcode)
+		file, skipped := createUploadFile(dir, path, identity, transcode, false)
 		require.Nil(t, skipped)
 		assert.Equal(t, int64(len("HELLO!")), file.Size)
 		assert.Equal(t, 1, calls)

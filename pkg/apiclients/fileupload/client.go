@@ -26,6 +26,7 @@ type HTTPClient struct {
 	pathEncoder                  PathEncoder
 	contentTranscoder            ContentTranscoder
 	largeFileUpload              bool
+	followSymlinks               bool
 }
 
 // Client defines the interface for the high level file upload client.
@@ -126,7 +127,7 @@ func (c *HTTPClient) addPathsToRevision(
 		filePathLengthFilter,
 	}
 
-	for batchResult := range batchPaths(rootPath, pathsChan, c.uploadRevisionSealableClient.GetLimits(), c.logger, c.pathEncoder, c.contentTranscoder, filters...) {
+	for batchResult := range batchPaths(rootPath, pathsChan, c.uploadRevisionSealableClient.GetLimits(), c.logger, c.pathEncoder, c.contentTranscoder, c.followSymlinks, filters...) {
 		res.SkippedFiles = append(res.SkippedFiles, batchResult.skippedFiles...)
 
 		err := c.uploadBatch(ctx, revisionID, batchResult.batch)

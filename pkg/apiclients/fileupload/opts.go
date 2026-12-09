@@ -77,3 +77,11 @@ func WithLargeFileUpload(enabled bool) Option {
 		h.largeFileUpload = enabled
 	}
 }
+
+// WithFollowSymlinks controls whether symbolic links are followed when reading files for upload.
+// By default (false), symlinks are not followed and are skipped as special files.
+func WithFollowSymlinks(enabled bool) Option {
+	return func(h *HTTPClient) {
+		h.followSymlinks = enabled
+	}
+}
