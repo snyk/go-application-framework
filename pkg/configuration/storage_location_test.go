@@ -37,6 +37,8 @@ func Test_StorageLocation_EmptyWithoutFileStorage(t *testing.T) {
 	require.NoError(t, os.WriteFile(corrupt, []byte("{corrupt"), 0o644))
 	replaced := NewWithOpts(WithFiles(configFileName))
 	replaced.SetStorage(&EmptyStorage{})
+	typedNil := NewWithOpts(WithFiles(configFileName))
+	typedNil.SetStorage((*JsonStorage)(nil))
 
 	tests := map[string]Configuration{
 		"nil":              nil,
@@ -44,6 +46,7 @@ func Test_StorageLocation_EmptyWithoutFileStorage(t *testing.T) {
 		"rejected_pin":     NewWithOpts(WithPinnedFile("profile.json")),
 		"unusable_pin":     NewWithOpts(WithPinnedFile(corrupt)),
 		"replaced_storage": replaced,
+		"nil_json_storage": typedNil,
 	}
 	for name, config := range tests {
 		t.Run(name, func(t *testing.T) {

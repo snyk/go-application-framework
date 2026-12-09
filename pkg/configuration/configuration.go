@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -305,7 +304,7 @@ func StorageLocation(config Configuration) string {
 		return ""
 	}
 	js, ok := config.GetStorage().(*JsonStorage)
-	if !ok || !filepath.IsAbs(js.path) {
+	if !ok || js == nil || !filepath.IsAbs(js.path) {
 		return ""
 	}
 	return js.path
@@ -1079,7 +1078,7 @@ func (ev *extendedViper) GetStorage() Storage {
 // createFileStorage creates attempts to create a JSON file storage in the configPath.
 // If it fails, a dummy storage is returned.
 func (ev *extendedViper) createFileStorage(configPath string) Storage {
-	file := path.Join(configPath, configFile)
+	file := filepath.Join(configPath, configFile)
 	return NewJsonStorage(file, WithConfiguration(ev))
 }
 
