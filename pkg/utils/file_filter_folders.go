@@ -21,20 +21,22 @@ type excludedFolder struct {
 // that end before a "/", which is what the rules see when they match the path as a string, also for paths
 // that are not clean.
 type folderExclusions struct {
-	predicate  *exclusionPredicate
-	rootPrefix string
-	filter     *FileFilter
-	mu         sync.Mutex
-	folders    map[string]func() excludedFolder
-	reported   sync.Map // skipped symlinks this run has reported
+	predicate      *exclusionPredicate
+	rootPrefix     string
+	filter         *FileFilter
+	followSymlinks bool
+	mu             sync.Mutex
+	folders        map[string]func() excludedFolder
+	reported       sync.Map // skipped symlinks this run has reported
 }
 
 func (fw *FileFilter) newFolderExclusions(rules []string) *folderExclusions {
 	return &folderExclusions{
-		predicate:  fw.newExclusionPredicate(rules),
-		rootPrefix: folderRootPrefix(fw.path),
-		filter:     fw,
-		folders:    map[string]func() excludedFolder{},
+		predicate:      fw.newExclusionPredicate(rules),
+		rootPrefix:     folderRootPrefix(fw.path),
+		filter:         fw,
+		followSymlinks: fw.followSymlinks(),
+		folders:        map[string]func() excludedFolder{},
 	}
 }
 
@@ -99,7 +101,7 @@ func (e *folderExclusions) isExcluded(file string) bool {
 	if e.excludedByFolder(file) || e.predicate.isExcluded(file) {
 		return true
 	}
-	if !isSymlink(file) {
+	if e.followSymlinks || !isSymlink(file) {
 		return false
 	}
 	e.reportSkippedSymlink(file)
@@ -137,9 +139,11 @@ func (e *folderExclusions) of(slashDir string) excludedFolder {
 				parent = e.of(parentDir)
 			}
 			state := e.predicate.folderState(slashDir, parent)
-			state.linked = parent.linked
-			if parent.linked == "" && isSymlink(filepath.FromSlash(slashDir)) {
-				state.linked = slashDir
+			if !e.followSymlinks {
+				state.linked = parent.linked
+				if parent.linked == "" && isSymlink(filepath.FromSlash(slashDir)) {
+					state.linked = slashDir
+				}
 			}
 			return state
 		})
