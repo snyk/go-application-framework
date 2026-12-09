@@ -21,17 +21,19 @@ type excludedFolder struct {
 // that end before a "/", which is what the rules see when they match the path as a string, also for paths
 // that are not clean.
 type folderExclusions struct {
-	predicate  *exclusionPredicate
-	rootPrefix string
-	mu         sync.Mutex
-	folders    map[string]func() excludedFolder
+	predicate      *exclusionPredicate
+	rootPrefix     string
+	followSymlinks bool
+	mu             sync.Mutex
+	folders        map[string]func() excludedFolder
 }
 
 func (fw *FileFilter) newFolderExclusions(rules []string) *folderExclusions {
 	return &folderExclusions{
-		predicate:  fw.newExclusionPredicate(rules),
-		rootPrefix: folderRootPrefix(fw.path),
-		folders:    map[string]func() excludedFolder{},
+		predicate:      fw.newExclusionPredicate(rules),
+		rootPrefix:     folderRootPrefix(fw.path),
+		followSymlinks: fw.followSymlinks(),
+		folders:        map[string]func() excludedFolder{},
 	}
 }
 
@@ -81,14 +83,14 @@ func (e *folderExclusions) excludedByFolder(file string) bool {
 		return false
 	}
 	folder := e.of(dir)
-	return folder.linked || e.predicate.excludedByFolder(file, folder)
+	return (!e.followSymlinks && folder.linked) || e.predicate.excludedByFolder(file, folder)
 }
 
 func (e *folderExclusions) isExcluded(file string) bool {
 	if e.predicate.gitSemantics && inGitFolder(filepath.ToSlash(file)) {
 		return true
 	}
-	return e.excludedByFolder(file) || e.predicate.isExcluded(file) || isSymlink(file)
+	return e.excludedByFolder(file) || e.predicate.isExcluded(file) || (!e.followSymlinks && isSymlink(file))
 }
 
 // inGitFolder reports whether a path element of slashPath is .git.
@@ -116,7 +118,7 @@ func (e *folderExclusions) of(slashDir string) excludedFolder {
 				parent = e.of(parentDir)
 			}
 			state := e.predicate.folderState(slashDir, parent)
-			state.linked = parent.linked || isSymlink(filepath.FromSlash(slashDir))
+			state.linked = !e.followSymlinks && (parent.linked || isSymlink(filepath.FromSlash(slashDir)))
 			return state
 		})
 		e.folders[slashDir] = folder

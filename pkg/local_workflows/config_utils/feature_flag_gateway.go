@@ -189,7 +189,7 @@ func AddFeatureFlagsToConfig(
 		}
 
 		callback := func(c configuration.Configuration, existingValue any) (any, error) {
-			if existingValue != nil {
+			if existingValue != nil && c.IsSet(configKey) {
 				return existingValue, nil
 			}
 
