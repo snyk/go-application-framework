@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
@@ -365,6 +366,8 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 		}
 	}
 
+	sortRuleFiles(fw.path, ignoreFiles)
+
 	// iterate ignore filesToFilter and extract glob patterns
 	globs, err := fw.buildGlobs(ignoreFiles)
 	if err != nil {
@@ -374,6 +377,28 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 	rules := append(fw.defaultRules, globs...)
 
 	return rules, nil
+}
+
+// sortRuleFiles orders rule files shallowest folder first so parent rules precede nested ones,
+// matching git precedence even when a folder name sorts before a rule file (e.g. ".github" before ".gitignore").
+func sortRuleFiles(root string, files []string) {
+	base := filepath.Clean(root)
+	depth := func(file string) int {
+		rel, err := filepath.Rel(base, filepath.Dir(file))
+		if err != nil || rel == "." {
+			return 0
+		}
+		return strings.Count(filepath.ToSlash(rel), "/") + 1
+	}
+	slices.SortFunc(files, func(a, b string) int {
+		if d := cmp.Compare(depth(a), depth(b)); d != 0 {
+			return d
+		}
+		if d := cmp.Compare(filepath.Dir(a), filepath.Dir(b)); d != 0 {
+			return d
+		}
+		return cmp.Compare(filepath.Base(a), filepath.Base(b))
+	})
 }
 
 // GetFilteredFiles returns a filtered channel of filepaths from a given channel of filespaths and glob patterns to filter on.

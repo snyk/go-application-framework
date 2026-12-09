@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/go-git/go-git/v5"
@@ -11,8 +12,6 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
 var singleFileRuleFiles = []string{".gitignore", ".snyk"}
@@ -150,7 +149,7 @@ func TestIsFileAllowed_ProjectRootMustContainFile(t *testing.T) {
 func TestIsFileAllowed_SymlinkedProjectRoot(t *testing.T) {
 	tree := singleFileTree(t, map[string]string{"real/.gitignore": "*.log\n", "real/a/debug.log": "x", "real/a/main.go": "x"})
 	alias := filepath.Join(tree, "alias")
-	symlinkOrSkip(t, "real", alias)
+	createSymlink(t, "real", alias)
 	filter := singleFileFilter(alias)
 	allowed, err := filter.IsFileAllowed(filepath.Join(alias, "a", "debug.log"), singleFileRuleFiles, nil)
 	require.NoError(t, err)
@@ -163,7 +162,7 @@ func TestIsFileAllowed_SymlinkedProjectRoot(t *testing.T) {
 func TestIsFileAllowed_ProjectRootAndFileUseDifferentSpellingsOfTheSameFolder(t *testing.T) {
 	tree := singleFileTree(t, map[string]string{"real/.gitignore": "*.log\n", "real/main.go": "x", "real/a/debug.log": "x", "real/a/main.go": "x", "real/sub/x": "x"})
 	alias := filepath.Join(tree, "alias")
-	symlinkOrSkip(t, "real", alias)
+	createSymlink(t, "real", alias)
 	realDir := filepath.Join(tree, "real")
 
 	for name, tc := range map[string]struct{ root, dir string }{
@@ -181,12 +180,12 @@ func TestIsFileAllowed_ProjectRootAndFileUseDifferentSpellingsOfTheSameFolder(t 
 		})
 	}
 
-	symlinkOrSkip(t, "..", filepath.Join(realDir, "sub", "back"))
+	createSymlink(t, "..", filepath.Join(realDir, "sub", "back"))
 	backFile := filepath.Join(realDir, "sub", "back", "main.go")
 	allowed, err := singleFileFilter(alias).IsFileAllowed(backFile, singleFileRuleFiles, nil)
 	require.NoError(t, err)
 	assert.False(t, allowed)
-	followOpt := WithConfig(newTestConfig(map[string]bool{configuration.FLAG_FOLLOW_SYMLINKS: true}))
+	followOpt := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: true}))
 	allowed, err = singleFileFilter(alias, followOpt).IsFileAllowed(backFile, singleFileRuleFiles, nil)
 	require.NoError(t, err)
 	assert.True(t, allowed)
@@ -243,8 +242,8 @@ func TestIsFileAllowed_ThroughDirectorySymlink(t *testing.T) {
 			for _, marker := range []string{"not-git", ".git/HEAD", "real/.git/HEAD"} {
 				root := singleFileTree(t, map[string]string{marker: "x", "real/.gitignore": "*.log\n", "real/main.go": "x", "real/debug.log": "x", "real/sub/y.go": "x", "real/sub/debug.log": "x", "x.go": "x"})
 				alias := filepath.Join(root, "alias")
-				symlinkOrSkip(t, "real", alias)
-				symlinkOrSkip(t, filepath.Join("real", "sub"), filepath.Join(root, "ln"))
+				createSymlink(t, "real", alias)
+				createSymlink(t, filepath.Join("real", "sub"), filepath.Join(root, "ln"))
 				requireAllowed(t, true, root+"/ln/../x.go", option)
 				projectRoot := ""
 				if marker != ".git/HEAD" {
@@ -273,8 +272,8 @@ func TestIsFileAllowed_SymlinkedFile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := singleFileTree(t, map[string]string{"real.go": "x"})
 			link, broken := filepath.Join(root, "link.go"), filepath.Join(root, "broken.go")
-			symlinkOrSkip(t, "real.go", link)
-			symlinkOrSkip(t, "missing.go", broken)
+			createSymlink(t, "real.go", link)
+			createSymlink(t, "missing.go", broken)
 			recorder := newMetricsRecorder(t)
 			var logs bytes.Buffer
 			logger := zerolog.New(zerolog.SyncWriter(&logs))
@@ -313,7 +312,7 @@ func TestIsFileAllowed_SkipsSymlinkedRuleFile(t *testing.T) {
 			root := singleFileTree(t, map[string]string{"a.js": "x"})
 			rules := filepath.Join(singleFileTree(t, map[string]string{"rules": "*.js\n"}), "rules")
 			ruleLink := filepath.Join(root, ".gitignore")
-			symlinkOrSkip(t, rules, ruleLink)
+			createSymlink(t, rules, ruleLink)
 			recorder := newMetricsRecorder(t)
 			var logs bytes.Buffer
 			logger := zerolog.New(zerolog.SyncWriter(&logs))
@@ -353,21 +352,21 @@ func TestIsFileAllowed_FollowSymlinks(t *testing.T) {
 					projectRoot = root
 				}
 				rules := filepath.Join(singleFileTree(t, map[string]string{"rules": "*.js\n"}), "rules")
-				symlinkOrSkip(t, rules, filepath.Join(root, ".gitignore"))
+				createSymlink(t, rules, filepath.Join(root, ".gitignore"))
 
 				fileLink := filepath.Join(root, "link.go")
 				brokenLink := filepath.Join(root, "broken.go")
 				dirLink := filepath.Join(root, "alias")
-				symlinkOrSkip(t, "b.go", fileLink)
-				symlinkOrSkip(t, "missing.go", brokenLink)
-				symlinkOrSkip(t, "real", dirLink)
+				createSymlink(t, "b.go", fileLink)
+				createSymlink(t, "missing.go", brokenLink)
+				createSymlink(t, "real", dirLink)
 
 				recorder := newMetricsRecorder(t)
 				var logs bytes.Buffer
 				logger := zerolog.New(zerolog.SyncWriter(&logs))
 				opt := WithConfig(newTestConfig(map[string]bool{
-					FF_FILE_FILTER_GIT_SEMANTICS:       gitSemantics,
-					configuration.FLAG_FOLLOW_SYMLINKS: true,
+					FF_FILE_FILTER_GIT_SEMANTICS:   gitSemantics,
+					FF_FILE_FILTER_FOLLOW_SYMLINKS: true,
 				}))
 				filter := singleFileFilterLogging(projectRoot, &logger, opt, WithMetrics(recorder))
 
@@ -404,5 +403,52 @@ func TestIsFileAllowed_FollowSymlinks(t *testing.T) {
 				assert.Empty(t, recordedMetrics(t, recorder))
 			})
 		}
+	}
+}
+
+func TestIgnoreRuleOrder_ParentBeforeNested(t *testing.T) {
+	// ".github" sorts lexicographically before ".gitignore" and ".snyk", so WalkDir visits
+	// ".github/.gitignore" before root ".gitignore". Parent rules must still apply before
+	// nested rules so nested overrides win in both GetRules+GetFilteredFiles and IsFileAllowed.
+	for _, gitSemantics := range []bool{true, false} {
+		name := "git_semantics_off"
+		if gitSemantics {
+			name = "git_semantics_on"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := singleFileTree(t, map[string]string{
+				".gitignore":         "*.yml\n*.txt\n!keep.txt\n",
+				".github/.gitignore": "!ci.yml\nkeep.txt\n",
+				".github/ci.yml":     "x",
+				".github/other.yml":  "x",
+				".github/keep.txt":   "x",
+				"keep.txt":           "x",
+				"other.txt":          "x",
+			})
+			opt := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: gitSemantics}))
+			filter := NewFileFilter(root, &log.Logger, opt)
+
+			globs, err := filter.GetRules(singleFileRuleFiles)
+			require.NoError(t, err)
+			folderFiles := drainFilteredFiles(t, filter.GetFilteredFiles(filter.GetAllFiles(), globs))
+
+			cases := []struct {
+				rel  string
+				want bool
+			}{
+				{rel: ".github/ci.yml", want: true},     // nested negation overrides parent ignore
+				{rel: ".github/other.yml", want: false}, // still ignored by parent
+				{rel: ".github/keep.txt", want: false},  // nested ignore overrides parent negation
+				{rel: "keep.txt", want: true},           // parent negation still applies at root
+				{rel: "other.txt", want: false},         // parent *.txt ignore applies at root
+			}
+			for _, tc := range cases {
+				full := filepath.Join(root, filepath.FromSlash(tc.rel))
+				assert.Equal(t, tc.want, slices.Contains(folderFiles, full), "folder scan for %s", tc.rel)
+				allowed, err := filter.IsFileAllowed(full, singleFileRuleFiles, nil)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, allowed, "IsFileAllowed for %s", tc.rel)
+			}
+		})
 	}
 }
