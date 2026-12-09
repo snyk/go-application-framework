@@ -2,7 +2,6 @@ package utils
 
 import (
 	"bytes"
-	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -10,15 +9,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
-
-// errWindowsPrivilegeNotHeld is ERROR_PRIVILEGE_NOT_HELD (1314), which os.Symlink returns on Windows
-// without the symlink privilege. No POSIX errno has this value.
-const errWindowsPrivilegeNotHeld = syscall.Errno(1314)
 
 // currentImplementationName is the only implementation allowed to have known gaps: its
 // failures on scenarios with currentIncorrect skip the scenario with the difference instead
@@ -627,12 +621,7 @@ func buildScenarioRepo(t *testing.T, sc scenario) string {
 	for linkPath, target := range sc.links {
 		fullPath := filepath.Join(repoRoot, filepath.FromSlash(linkPath))
 		require.NoError(t, os.MkdirAll(filepath.Dir(fullPath), 0o755))
-		if err := os.Symlink(target, fullPath); err != nil {
-			if errors.Is(err, errWindowsPrivilegeNotHeld) {
-				t.Skip("creating symlinks on Windows needs Developer Mode or administrator rights")
-			}
-			require.NoError(t, err)
-		}
+		createSymlink(t, target, fullPath)
 	}
 	if len(sc.tracked) > 0 {
 		runScenarioGit(t, repoRoot, sc.gitEnv, append([]string{"add", "-f", "--"}, sc.tracked...)...)
