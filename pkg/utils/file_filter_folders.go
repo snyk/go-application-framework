@@ -83,7 +83,7 @@ func (e *folderExclusions) excludedByFolder(file string) bool {
 		return false
 	}
 	folder := e.of(dir)
-	return (!e.followSymlinks && folder.linked) || e.predicate.excludedByFolder(file, folder)
+	return folder.linked || e.predicate.excludedByFolder(file, folder)
 }
 
 func (e *folderExclusions) isExcluded(file string) bool {

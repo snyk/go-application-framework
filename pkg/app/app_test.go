@@ -2310,6 +2310,7 @@ func Test_CreateAppEngine_followSymlinksPrecedence(t *testing.T) {
 			_ = CreateAppEngineWithOptions(WithConfiguration(cfg))
 			assert.Equal(t, tc.want, cfg.GetBool(configuration.FLAG_FOLLOW_SYMLINKS))
 			_ = cfg.GetBool(pkg_utils.FF_FILE_FILTER_METACHARACTER_FIX)
+			require.Contains(t, gateway.requestedFlags(), "clientFileFilterGitignore_MetaCharFix")
 			assert.Equal(t, tc.wantCalled, slices.Contains(gateway.requestedFlags(), ff))
 		})
 	}
