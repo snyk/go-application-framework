@@ -14,7 +14,7 @@ import (
 // Extra exclude patterns in globs are evaluated before default rules and ruleFiles, so later and nearer rules
 // take precedence, as with GetFilteredFiles.
 //
-// filePath is made absolute, resolving ".." lexically. Unless configuration.FLAG_FOLLOW_SYMLINKS is true, a symlink
+// filePath is made absolute, resolving ".." lexically. Unless FollowSymlinks is true, a symlink
 // returns a catalog validation error (SNYK-CLI-0010), rule files that are symlinks are skipped, and a file below a
 // symlinked folder below the boundary is not allowed.
 // The boundary and the folders above it may be symlinks, which without a .git means every folder in the file's path.
