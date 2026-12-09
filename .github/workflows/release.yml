@@ -32,7 +32,7 @@ jobs:
           token: ${{ github.token }}
           branch: ${{ github.ref_name }}
           minorList: feat
-          patchList: fix, revert
+          patchList: fix, revert, perf
           noVersionBumpBehavior: warn
 
       - name: Validate version string
