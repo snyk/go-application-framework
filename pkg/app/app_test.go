@@ -2170,7 +2170,7 @@ func (r *flagGatewayRecorder) requestedFlags() []string {
 	return slices.Clone(r.flags)
 }
 
-func newFlagGatewayServer(t *testing.T) (*httptest.Server, *flagGatewayRecorder) {
+func newFlagGatewayServer(t *testing.T, flagValues ...map[string]bool) (*httptest.Server, *flagGatewayRecorder) {
 	t.Helper()
 
 	recorder := &flagGatewayRecorder{}
@@ -2194,9 +2194,9 @@ func newFlagGatewayServer(t *testing.T) (*httptest.Server, *flagGatewayRecorder)
 		recorder.flags = append(recorder.flags, request.Data.Attributes.Flags...)
 		recorder.mutex.Unlock()
 
-		enabled := true
 		evaluations := make([]v20241015.FeatureFlagAttributes, 0, len(request.Data.Attributes.Flags))
 		for _, flag := range request.Data.Attributes.Flags {
+			enabled := len(flagValues) == 0 || flagValues[0][flag]
 			evaluations = append(evaluations, v20241015.FeatureFlagAttributes{Key: flag, Value: &enabled})
 		}
 
@@ -2285,6 +2285,35 @@ func Test_CreateAppEngine_locallySetFeatureFlagIsNotEvaluatedRemotely(t *testing
 		"the flag behind a locally set key must not be evaluated remotely")
 	assert.False(t, config.GetBool(pkg_utils.FF_GITIGNORE_RESPECT_TRACKED_FILES),
 		"the local value must win over the remote one")
+}
+
+func Test_CreateAppEngine_followSymlinksPrecedence(t *testing.T) {
+	const ff = "clientFileFilter_FollowSymlinks"
+	for _, tc := range []struct {
+		name                      string
+		args                      []string
+		backend, want, wantCalled bool
+	}{
+		{"default, backend false", nil, false, false, true},
+		{"default, backend true", nil, true, true, true},
+		{"cli true overrides backend false", []string{"--follow-symlinks"}, false, true, false},
+		{"cli false overrides backend true", []string{"--follow-symlinks=false"}, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, gateway := newFlagGatewayServer(t, map[string]bool{ff: tc.backend})
+			cfg := configuration.NewWithOpts()
+			cfg.Set(configuration.API_URL, server.URL)
+			cfg.Set(configuration.ORGANIZATION, "0d2bc57c-1df9-4115-996f-4f19aa12912b")
+			flags := workflow.FlagsetFromConfigurationOptions(workflow.GetGlobalConfiguration())
+			require.NoError(t, flags.Parse(tc.args))
+			require.NoError(t, cfg.AddFlagSet(flags))
+			_ = CreateAppEngineWithOptions(WithConfiguration(cfg))
+			assert.Equal(t, tc.want, cfg.GetBool(configuration.FLAG_FOLLOW_SYMLINKS))
+			_ = cfg.GetBool(pkg_utils.FF_FILE_FILTER_METACHARACTER_FIX)
+			require.Contains(t, gateway.requestedFlags(), "clientFileFilterGitignore_MetaCharFix")
+			assert.Equal(t, tc.wantCalled, slices.Contains(gateway.requestedFlags(), ff))
+		})
+	}
 }
 
 func Test_defaultFuncOrganization_CachedClonesReResolveWithTheirOwnToken(t *testing.T) {

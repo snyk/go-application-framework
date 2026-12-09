@@ -163,13 +163,9 @@ func (r *flagRegistry) resolve(c configuration.Configuration, engine workflow.En
 // registered afterwards are picked up by the next access that needs them.
 //
 // A key that already holds a value keeps it, and its flag is left out of the
-// batch another key triggers, so it is not evaluated remotely for nothing. Two
-// limits apply. The value has to be there before the first flag is resolved -
-// an override applied later cannot unsend a request. And the batch is narrowed
-// via Configuration.IsSet, which answers a slightly narrower question than the
-// callback's own "does this key already have a value": it does not see a value
-// that only a pflag default or a non-last alternative key provides. Such a key
-// still keeps its value, its flag is merely evaluated needlessly.
+// batch another key triggers, so it is not evaluated remotely for nothing. Both
+// checks use Configuration.IsSet (unset pflag defaults do not override remote
+// flags), and an override applied after the first lookup cannot unsend a request.
 //
 // Registration has to happen before a configuration is cloned. Clone copies the
 // default value functions that exist at that moment, so a configuration cloned
@@ -189,7 +185,7 @@ func AddFeatureFlagsToConfig(
 		}
 
 		callback := func(c configuration.Configuration, existingValue any) (any, error) {
-			if existingValue != nil {
+			if existingValue != nil && c.IsSet(configKey) {
 				return existingValue, nil
 			}
 
