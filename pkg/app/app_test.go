@@ -2197,7 +2197,12 @@ func newFlagGatewayServer(t *testing.T, flagValues ...map[string]bool) (*httptes
 
 		evaluations := make([]v20241015.FeatureFlagAttributes, 0, len(request.Data.Attributes.Flags))
 		for _, flag := range request.Data.Attributes.Flags {
-			enabled := len(flagValues) == 0 || flagValues[0][flag]
+			enabled := true
+			if len(flagValues) > 0 {
+				if v, ok := flagValues[0][flag]; ok {
+					enabled = v
+				}
+			}
 			evaluations = append(evaluations, v20241015.FeatureFlagAttributes{Key: flag, Value: &enabled})
 		}
 
@@ -2327,6 +2332,8 @@ func Test_CreateAppEngine_followSymlinksFeatureFlag(t *testing.T) {
 			}
 			if tc.wantCalled {
 				assert.Contains(t, gateway.requestedFlags(), ff)
+				assert.True(t, cfg.GetBool(pkg_utils.FF_FILE_FILTER_METACHARACTER_FIX),
+					"a partial override map must leave other flags in the batch enabled")
 			} else {
 				assert.Empty(t, gateway.requestedFlags())
 			}
