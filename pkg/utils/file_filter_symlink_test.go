@@ -198,6 +198,26 @@ func TestFollowSymlinks(t *testing.T) {
 		assert.Empty(t, drainFilteredFiles(t, NewFileFilter(broken, &log.Logger, opt).GetAllFiles()))
 		assert.Empty(t, drainFilteredFiles(t, NewFileFilter(broken+string(os.PathSeparator), &log.Logger, opt).GetAllFiles()))
 	})
+	t.Run("symlink cycle at root", func(t *testing.T) {
+		dir := t.TempDir()
+		a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+		symlinkOrSkip(t, b, a)
+		symlinkOrSkip(t, a, b)
+		assert.Empty(t, drainFilteredFiles(t, NewFileFilter(a, &log.Logger, opt).GetAllFiles()))
+		assert.Empty(t, drainFilteredFiles(t, NewFileFilter(a+string(os.PathSeparator), &log.Logger, opt).GetAllFiles()))
+	})
+	t.Run("symlinked rule file", func(t *testing.T) {
+		root := t.TempDir()
+		rules := filepath.Join(t.TempDir(), "rules")
+		createFileInPath(t, rules, []byte("*.js\n"))
+		symlinkOrSkip(t, rules, filepath.Join(root, ".gitignore"))
+		createFileInPath(t, filepath.Join(root, "a.js"), []byte("x"))
+		rf := NewFileFilter(root, &log.Logger, opt)
+
+		globs, err := rf.GetRules([]string{".gitignore"})
+		require.NoError(t, err)
+		assert.Equal(t, []string{filepath.Join(root, ".gitignore")}, drainFilteredFiles(t, rf.GetFilteredFiles(rf.GetAllFiles(), globs)))
+	})
 	tree := createSymlinkTree(t)
 	tf := NewFileFilter(tree, &log.Logger, opt)
 	walked := []string{filepath.Join(tree, "real.js"), filepath.Join(tree, "real-dir", "file.js"), filepath.Join(tree, "linked_vuln.js"), filepath.Join(tree, "inside-link.js"), filepath.Join(tree, "linked-dir")}
