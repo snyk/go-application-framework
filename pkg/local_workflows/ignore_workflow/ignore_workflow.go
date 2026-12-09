@@ -60,6 +60,8 @@ const (
 
 	interactiveEnsureVersionControlMessage    = "👉🏼 Ensure the code containing the issue is committed and pushed to remote origin, so approvers can review it."
 	interactiveIgnoreRequestSubmissionMessage = "✅ Your ignore request has been submitted."
+	interactiveIgnoreRequestPendingReview     = "It applies after an approver accepts it."
+	interactiveIgnoreRequestApprovedReview    = "It is approved and applies now."
 
 	ConfigIgnoreApprovalEnabled = "internal_iaw_enabled"
 )
@@ -247,7 +249,7 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 	}
 
 	if interactive {
-		uiErr := userInterface.Output("\n  " + interactiveIgnoreRequestSubmissionMessage + "\n")
+		uiErr := userInterface.Output("\n  " + getIgnoreRequestSubmissionMessage(response.Attributes.Review) + "\n")
 		if uiErr != nil {
 			logger.Warn().Err(uiErr).Send()
 		}
@@ -273,6 +275,21 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 func getIgnoreRequestDetailsStructure(expire, userName, orgName, findingsId, repoUrl, ignoreType, reason string) string {
 	requestedOn := time.Now().Format(time.DateOnly)
 	return fmt.Sprintf("\n  Organization:  %s\n  Requested on:  %s\n  Requested by:  %s\n  Finding ID:    %s\n  Repository:    %s\n  Expiration:    %s\n  Ignore type:   %s\n  Reason:        %s", orgName, requestedOn, userName, findingsId, git.StripGitCredentials(repoUrl), expire, ignoreType, reason)
+}
+
+// getIgnoreRequestSubmissionMessage returns the line shown once an ignore request is sent. With the ignore approval
+// workflow on, the review of a new request is pending or, when it is auto-approved, approved, and the line also says
+// when the ignore applies. For any other review, such as not-required when the workflow is off, it is the submission
+// message alone.
+func getIgnoreRequestSubmissionMessage(review policyApi.PolicyReview) string {
+	switch review {
+	case policyApi.PolicyReviewPending:
+		return interactiveIgnoreRequestSubmissionMessage + " " + interactiveIgnoreRequestPendingReview
+	case policyApi.PolicyReviewApproved:
+		return interactiveIgnoreRequestSubmissionMessage + " " + interactiveIgnoreRequestApprovedReview
+	default:
+		return interactiveIgnoreRequestSubmissionMessage
+	}
 }
 
 func getExpireValue(expiryString string) (*time.Time, error) {

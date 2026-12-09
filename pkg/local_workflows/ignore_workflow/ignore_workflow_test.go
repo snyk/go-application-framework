@@ -913,6 +913,9 @@ const (
 	versionControlLine      = "\n👉🏼 Ensure the code containing the issue is committed and pushed to remote origin, so approvers can review it."
 	findingIdPromptOutput   = "<p class='prompt-help'>\nEnter the Finding ID of the issue you want to ignore.</p>"
 	requestSentEvent        = "<request sent>"
+	submittedResultLine     = "\n  ✅ Your ignore request has been submitted.\n"
+	pendingResultLine       = "\n  ✅ Your ignore request has been submitted. It applies after an approver accepts it.\n"
+	approvedResultLine      = "\n  ✅ Your ignore request has been submitted. It is approved and applies now.\n"
 )
 
 // ignoreCreateRun records, in order, what a run of the ignore.create workflow prints and when it sends its requests.
@@ -1518,7 +1521,7 @@ func Test_ignoreCreateWorkflowEntryPoint_emptyFlagErrors(t *testing.T) {
 
 func Test_ignoreCreateWorkflowEntryPoint_output(t *testing.T) {
 	codeId := uuid.New().String()
-	submittedLine := "\n  ✅ Your ignore request has been submitted.\n"
+	// both responses are pending, so the last line says that the ignore applies after an approver accepts it
 	testCases := []struct {
 		name      string
 		findingId string
@@ -1553,7 +1556,7 @@ func Test_ignoreCreateWorkflowEntryPoint_output(t *testing.T) {
 			_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
 			require.NoError(t, err)
 
-			assert.Equal(t, []string{versionControlLine, details, requestSentEvent, submittedLine}, run.events)
+			assert.Equal(t, []string{versionControlLine, details, requestSentEvent, pendingResultLine}, run.events)
 		})
 
 		t.Run(tc.name+", interactive, id typed at the prompt", func(t *testing.T) {
@@ -1563,7 +1566,7 @@ func Test_ignoreCreateWorkflowEntryPoint_output(t *testing.T) {
 			_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
 			require.NoError(t, err)
 
-			assert.Equal(t, []string{versionControlLine, findingIdPromptOutput, details, requestSentEvent, submittedLine}, run.events)
+			assert.Equal(t, []string{versionControlLine, findingIdPromptOutput, details, requestSentEvent, pendingResultLine}, run.events)
 		})
 
 		t.Run(tc.name+", non-interactive", func(t *testing.T) {
@@ -1575,6 +1578,33 @@ func Test_ignoreCreateWorkflowEntryPoint_output(t *testing.T) {
 
 			assert.Equal(t, []string{requestSentEvent}, run.events)
 		})
+	}
+}
+
+func Test_ignoreCreateWorkflowEntryPoint_resultLineFollowsReview(t *testing.T) {
+	testCases := []struct {
+		review     policyApi.PolicyReview
+		resultLine string
+	}{
+		{review: policyApi.PolicyReviewPending, resultLine: pendingResultLine},
+		{review: policyApi.PolicyReviewApproved, resultLine: approvedResultLine},
+		// without the ignore approval workflow the line is unchanged
+		{review: policyApi.PolicyReviewNotRequired, resultLine: submittedResultLine},
+	}
+
+	for _, tc := range testCases {
+		for _, findingId := range []string{uuid.New().String(), testOpenSourceId} {
+			t.Run(fmt.Sprintf("%s (open source=%t)", tc.review, findingId == testOpenSourceId), func(t *testing.T) {
+				run := setupIgnoreCreateRun(t, true, getOpenSourcePolicyResponse(t, tc.review))
+				run.config.Set(FindingsIdKey, findingId)
+
+				_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+				require.NoError(t, err)
+
+				require.NotEmpty(t, run.events)
+				assert.Equal(t, tc.resultLine, run.events[len(run.events)-1])
+			})
+		}
 	}
 }
 
