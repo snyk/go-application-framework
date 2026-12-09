@@ -80,7 +80,7 @@ func (r *recordingClient) UploadFiles(ctx context.Context, orgID uploadrevision2
 	return r.FakeSealableClient.UploadFiles(ctx, orgID, revisionID, files)
 }
 
-func setupLargeFileTest(t *testing.T, content []byte) (fileupload.Client, *recordingClient, string) {
+func setupLargeFileTest(t *testing.T, content []byte, opts ...fileupload.Option) (fileupload.Client, *recordingClient, string) {
 	t.Helper()
 
 	rec := &recordingClient{
@@ -97,7 +97,11 @@ func setupLargeFileTest(t *testing.T, content []byte) (fileupload.Client, *recor
 	path := filepath.Join(t.TempDir(), "bundle")
 	require.NoError(t, os.WriteFile(path, content, 0o600))
 
-	client := fileupload.NewClient(nil, fileupload.Config{OrgID: uuid.New()}, fileupload.WithUploadRevisionSealableClient(rec), fileupload.WithLargeFileUpload(true))
+	allOpts := append([]fileupload.Option{
+		fileupload.WithUploadRevisionSealableClient(rec),
+		fileupload.WithLargeFileUpload(true),
+	}, opts...)
+	client := fileupload.NewClient(nil, fileupload.Config{OrgID: uuid.New()}, allOpts...)
 
 	return client, rec, path
 }
@@ -217,6 +221,38 @@ func Test_CreateRevisionFromLargeFile_Validation(t *testing.T) {
 			assert.Zero(t, rec.uploads)
 		})
 	}
+
+	t.Run("follows a symlink to a regular file when WithFollowSymlinks is enabled", func(t *testing.T) {
+		client, rec, target := setupLargeFileTest(t, []byte("secret"), fileupload.WithFollowSymlinks(true))
+		link := filepath.Join(filepath.Dir(target), "link")
+		require.NoError(t, os.Symlink(target, link))
+
+		res, err := createFromLargeFile(t.Context(), client, link)
+		require.NoError(t, err)
+		assert.Empty(t, res.SkippedFiles)
+
+		files, err := rec.GetSealedRevisionFiles(res.RevisionID)
+		require.NoError(t, err)
+		require.Len(t, files, 1)
+		assert.Equal(t, "link_chunk_v1_0000", files[0].Path)
+		assert.Equal(t, "secret", files[0].Content)
+	})
+
+	t.Run("skips a broken symlink with FileAccessError when WithFollowSymlinks is enabled", func(t *testing.T) {
+		client, rec, target := setupLargeFileTest(t, []byte("secret"), fileupload.WithFollowSymlinks(true))
+		link := filepath.Join(filepath.Dir(target), "link")
+		require.NoError(t, os.Symlink(target+"-missing", link))
+
+		res, err := createFromLargeFile(t.Context(), client, link)
+		require.ErrorIs(t, err, fileupload.ErrNoFilesProvided)
+		require.Len(t, res.SkippedFiles, 1)
+		assert.Equal(t, "link", res.SkippedFiles[0].Path)
+		var fileAccessErr *fileupload.FileAccessError
+		require.ErrorAs(t, res.SkippedFiles[0].Reason, &fileAccessErr)
+		var specialErr *fileupload.SpecialFileError
+		assert.NotErrorAs(t, res.SkippedFiles[0].Reason, &specialErr)
+		assert.Zero(t, rec.uploads)
+	})
 
 	t.Run("file whose chunk name is too long is skipped without aborting the revision", func(t *testing.T) {
 		client, rec, first := setupLargeFileTest(t, testContent(testChunkSize+1))

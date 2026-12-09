@@ -55,14 +55,14 @@ func Test_openLargeFile_SizeLimit(t *testing.T) {
 	}
 
 	t.Run("file of exactly the limit is accepted", func(t *testing.T) {
-		file, size, err := openLargeFile(write(t, 100), "bundle", 100)
+		file, size, err := openLargeFile(write(t, 100), "bundle", 100, false)
 		require.NoError(t, err)
 		require.NoError(t, file.Close())
 		assert.EqualValues(t, 100, size)
 	})
 
 	t.Run("file over the limit is rejected", func(t *testing.T) {
-		file, _, err := openLargeFile(write(t, 101), "bundle", 100)
+		file, _, err := openLargeFile(write(t, 101), "bundle", 100, false)
 		require.Nil(t, file)
 		var sizeErr *FileSizeLimitError
 		require.ErrorAs(t, err, &sizeErr)

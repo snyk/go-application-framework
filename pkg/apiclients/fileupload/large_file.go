@@ -71,7 +71,7 @@ func (c *largeFileClient) CreateRevisionFromChan(ctx context.Context, paths <-ch
 		encodedPath := c.pathEncoder(relPath)
 
 		// A file that cannot be uploaded (missing, unreadable, special or too large) is skipped, not fatal.
-		file, size, err := openLargeFile(path, encodedPath, maxLargeFileSize)
+		file, size, err := openLargeFile(path, encodedPath, maxLargeFileSize, c.followSymlinks)
 		if err != nil {
 			c.logger.Debug().Err(err).Msgf("skipping file: %s", path)
 			res.SkippedFiles = append(res.SkippedFiles, SkippedFile{Path: encodedPath, Reason: err})
@@ -177,10 +177,10 @@ func (r *chunkReader) Read(p []byte) (int, error) {
 // openLargeFile opens the file at path and validates it is a regular file of at most maxSize bytes.
 // Errors identify the file by name (the root-relative path), matching the path of the skipped file entry.
 // The caller must close the returned file.
-func openLargeFile(path, name string, maxSize int64) (*os.File, int64, error) {
+func openLargeFile(path, name string, maxSize int64, followSymlinks bool) (*os.File, int64, error) {
 	// Opening a special file such as a named pipe blocks until a writer appears and cannot be interrupted
 	// by cancellation, so the file type is decided before it is opened, like in the batched upload.
-	pre, err := os.Lstat(path)
+	pre, err := statPath(path, followSymlinks)
 	if err != nil {
 		return nil, 0, uploadrevision.NewFileAccessError(name, err)
 	}

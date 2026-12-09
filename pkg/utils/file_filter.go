@@ -185,6 +185,10 @@ func (fw *FileFilter) gitSemantics() bool {
 	return fw.config.GetBool(FF_FILE_FILTER_GIT_SEMANTICS)
 }
 
+func (fw *FileFilter) followSymlinks() bool {
+	return fw.config.GetBool(configuration.FLAG_FOLLOW_SYMLINKS)
+}
+
 // Avoid computing metrics when no recorder is configured.
 func (fw *FileFilter) recordBool(variant, key string, getMetric func() bool) {
 	if fw.metrics.IsRecording() {
@@ -258,9 +262,8 @@ func NewFileFilterFromConfig(path string, logger *zerolog.Logger, config configu
 }
 
 // GetAllFiles traverses a given dir path and fetches all filesToFilter in the directory.
-// Symlinks are never followed or returned, because the file they point to may be outside the directory.
-// If the root itself is a symlink, nothing is returned and it is reported as skipped with a warning. To tell that
-// apart from an empty folder, call GetRules, which returns a catalog validation error (SNYK-CLI-0010).
+// Unless configuration.FLAG_FOLLOW_SYMLINKS is true, symlinks are not followed or returned, and a symlinked root
+// returns nothing while reporting itself as skipped with a warning (GetRules returns SNYK-CLI-0010).
 // Skipped symlinks are logged and counted by WithMetrics on every call.
 // With FF_FILE_FILTER_GIT_SEMANTICS, folders named .git are not entered.
 func (fw *FileFilter) GetAllFiles() chan string {
@@ -274,8 +277,9 @@ func (fw *FileFilter) walkFiles(reportSymlinks bool) chan string {
 		defer close(filesCh)
 		defer fw.flushSkippedSymlinkCount()
 
+		followSymlinks := fw.followSymlinks()
 		// A path with a trailing separator makes the OS follow a symlinked root, so WalkDir would list its target.
-		if err := checkNotSymlink(fw.path); err != nil {
+		if !followSymlinks && checkNotSymlink(fw.path) != nil {
 			fw.reportSkippedRoot()
 			return
 		}
@@ -286,7 +290,7 @@ func (fw *FileFilter) walkFiles(reportSymlinks bool) chan string {
 				return err
 			}
 
-			if d.Type()&fs.ModeSymlink != 0 {
+			if !followSymlinks && d.Type()&fs.ModeSymlink != 0 {
 				if reportSymlinks {
 					fw.reportSkippedSymlink(path)
 				}
@@ -314,14 +318,15 @@ func (fw *FileFilter) walkFiles(reportSymlinks bool) chan string {
 }
 
 // GetRules builds a list of glob patterns that can be used to filter filesToFilter.
-// Rule files that are symlinks are never read, as GetAllFiles does not return them.
-// It returns a catalog validation error (SNYK-CLI-0010) if the root itself is a symlink, which it also
-// reports as skipped.
+// Unless configuration.FLAG_FOLLOW_SYMLINKS is true, symlinked rule files are skipped and a symlinked root
+// returns a catalog validation error (SNYK-CLI-0010) and is reported as skipped.
 func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
-	if err := checkNotSymlink(fw.path); err != nil {
-		fw.reportSkippedRoot()
-		fw.flushSkippedSymlinkCount()
-		return nil, err
+	if !fw.followSymlinks() {
+		if err := checkNotSymlink(fw.path); err != nil {
+			fw.reportSkippedRoot()
+			fw.flushSkippedSymlinkCount()
+			return nil, err
+		}
 	}
 
 	variant := fw.metricVariant()
@@ -357,17 +362,17 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 // GetFilteredFiles returns a filtered channel of filepaths from a given channel of filespaths and glob patterns to filter on.
 // With FF_FILE_FILTER_GIT_SEMANTICS, which is on unless the configuration sets it to false, a file inside an excluded
 // folder below the FileFilter's path is filtered out even if a later negation matches it, as in git, and paths with a
-// .git element are filtered out whatever the rules say. Symlinks, and files inside a symlinked folder below the
-// FileFilter's path, are always filtered out, and nothing is returned if the FileFilter's path is a symlink.
-// Each skipped symlink is logged and counted by WithMetrics once per run; for a file below a symlinked folder, the
-// topmost symlinked folder below the FileFilter's path is reported.
+// .git element are filtered out whatever the rules say. Unless configuration.FLAG_FOLLOW_SYMLINKS is true, symlinks
+// and files inside a symlinked folder below the FileFilter's path are filtered out, and nothing is returned if the
+// FileFilter's path is a symlink. Each skipped symlink is logged and counted by WithMetrics once per run; for a file
+// below a symlinked folder, the topmost symlinked folder below the FileFilter's path is reported.
 func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan string {
 	var filteredFilesCh = make(chan string)
 
 	go func() {
 		// GetAllFiles yields nothing for a symlinked root, so paths a caller passes through it must not pass either.
 		// The input is drained so that its producer is not left blocked.
-		if checkNotSymlink(fw.path) != nil {
+		if !fw.followSymlinks() && checkNotSymlink(fw.path) != nil {
 			fw.reportSkippedRoot()
 			fw.flushSkippedSymlinkCount()
 			for range filesCh {

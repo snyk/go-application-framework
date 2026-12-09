@@ -48,14 +48,21 @@ type batchingResult struct {
 
 var errFileChanged = errors.New("file changed while it was opened")
 
+func statPath(path string, followSymlinks bool) (os.FileInfo, error) {
+	if followSymlinks {
+		return os.Stat(path)
+	}
+	return os.Lstat(path)
+}
+
 func openChecked(path, name string, expected os.FileInfo) (*os.File, os.FileInfo, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, nil, uploadrevision.NewFileAccessError(name, err)
 	}
 
-	// The opened file must be the one that was Lstat-ed, so a replacement by a symlink or any other file
-	// between the Lstat and the open is rejected.
+	// The opened file must be the one checked by statPath (Lstat by default, Stat when following symlinks),
+	// so a replacement between the stat and the open is rejected.
 	opened, err := file.Stat()
 	if err != nil {
 		file.Close()
@@ -99,17 +106,19 @@ func checkReadable(path string) error {
 // neither its content nor a file descriptor until it is streamed.
 //
 // Because the file is opened when the batch is streamed, long after batching, the type is
-// re-checked with Lstat before opening (opening a swapped-in named pipe would block). Comparing
-// against that fresh Lstat rather than the batching-time stat keeps atomic-rename saves working.
+// re-checked with statPath (Lstat by default, Stat when following symlinks) before opening
+// (opening a swapped-in named pipe would block). Comparing against that fresh stat rather than
+// the batching-time stat keeps atomic-rename saves working.
 type lazyFileReader struct {
-	path    string
-	name    string
-	content *bytes.Reader
+	path           string
+	name           string
+	followSymlinks bool
+	content        *bytes.Reader
 }
 
 func (r *lazyFileReader) Read(p []byte) (int, error) {
 	if r.content == nil {
-		current, err := os.Lstat(r.path)
+		current, err := statPath(r.path, r.followSymlinks)
 		if err != nil {
 			return 0, err
 		}
@@ -136,6 +145,7 @@ func createUploadFile(
 	path string,
 	encodePath PathEncoder,
 	transcode ContentTranscoder,
+	followSymlinks bool,
 ) (uploadrevision.UploadFile, *SkippedFile) {
 	relPath, err := utils.ToRelativeUnixPath(rootPath, path)
 	if err != nil {
@@ -145,12 +155,12 @@ func createUploadFile(
 
 	relPath = encodePath(relPath)
 
-	info, err := os.Lstat(path)
+	info, err := statPath(path, followSymlinks)
 	if err != nil {
 		return uploadrevision.UploadFile{}, &SkippedFile{Path: relPath, Reason: uploadrevision.NewFileAccessError(path, err)}
 	}
 
-	// Reading a device file would never return, and symlinks must not be followed, so this has to be decided before the read.
+	// Reading a device file would never return, and symlinks are not followed unless enabled, so this has to be decided before the read.
 	if !info.Mode().IsRegular() {
 		return uploadrevision.UploadFile{}, &SkippedFile{Path: relPath, Reason: uploadrevision.NewSpecialFileError(relPath, info.Mode())}
 	}
@@ -178,7 +188,7 @@ func createUploadFile(
 	return uploadrevision.UploadFile{
 		Path:   relPath,
 		Size:   info.Size(),
-		Reader: &lazyFileReader{path: path, name: relPath},
+		Reader: &lazyFileReader{path: path, name: relPath, followSymlinks: followSymlinks},
 	}, nil
 }
 
@@ -189,6 +199,7 @@ func batchPaths(
 	logger *zerolog.Logger,
 	pathEncoder PathEncoder,
 	contentTranscoder ContentTranscoder,
+	followSymlinks bool,
 	filters ...filter,
 ) iter.Seq[*batchingResult] {
 	return func(yield func(*batchingResult) bool) {
@@ -201,7 +212,7 @@ func batchPaths(
 			Int64("total_payload_limit_bytes", limits.TotalPayloadSizeLimit).
 			Msg("Starting file batching")
 		for path := range paths {
-			file, skippedFile := createUploadFile(rootPath, path, pathEncoder, contentTranscoder)
+			file, skippedFile := createUploadFile(rootPath, path, pathEncoder, contentTranscoder, followSymlinks)
 			if skippedFile != nil {
 				logger.Debug().Err(skippedFile.Reason).Msgf("skipping file: %s", path)
 				skipped = append(skipped, *skippedFile)

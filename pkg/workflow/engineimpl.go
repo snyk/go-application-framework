@@ -825,6 +825,7 @@ func GetGlobalConfiguration() ConfigurationOptions {
 	globalFLags.String(configuration.TENANT, "", "")
 	globalFLags.BoolP(configuration.DEBUG, "d", false, "")
 	globalFLags.Bool(configuration.INSECURE_HTTPS, false, "")
+	globalFLags.Bool(configuration.FLAG_FOLLOW_SYMLINKS, false, "")
 	return ConfigurationOptionsFromFlagset(globalFLags)
 }
 
