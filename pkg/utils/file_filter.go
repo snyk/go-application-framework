@@ -278,14 +278,26 @@ func (fw *FileFilter) walkFiles(reportSymlinks bool) chan string {
 		defer fw.flushSkippedSymlinkCount()
 
 		followSymlinks := fw.followSymlinks()
-		// A path with a trailing separator makes the OS follow a symlinked root, so WalkDir would list its target.
-		if !followSymlinks && checkNotSymlink(fw.path) != nil {
-			fw.reportSkippedRoot()
-			return
+		walkRoot := fw.path
+		if !followSymlinks {
+			// A path with a trailing separator makes the OS follow a symlinked root, so WalkDir would list its target.
+			if checkNotSymlink(fw.path) != nil {
+				fw.reportSkippedRoot()
+				return
+			}
+		} else if isSymlink(fw.path) {
+			info, err := os.Stat(fw.path)
+			if err != nil {
+				fw.logger.Error().Msgf("walk dir failed: %v", err)
+				return
+			}
+			if info.IsDir() {
+				walkRoot = fw.path + string(os.PathSeparator)
+			}
 		}
 
 		gitSemantics := fw.gitSemantics()
-		err := filepath.WalkDir(fw.path, func(path string, d fs.DirEntry, err error) error {
+		err := filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
