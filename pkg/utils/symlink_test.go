@@ -25,9 +25,9 @@ func requireSymlinkCatalogError(t *testing.T, err error, path string) {
 func TestCheckNotSymlink(t *testing.T) {
 	dir := t.TempDir()
 	createFileInPath(t, filepath.Join(dir, "real-dir", "file.js"), []byte("x"))
-	symlinkOrSkip(t, filepath.Join(dir, "real-dir", "file.js"), filepath.Join(dir, "file-link"))
-	symlinkOrSkip(t, "real-dir", filepath.Join(dir, "dir-link"))
-	symlinkOrSkip(t, "missing", filepath.Join(dir, "broken-link"))
+	createSymlink(t, filepath.Join(dir, "real-dir", "file.js"), filepath.Join(dir, "file-link"))
+	createSymlink(t, "real-dir", filepath.Join(dir, "dir-link"))
+	createSymlink(t, "missing", filepath.Join(dir, "broken-link"))
 	sep := string(os.PathSeparator)
 	cases := []struct {
 		name, path string
