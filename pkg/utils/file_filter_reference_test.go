@@ -129,7 +129,8 @@ func referenceInExcludedFolder(root, file string, isExcluded func(file, target s
 // symlinked folder. With FF_FILE_FILTER_GIT_SEMANTICS it also drops the other deliberate differences: files inside
 // a folder below the filter's path that the rules match, and paths with a .git element.
 func (fw *FileFilter) referenceFilteredFiles(files []string, globs []string) []string {
-	isExcluded := fw.referenceExclusionPredicate(globs)
+	// GetRules returns plain globs, so restore their marks as GetFilteredFiles does, or the reference would miss exact semantics.
+	isExcluded := fw.referenceExclusionPredicate(fw.marks.restore(globs))
 	gitSemantics := fw.gitSemantics()
 	var kept []string
 	for _, file := range files {
