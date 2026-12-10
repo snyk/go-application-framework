@@ -10,9 +10,22 @@ import (
 	"github.com/go-git/go-git/v5"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"github.com/snyk/error-catalog-golang-public/snyk_errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func requireSymlinkCatalogError(t *testing.T, err error, path string) {
+	t.Helper()
+	var catalogErr snyk_errors.Error
+	require.ErrorAs(t, err, &catalogErr)
+	assert.Equal(t, "SNYK-CLI-0010", catalogErr.ErrorCode)
+	assert.Equal(t, path, catalogErr.Meta["path"])
+	assert.Equal(t, path+" is a symbolic link. Snyk does not follow symbolic links; pass the real path instead.", catalogErr.Detail)
+	var symlinkErr *symlinkError
+	require.ErrorAs(t, err, &symlinkErr)
+	assert.Equal(t, path, symlinkErr.Path)
+}
 
 var singleFileRuleFiles = []string{".gitignore", ".snyk"}
 

@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/snyk/error-catalog-golang-public/cli"
+	"github.com/snyk/error-catalog-golang-public/snyk_errors"
 )
 
 // IsFileAllowed reports whether the rules allow the file at filePath, without walking a folder.
@@ -38,13 +41,15 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 	stat := os.Lstat
 	if followSymlinks {
 		stat = os.Stat
-	} else if err = checkNotSymlink(file); err != nil {
-		fw.reportSkippedSymlink(file)
-		return false, err
 	}
 	info, err := stat(file)
 	if err != nil {
 		return false, err
+	}
+	if !followSymlinks && info.Mode()&os.ModeSymlink != 0 {
+		fw.reportSkippedSymlink(file)
+		cause := &symlinkError{Path: file}
+		return false, cli.NewValidationFailureError(cause.Error(), snyk_errors.WithMeta("path", file), snyk_errors.WithCause(cause))
 	}
 	if info.IsDir() {
 		return false, fmt.Errorf("%s is a directory, not a file", filePath)

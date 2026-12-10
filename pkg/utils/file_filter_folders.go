@@ -122,8 +122,7 @@ func inGitFolder(slashPath string) bool {
 		strings.Contains(slashPath, "/"+gitFolderName+"/")
 }
 
-// isSymlink reports whether file is a symbolic link; paths that cannot be stat'ed return false. A path
-// that cannot be stat'ed is not reported as a symlink.
+// isSymlink reports whether file is a symbolic link; paths that cannot be stat'ed return false.
 func isSymlink(file string) bool {
 	info, err := os.Lstat(file)
 	return err == nil && info.Mode()&fs.ModeSymlink != 0
@@ -141,7 +140,8 @@ func (e *folderExclusions) of(slashDir string) excludedFolder {
 			state := e.predicate.folderState(slashDir, parent)
 			if !e.followSymlinks {
 				state.linked = parent.linked
-				if parent.linked == "" && isSymlink(filepath.FromSlash(slashDir)) {
+				base := path.Base(slashDir)
+				if parent.linked == "" && base != "." && base != ".." && isSymlink(filepath.FromSlash(slashDir)) {
 					state.linked = slashDir
 				}
 			}
