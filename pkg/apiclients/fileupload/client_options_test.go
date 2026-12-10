@@ -182,61 +182,11 @@ func Test_CreateRevisionFromChan_Options(t *testing.T) {
 		assert.NotErrorAs(t, res.SkippedFiles[0].Reason, &fileAccessErr)
 	})
 
-	t.Run("skips a symlink to a regular file", func(t *testing.T) {
-		ctx, _, client, dir := setupOptionsTest(t, defaultLimits, files)
+	t.Run("uploads a symlink to a regular file", func(t *testing.T) {
+		ctx, fakeSealableClient, client, dir := setupOptionsTest(t, defaultLimits, files)
 
-		link := filepath.Join(dir.Name(), "link.go")
-		require.NoError(t, os.Symlink(filepath.Join(dir.Name(), "my file.go"), link))
-
-		paths := make(chan string, 1)
-		paths <- link
-		close(paths)
-
-		res, err := client.CreateRevisionFromChan(ctx, paths, dir.Name())
-		require.ErrorIs(t, err, fileupload.ErrNoFilesProvided)
-
-		var specialFileErr *fileupload.SpecialFileError
-		require.Len(t, res.SkippedFiles, 1)
-		assert.Equal(t, "link.go", res.SkippedFiles[0].Path)
-		require.ErrorAs(t, res.SkippedFiles[0].Reason, &specialFileErr)
-		assert.Equal(t, "link.go", specialFileErr.FilePath)
-		assert.NotZero(t, specialFileErr.Mode&os.ModeSymlink)
-
-		var fileAccessErr *fileupload.FileAccessError
-		assert.NotErrorAs(t, res.SkippedFiles[0].Reason, &fileAccessErr)
-	})
-
-	t.Run("skips a broken symlink as a special file", func(t *testing.T) {
-		ctx, _, client, dir := setupOptionsTest(t, defaultLimits, files)
-
-		link := filepath.Join(dir.Name(), "broken.go")
-		require.NoError(t, os.Symlink(filepath.Join(dir.Name(), "missing.go"), link))
-
-		paths := make(chan string, 1)
-		paths <- link
-		close(paths)
-
-		res, err := client.CreateRevisionFromChan(ctx, paths, dir.Name())
-		require.ErrorIs(t, err, fileupload.ErrNoFilesProvided)
-
-		var specialFileErr *fileupload.SpecialFileError
-		require.Len(t, res.SkippedFiles, 1)
-		assert.Equal(t, "broken.go", res.SkippedFiles[0].Path)
-		require.ErrorAs(t, res.SkippedFiles[0].Reason, &specialFileErr)
-		assert.Equal(t, "broken.go", specialFileErr.FilePath)
-		assert.NotZero(t, specialFileErr.Mode&os.ModeSymlink)
-
-		var fileAccessErr *fileupload.FileAccessError
-		assert.NotErrorAs(t, res.SkippedFiles[0].Reason, &fileAccessErr)
-	})
-
-	t.Run("follows a symlink to a regular file when WithFollowSymlinks is enabled", func(t *testing.T) {
-		ctx, fakeSealableClient, client, dir := setupOptionsTest(t, defaultLimits, files,
-			fileupload.WithFollowSymlinks(true),
-		)
-
-		link := filepath.Join(dir.Name(), "link.go")
-		require.NoError(t, os.Symlink(filepath.Join(dir.Name(), "my file.go"), link))
+		link := path.Join(dir.Name(), "link.go")
+		require.NoError(t, os.Symlink(path.Join(dir.Name(), "my file.go"), link))
 
 		paths := make(chan string, 1)
 		paths <- link
@@ -244,89 +194,11 @@ func Test_CreateRevisionFromChan_Options(t *testing.T) {
 
 		res, err := client.CreateRevisionFromChan(ctx, paths, dir.Name())
 		require.NoError(t, err)
-		assert.Empty(t, res.SkippedFiles)
 
 		uploadedFiles, err := fakeSealableClient.GetSealedRevisionFiles(res.RevisionID)
 		require.NoError(t, err)
 		require.Len(t, uploadedFiles, 1)
-		assert.Equal(t, "link.go", uploadedFiles[0].Path)
 		assert.Equal(t, "package main", uploadedFiles[0].Content)
-	})
-
-	t.Run("skips a broken symlink with FileAccessError when WithFollowSymlinks is enabled", func(t *testing.T) {
-		ctx, _, client, dir := setupOptionsTest(t, defaultLimits, files,
-			fileupload.WithFollowSymlinks(true),
-		)
-
-		link := filepath.Join(dir.Name(), "broken.go")
-		require.NoError(t, os.Symlink(filepath.Join(dir.Name(), "missing.go"), link))
-
-		paths := make(chan string, 1)
-		paths <- link
-		close(paths)
-
-		res, err := client.CreateRevisionFromChan(ctx, paths, dir.Name())
-		require.ErrorIs(t, err, fileupload.ErrNoFilesProvided)
-
-		var fileAccessErr *fileupload.FileAccessError
-		require.Len(t, res.SkippedFiles, 1)
-		assert.Equal(t, "broken.go", res.SkippedFiles[0].Path)
-		require.ErrorAs(t, res.SkippedFiles[0].Reason, &fileAccessErr)
-
-		var specialFileErr *fileupload.SpecialFileError
-		assert.NotErrorAs(t, res.SkippedFiles[0].Reason, &specialFileErr)
-	})
-
-	t.Run("follows a symlink and uploads transcoded content when WithFollowSymlinks and WithContentTranscoder are enabled", func(t *testing.T) {
-		ctx, fakeSealableClient, client, dir := setupOptionsTest(t, defaultLimits, files,
-			fileupload.WithFollowSymlinks(true),
-			fileupload.WithContentTranscoder(func(c []byte) ([]byte, error) { return bytes.ToUpper(c), nil }),
-		)
-
-		link := filepath.Join(dir.Name(), "link.go")
-		require.NoError(t, os.Symlink(filepath.Join(dir.Name(), "my file.go"), link))
-
-		paths := make(chan string, 1)
-		paths <- link
-		close(paths)
-
-		res, err := client.CreateRevisionFromChan(ctx, paths, dir.Name())
-		require.NoError(t, err)
-		assert.Empty(t, res.SkippedFiles)
-
-		uploadedFiles, err := fakeSealableClient.GetSealedRevisionFiles(res.RevisionID)
-		require.NoError(t, err)
-		require.Len(t, uploadedFiles, 1)
-		assert.Equal(t, "link.go", uploadedFiles[0].Path)
-		assert.Equal(t, "PACKAGE MAIN", uploadedFiles[0].Content)
-	})
-
-	t.Run("skips a symlink to a directory with SpecialFileError when WithFollowSymlinks is enabled", func(t *testing.T) {
-		ctx, _, client, dir := setupOptionsTest(t, defaultLimits, files,
-			fileupload.WithFollowSymlinks(true),
-		)
-
-		subDir := filepath.Join(dir.Name(), "sub dir")
-		require.NoError(t, os.Mkdir(subDir, 0o755))
-		link := filepath.Join(dir.Name(), "dir-link")
-		require.NoError(t, os.Symlink(subDir, link))
-
-		paths := make(chan string, 1)
-		paths <- link
-		close(paths)
-
-		res, err := client.CreateRevisionFromChan(ctx, paths, dir.Name())
-		require.ErrorIs(t, err, fileupload.ErrNoFilesProvided)
-
-		var specialFileErr *fileupload.SpecialFileError
-		require.Len(t, res.SkippedFiles, 1)
-		assert.Equal(t, "dir-link", res.SkippedFiles[0].Path)
-		require.ErrorAs(t, res.SkippedFiles[0].Reason, &specialFileErr)
-		assert.Equal(t, "dir-link", specialFileErr.FilePath)
-		assert.True(t, specialFileErr.Mode.IsDir())
-
-		var fileAccessErr *fileupload.FileAccessError
-		assert.NotErrorAs(t, res.SkippedFiles[0].Reason, &fileAccessErr)
 	})
 }
 

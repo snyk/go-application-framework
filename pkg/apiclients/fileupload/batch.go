@@ -2,8 +2,6 @@ package fileupload
 
 import (
 	"bytes"
-	"errors"
-	"io"
 	"iter"
 	"os"
 
@@ -46,49 +44,17 @@ type batchingResult struct {
 	skippedFiles []SkippedFile
 }
 
-var errFileChanged = errors.New("file changed while it was opened")
-
-func statPath(path string, followSymlinks bool) (os.FileInfo, error) {
-	if followSymlinks {
-		return os.Stat(path)
-	}
-	return os.Lstat(path)
-}
-
-func openChecked(path, name string, expected os.FileInfo) (*os.File, os.FileInfo, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, nil, uploadrevision.NewFileAccessError(name, err)
-	}
-
-	// The opened file must be the one checked by statPath (Lstat by default, Stat when following symlinks),
-	// so a replacement between the stat and the open is rejected.
-	opened, err := file.Stat()
-	if err != nil {
-		file.Close()
-		return nil, nil, uploadrevision.NewFileAccessError(name, err)
-	}
-	if !os.SameFile(expected, opened) {
-		file.Close()
-		return nil, nil, uploadrevision.NewFileAccessError(name, errFileChanged)
-	}
-
-	return file, opened, nil
-}
-
-func openAndReadChecked(path, name string, expected os.FileInfo) ([]byte, error) {
-	file, _, err := openChecked(path, name, expected)
+func readAndTranscode(path string, transcode ContentTranscoder) ([]byte, error) {
+	content, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
 
-	content, err := io.ReadAll(file)
-	if err != nil {
-		return nil, uploadrevision.NewFileAccessError(name, err)
+	if transcode == nil {
+		return content, nil
 	}
 
-	return content, nil
+	return transcode(content)
 }
 
 // checkReadable confirms the file can be opened, so that an unreadable file is skipped during
@@ -102,31 +68,21 @@ func checkReadable(path string) error {
 	return file.Close()
 }
 
-// lazyFileReader reads a regular file the first time it is read, so that a batched file holds
-// neither its content nor a file descriptor until it is streamed.
+// transcodedFileReader reads and transcodes a file the first time it is read, so that a batched
+// file holds neither its content nor a file descriptor until it is streamed.
 //
-// Because the file is opened when the batch is streamed, long after batching, the type is
-// re-checked with statPath (Lstat by default, Stat when following symlinks) before opening
-// (opening a swapped-in named pipe would block). Comparing against that fresh stat rather than
-// the batching-time stat keeps atomic-rename saves working.
-type lazyFileReader struct {
-	path           string
-	name           string
-	followSymlinks bool
-	content        *bytes.Reader
+// content is the read cursor, not a cache: ContentTranscoder transforms a whole []byte at once,
+// so the transcoded bytes cannot be produced incrementally and have to outlive the individual
+// Read calls io.Copy makes. They are released with the batch.
+type transcodedFileReader struct {
+	path      string
+	transcode ContentTranscoder
+	content   *bytes.Reader
 }
 
-func (r *lazyFileReader) Read(p []byte) (int, error) {
+func (r *transcodedFileReader) Read(p []byte) (int, error) {
 	if r.content == nil {
-		current, err := statPath(r.path, r.followSymlinks)
-		if err != nil {
-			return 0, err
-		}
-		if !current.Mode().IsRegular() {
-			return 0, uploadrevision.NewSpecialFileError(r.name, current.Mode())
-		}
-
-		content, err := openAndReadChecked(r.path, r.name, current)
+		content, err := readAndTranscode(r.path, r.transcode)
 		if err != nil {
 			return 0, err
 		}
@@ -137,15 +93,13 @@ func (r *lazyFileReader) Read(p []byte) (int, error) {
 }
 
 // createUploadFile turns a filesystem path into the file to upload, or reports why it cannot be
-// uploaded. When a transcoder is configured, the file is read and transcoded here so its
-// transcoded size is known and it is not read again when streamed. Without a transcoder, the
-// returned file holds no content and no descriptor; both are produced when it is streamed.
+// uploaded. The returned file holds no content and no descriptor; both are produced when it is
+// streamed.
 func createUploadFile(
 	rootPath string,
 	path string,
 	encodePath PathEncoder,
 	transcode ContentTranscoder,
-	followSymlinks bool,
 ) (uploadrevision.UploadFile, *SkippedFile) {
 	relPath, err := utils.ToRelativeUnixPath(rootPath, path)
 	if err != nil {
@@ -155,40 +109,35 @@ func createUploadFile(
 
 	relPath = encodePath(relPath)
 
-	info, err := statPath(path, followSymlinks)
+	info, err := os.Stat(path)
 	if err != nil {
 		return uploadrevision.UploadFile{}, &SkippedFile{Path: relPath, Reason: uploadrevision.NewFileAccessError(path, err)}
 	}
 
-	// Reading a device file would never return, and symlinks are not followed unless enabled, so this has to be decided before the read.
+	// Reading a device file would never return, so this has to be decided before the read.
 	if !info.Mode().IsRegular() {
 		return uploadrevision.UploadFile{}, &SkippedFile{Path: relPath, Reason: uploadrevision.NewSpecialFileError(relPath, info.Mode())}
-	}
-
-	if transcode != nil {
-		content, readErr := openAndReadChecked(path, relPath, info)
-		if readErr != nil {
-			return uploadrevision.UploadFile{}, &SkippedFile{Path: relPath, Reason: readErr}
-		}
-		content, err = transcode(content)
-		if err != nil {
-			return uploadrevision.UploadFile{}, &SkippedFile{Path: relPath, Reason: uploadrevision.NewFileAccessError(path, err)}
-		}
-		return uploadrevision.UploadFile{
-			Path:   relPath,
-			Size:   int64(len(content)),
-			Reader: bytes.NewReader(content),
-		}, nil
 	}
 
 	if err := checkReadable(path); err != nil {
 		return uploadrevision.UploadFile{}, &SkippedFile{Path: relPath, Reason: uploadrevision.NewFileAccessError(path, err)}
 	}
 
+	// Without a transcoder the uploaded content is the file as it is on disk, so the stat above
+	// already gives its size and the file does not need reading here.
+	fileSize := info.Size()
+	if transcode != nil {
+		content, err := readAndTranscode(path, transcode)
+		if err != nil {
+			return uploadrevision.UploadFile{}, &SkippedFile{Path: relPath, Reason: uploadrevision.NewFileAccessError(path, err)}
+		}
+		fileSize = int64(len(content))
+	}
+
 	return uploadrevision.UploadFile{
 		Path:   relPath,
-		Size:   info.Size(),
-		Reader: &lazyFileReader{path: path, name: relPath, followSymlinks: followSymlinks},
+		Size:   fileSize,
+		Reader: &transcodedFileReader{path: path, transcode: transcode},
 	}, nil
 }
 
@@ -199,7 +148,6 @@ func batchPaths(
 	logger *zerolog.Logger,
 	pathEncoder PathEncoder,
 	contentTranscoder ContentTranscoder,
-	followSymlinks bool,
 	filters ...filter,
 ) iter.Seq[*batchingResult] {
 	return func(yield func(*batchingResult) bool) {
@@ -212,7 +160,7 @@ func batchPaths(
 			Int64("total_payload_limit_bytes", limits.TotalPayloadSizeLimit).
 			Msg("Starting file batching")
 		for path := range paths {
-			file, skippedFile := createUploadFile(rootPath, path, pathEncoder, contentTranscoder, followSymlinks)
+			file, skippedFile := createUploadFile(rootPath, path, pathEncoder, contentTranscoder)
 			if skippedFile != nil {
 				logger.Debug().Err(skippedFile.Reason).Msgf("skipping file: %s", path)
 				skipped = append(skipped, *skippedFile)
