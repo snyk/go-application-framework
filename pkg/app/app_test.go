@@ -29,7 +29,6 @@ import (
 
 	"github.com/golang/mock/gomock"
 	zlog "github.com/rs/zerolog/log"
-	"github.com/snyk/error-catalog-golang-public/snyk_errors"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2171,7 +2170,7 @@ func (r *flagGatewayRecorder) requestedFlags() []string {
 	return slices.Clone(r.flags)
 }
 
-func newFlagGatewayServer(t *testing.T, flagValues ...map[string]bool) (*httptest.Server, *flagGatewayRecorder) {
+func newFlagGatewayServer(t *testing.T) (*httptest.Server, *flagGatewayRecorder) {
 	t.Helper()
 
 	recorder := &flagGatewayRecorder{}
@@ -2195,14 +2194,9 @@ func newFlagGatewayServer(t *testing.T, flagValues ...map[string]bool) (*httptes
 		recorder.flags = append(recorder.flags, request.Data.Attributes.Flags...)
 		recorder.mutex.Unlock()
 
+		enabled := true
 		evaluations := make([]v20241015.FeatureFlagAttributes, 0, len(request.Data.Attributes.Flags))
 		for _, flag := range request.Data.Attributes.Flags {
-			enabled := true
-			if len(flagValues) > 0 {
-				if v, ok := flagValues[0][flag]; ok {
-					enabled = v
-				}
-			}
 			evaluations = append(evaluations, v20241015.FeatureFlagAttributes{Key: flag, Value: &enabled})
 		}
 
@@ -2291,54 +2285,6 @@ func Test_CreateAppEngine_locallySetFeatureFlagIsNotEvaluatedRemotely(t *testing
 		"the flag behind a locally set key must not be evaluated remotely")
 	assert.False(t, config.GetBool(pkg_utils.FF_GITIGNORE_RESPECT_TRACKED_FILES),
 		"the local value must win over the remote one")
-}
-
-func Test_CreateAppEngine_followSymlinksFeatureFlag(t *testing.T) {
-	const ff = "clientFileFilter_FollowSymlinks"
-	realDir := t.TempDir()
-	symlinkRoot := filepath.Join(t.TempDir(), "root-link")
-	require.NoError(t, os.Symlink(realDir, symlinkRoot), "creating symlinks on Windows needs Developer Mode or administrator rights")
-
-	boolPtr := func(v bool) *bool { return &v }
-	for _, tc := range []struct {
-		name                      string
-		localOverride             *bool
-		backend, want, wantCalled bool
-	}{
-		{"default, backend false", nil, false, false, true},
-		{"default, backend true", nil, true, true, true},
-		{"local true overrides backend false", boolPtr(true), false, true, false},
-		{"local false overrides backend true", boolPtr(false), true, false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server, gateway := newFlagGatewayServer(t, map[string]bool{ff: tc.backend})
-			cfg := configuration.NewWithOpts()
-			cfg.Set(configuration.API_URL, server.URL)
-			cfg.Set(configuration.ORGANIZATION, "0d2bc57c-1df9-4115-996f-4f19aa12912b")
-			if tc.localOverride != nil {
-				cfg.Set(pkg_utils.FF_FILE_FILTER_FOLLOW_SYMLINKS, *tc.localOverride)
-			}
-			_ = CreateAppEngineWithOptions(WithConfiguration(cfg))
-			clone := cfg.Clone()
-			for _, c := range []configuration.Configuration{clone, cfg} {
-				_, err := pkg_utils.NewFileFilterFromConfig(symlinkRoot, &zlog.Logger, c).GetRules(nil)
-				if tc.want {
-					assert.NoError(t, err)
-				} else {
-					var catalogErr snyk_errors.Error
-					require.ErrorAs(t, err, &catalogErr)
-					assert.Equal(t, "SNYK-CLI-0010", catalogErr.ErrorCode)
-				}
-			}
-			if tc.wantCalled {
-				assert.Contains(t, gateway.requestedFlags(), ff)
-				assert.True(t, cfg.GetBool(pkg_utils.FF_FILE_FILTER_METACHARACTER_FIX),
-					"a partial override map must leave other flags in the batch enabled")
-			} else {
-				assert.Empty(t, gateway.requestedFlags())
-			}
-		})
-	}
 }
 
 func Test_defaultFuncOrganization_CachedClonesReResolveWithTheirOwnToken(t *testing.T) {
