@@ -830,7 +830,7 @@ func legacyExactJoin(parts ...string) string {
 	return escapeSpecialGlobCharsLegacy(filepath.ToSlash(filepath.Join(parts...)))
 }
 
-// identityEscape returns its input unchanged.
+// identityEscape is the legacy path's escape: legacyExactJoin escapes after joining, so the rule is not escaped twice.
 func identityEscape(s string) string { return s }
 
 // joinGlob joins path parts like path.Join but preserves a leading "//" (UNC path prefix).
@@ -900,8 +900,6 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 	endingSlash := strings.HasSuffix(rule, slash)
 	endingGlobstar := strings.HasSuffix(rule, all)
 
-	rule = gitSemanticsGlobstar(rule, gitSemantics)
-
 	if startingSlash || startingGlobstar {
 		// case `/foo/`, `/foo` => `{baseDir}/foo/**`
 		// case `**/foo/`, `**/foo` => `{baseDir}/**/foo/**`
@@ -912,9 +910,7 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 		// case `/foo` => `{baseDir}/foo`
 		// case `**/foo` => `{baseDir}/**/foo`
 		// case `/foo/**` => `{baseDir}/foo/**` (git semantics off)
-		// case `/foo/*/**` => `{baseDir}/foo/*/**` (git semantics on, rewritten prior)
 		// case `**/foo/**` => `{baseDir}/**/foo/**` (git semantics off)
-		// case `**/foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := prefix + joinGlob(baseDir, escapeIgnoreRuleMetaChars(rule))
 			globs = append(globs, glob)
@@ -927,7 +923,6 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 		}
 		// case `foo` => `{baseDir}/**/foo`
 		// case `foo/**` => `{baseDir}/**/foo/**` (git semantics off)
-		// case `foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := prefix + joinGlob(baseDir, all, escapeIgnoreRuleMetaChars(rule))
 			globs = append(globs, glob)
@@ -950,10 +945,10 @@ func trimTrailingWhitespace(rule string) string {
 
 // gitSemanticsGlobstar rewrites a rule ending in /** to match only what is inside a folder, not the folder itself.
 // That keeps the folder from being pruned, so a later negation can re-include a file inside it.
-func gitSemanticsGlobstar(rule string, gitSemantics bool) string {
+func gitSemanticsGlobstar(rule string) string {
 	const all = "**"
 	const slash = "/"
-	if gitSemantics && (rule == all || strings.HasSuffix(rule, slash+all)) {
+	if rule == all || strings.HasSuffix(rule, slash+all) {
 		return strings.TrimSuffix(rule, all) + "*" + slash + all
 	}
 	return rule
@@ -977,7 +972,7 @@ func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule str
 		mark = folderGlobPrefix
 	}
 	anchored := strings.HasPrefix(rule, slash) || strings.HasPrefix(rule, all) || hasInnerSlash(rule)
-	rule = gitSemanticsGlobstar(strings.TrimSuffix(rule, slash), true)
+	rule = gitSemanticsGlobstar(strings.TrimSuffix(rule, slash))
 	if rule == "" || rule == slash {
 		return nil
 	}
@@ -1046,8 +1041,6 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics boo
 	endingSlash := strings.HasSuffix(rule, slash)
 	endingGlobstar := strings.HasSuffix(rule, all)
 
-	rule = gitSemanticsGlobstar(rule, gitSemantics)
-
 	if startingSlash || startingGlobstar {
 		// case `/foo/`, `/foo` => `{baseDir}/foo/**`
 		// case `**/foo/`, `**/foo` => `{baseDir}/**/foo/**`
@@ -1058,9 +1051,7 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics boo
 		// case `/foo` => `{baseDir}/foo`
 		// case `**/foo` => `{baseDir}/**/foo`
 		// case `/foo/**` => `{baseDir}/foo/**` (git semantics off)
-		// case `/foo/*/**` => `{baseDir}/foo/*/**` (git semantics on, rewritten prior)
 		// case `**/foo/**` => `{baseDir}/**/foo/**` (git semantics off)
-		// case `**/foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := filepath.ToSlash(prefix + filepath.Join(baseDir, rule))
 			globs = append(globs, escapeSpecialGlobCharsLegacy(glob))
@@ -1073,7 +1064,6 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics boo
 		}
 		// case `foo` => `{baseDir}/**/foo`
 		// case `foo/**` => `{baseDir}/**/foo/**` (git semantics off)
-		// case `foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := filepath.ToSlash(prefix + filepath.Join(baseDir, all, rule))
 			globs = append(globs, escapeSpecialGlobCharsLegacy(glob))
