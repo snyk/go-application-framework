@@ -10,50 +10,41 @@ import (
 var ruleMarkPrefixes = []string{exactGlobPrefix}
 
 // ruleMarkStore keeps the marks of the globs GetRules returned, so that GetFilteredFiles can apply them to
-// the same globs. Callers receive plain globs, which a plain gitignore matcher reads correctly.
+// the same globs. Marks are keyed by glob string, so call order and duplicates do not matter. The map only grows
+// with the distinct globs a filter has returned. Callers receive plain globs, which a plain gitignore matcher reads
+// correctly.
 type ruleMarkStore struct {
 	mu    sync.Mutex
-	marks map[string][]string // plain glob -> marks of its occurrences in the order GetRules returned them
+	marks map[string]string // plain glob -> its mark
 }
 
-// stripAndRecord returns rules without their marks, and records the marks of each occurrence by plain glob.
-// A later call for the same glob replaces its marks.
+// stripAndRecord returns rules without their marks and records the mark of each marked rule by its plain glob.
+// Unmarked rules are returned unchanged and not recorded.
 func (s *ruleMarkStore) stripAndRecord(rules []string) []string {
 	plain := make([]string, len(rules))
-	occurrenceMarks := make(map[string][]string)
-	for i, rule := range rules {
-		var mark string
-		plain[i], mark = splitRuleMark(rule)
-		occurrenceMarks[plain[i]] = append(occurrenceMarks[plain[i]], mark)
-	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.marks == nil {
-		s.marks = make(map[string][]string)
+		s.marks = make(map[string]string)
 	}
-	for glob, marks := range occurrenceMarks {
-		s.marks[glob] = marks
+	for i, rule := range rules {
+		var mark string
+		plain[i], mark = splitRuleMark(rule)
+		if mark != "" {
+			s.marks[plain[i]] = mark
+		}
 	}
 	return plain
 }
 
-// restore puts back the marks recorded for globs. The k-th occurrence of a glob gets the k-th recorded mark, or the
-// last one when there are fewer. A glob with no record is returned unchanged.
+// restore puts back the marks recorded for globs. A glob with no record is returned unchanged.
 func (s *ruleMarkStore) restore(globs []string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	restored := make([]string, len(globs))
-	seen := make(map[string]int)
 	for i, glob := range globs {
-		marks, ok := s.marks[glob]
-		if !ok {
-			restored[i] = glob
-			continue
-		}
-		k := min(seen[glob], len(marks)-1)
-		seen[glob]++
-		restored[i] = withRuleMark(glob, marks[k])
+		restored[i] = withRuleMark(glob, s.marks[glob])
 	}
 	return restored
 }
