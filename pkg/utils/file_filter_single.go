@@ -1,7 +1,9 @@
 package utils
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,7 +29,7 @@ import (
 // the file's path. The FileFilter's path may name the project through a symlink that filePath does not use, or the
 // other way round, as long as both name the same folder. Skipped symlinks are logged and counted by WithMetrics on
 // every call. It returns an error if filePath is empty, cannot be stat'ed, is a directory, or is not inside the
-// FileFilter's path, or if a rule file cannot be read.
+// FileFilter's path, or if a rule file cannot be stat'ed or read.
 func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs []string) (bool, error) {
 	if filePath == "" {
 		return false, fmt.Errorf("file path must not be empty")
@@ -59,7 +61,10 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 		return false, err
 	}
 	root, dirs := ruleFolders(filepath.Dir(file), projectRoot)
-	ruleFilePaths, ok := fw.collectRuleFiles(dirs, slices.Index(dirs, root), ruleFiles, followSymlinks)
+	ruleFilePaths, ok, err := fw.collectRuleFiles(dirs, slices.Index(dirs, root), ruleFiles, followSymlinks)
+	if err != nil {
+		return false, err
+	}
 	if !ok {
 		return false, nil
 	}
@@ -71,8 +76,8 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 }
 
 // collectRuleFiles gathers readable rule files across dirs. It returns ok=false when followSymlinks is false
-// and a folder below the boundary is a symlink.
-func (fw *FileFilter) collectRuleFiles(dirs []string, rootIndex int, ruleFiles []string, followSymlinks bool) ([]string, bool) {
+// and a folder below the boundary is a symlink. Non-fs.ErrNotExist stat errors on candidate rule files are returned.
+func (fw *FileFilter) collectRuleFiles(dirs []string, rootIndex int, ruleFiles []string, followSymlinks bool) ([]string, bool, error) {
 	stat := os.Lstat
 	if followSymlinks {
 		stat = os.Stat
@@ -83,15 +88,24 @@ func (fw *FileFilter) collectRuleFiles(dirs []string, rootIndex int, ruleFiles [
 	})
 	var ruleFilePaths []string
 	for i, dir := range dirs {
-		if !followSymlinks && i > rootIndex && isSymlink(dir) {
-			fw.reportSkippedSymlink(dir)
-			return nil, false
+		if !followSymlinks && i > rootIndex {
+			dirInfo, statErr := os.Lstat(dir)
+			if statErr != nil {
+				return nil, false, statErr
+			}
+			if dirInfo.Mode()&os.ModeSymlink != 0 {
+				fw.reportSkippedSymlink(dir)
+				return nil, false, nil
+			}
 		}
 		for _, name := range names {
 			candidate := filepath.Join(dir, name)
 			ruleInfo, statErr := stat(candidate)
 			if statErr != nil {
-				continue
+				if errors.Is(statErr, fs.ErrNotExist) {
+					continue
+				}
+				return nil, false, statErr
 			}
 			switch {
 			case ruleInfo.Mode()&os.ModeSymlink != 0:
@@ -101,7 +115,7 @@ func (fw *FileFilter) collectRuleFiles(dirs []string, rootIndex int, ruleFiles [
 			}
 		}
 	}
-	return ruleFilePaths, true
+	return ruleFilePaths, true, nil
 }
 
 // absProjectRoot returns projectRoot made absolute, or "" if it is empty, and an error if it does not contain dir.

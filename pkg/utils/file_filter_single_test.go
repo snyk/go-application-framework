@@ -2,7 +2,9 @@ package utils
 
 import (
 	"bytes"
+	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -464,4 +466,63 @@ func TestIgnoreRuleOrder_ParentBeforeNested(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIsFileAllowed_RuleFileStatHandling(t *testing.T) {
+	followOpt := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: true}))
+
+	t.Run("missing rule file is skipped and other rules apply", func(t *testing.T) {
+		root := singleFileTree(t, map[string]string{".gitignore": "*.log\n", "a.go": "x", "debug.log": "x"})
+		filter := singleFileFilter(root)
+
+		allowed, err := filter.IsFileAllowed(filepath.Join(root, "a.go"), singleFileRuleFiles, nil)
+		require.NoError(t, err)
+		assert.True(t, allowed)
+
+		allowed, err = filter.IsFileAllowed(filepath.Join(root, "debug.log"), singleFileRuleFiles, nil)
+		require.NoError(t, err)
+		assert.False(t, allowed)
+	})
+
+	t.Run("dangling symlinked rule file is skipped when following symlinks", func(t *testing.T) {
+		root := singleFileTree(t, map[string]string{"a.js": "x"})
+		createSymlink(t, filepath.Join(t.TempDir(), "missing"), filepath.Join(root, ".gitignore"))
+
+		allowed, err := singleFileFilter(root, followOpt).IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
+		require.NoError(t, err)
+		assert.True(t, allowed)
+	})
+
+	t.Run("directory named like rule file is skipped", func(t *testing.T) {
+		root := singleFileTree(t, map[string]string{"a.js": "x"})
+		require.NoError(t, os.Mkdir(filepath.Join(root, ".gitignore"), 0o755))
+
+		allowed, err := singleFileFilter(root).IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
+		require.NoError(t, err)
+		assert.True(t, allowed)
+	})
+
+	t.Run("symlink to directory named like rule file is skipped when following symlinks", func(t *testing.T) {
+		root := singleFileTree(t, map[string]string{"a.js": "x"})
+		targetDir := filepath.Join(t.TempDir(), "dir")
+		require.NoError(t, os.Mkdir(targetDir, 0o755))
+		createSymlink(t, targetDir, filepath.Join(root, ".gitignore"))
+
+		allowed, err := singleFileFilter(root, followOpt).IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
+		require.NoError(t, err)
+		assert.True(t, allowed)
+	})
+
+	t.Run("non-ErrNotExist Stat error on rule file returns error", func(t *testing.T) {
+		root := singleFileTree(t, map[string]string{"a.js": "x"})
+		gitignore := filepath.Join(root, ".gitignore")
+		other := filepath.Join(root, "loop")
+		createSymlink(t, other, gitignore)
+		createSymlink(t, gitignore, other)
+
+		allowed, err := singleFileFilter(root, followOpt).IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
+		require.Error(t, err)
+		assert.False(t, errors.Is(err, fs.ErrNotExist), "expected non-ErrNotExist error, got: %v", err)
+		assert.False(t, allowed)
+	})
 }
