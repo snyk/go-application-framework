@@ -1,14 +1,10 @@
 package utils
 
 import (
-	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -116,23 +112,44 @@ func symlinkedRoots(t *testing.T) []struct{ name, root string } {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target")
 	createFileInPath(t, filepath.Join(target, "secret.js"), []byte("x"))
+	createFileInPath(t, filepath.Join(target, "keep.txt"), []byte("x"))
+	createFileInPath(t, filepath.Join(target, "sub", "deep.txt"), []byte("x"))
 	createFileInPath(t, filepath.Join(target, ".gitignore"), []byte("*.js\n"))
+	createSymlink(t, "keep.txt", filepath.Join(target, "nested-link.txt"))
+	createSymlink(t, "sub", filepath.Join(target, "nested-dir-link"))
 	link := filepath.Join(dir, "link")
 	createSymlink(t, target, link)
+	sep := string(os.PathSeparator)
 	return []struct{ name, root string }{
 		{name: "symlinked root", root: link},
-		{name: "symlinked root with trailing separator", root: link + string(os.PathSeparator)},
+		{name: "symlinked root with trailing separator", root: link + sep},
+		{name: "symlinked root with trailing dot", root: link + sep + "."},
 	}
 }
 
 func TestGetRules_SymlinkedRoot(t *testing.T) {
+	sep := string(os.PathSeparator)
 	for name, option := range gitSemanticsStates() {
 		t.Run(name, func(t *testing.T) {
 			for _, tc := range symlinkedRoots(t) {
 				t.Run(tc.name, func(t *testing.T) {
-					globs, err := NewFileFilter(tc.root, &log.Logger, option).GetRules([]string{".gitignore"})
-					requireSymlinkCatalogError(t, err, tc.root)
-					assert.Nil(t, globs)
+					fileFilter := NewFileFilter(tc.root, &log.Logger, option)
+					globs, err := fileFilter.GetRules([]string{".gitignore"})
+					require.NoError(t, err)
+					assert.ElementsMatch(t,
+						[]string{filepath.Join(tc.root, "keep.txt"), filepath.Join(tc.root, "sub", "deep.txt"), filepath.Join(tc.root, ".gitignore")},
+						drainFilteredFiles(t, fileFilter.GetFilteredFiles(fileFilter.GetAllFiles(), globs)),
+					)
+					direct := []string{
+						filepath.Join(tc.root, "sub", "deep.txt"),
+						filepath.Clean(tc.root) + sep + "." + sep + "keep.txt",
+						filepath.Join(tc.root, "nested-link.txt"),
+						filepath.Join(tc.root, "nested-dir-link", "deep.txt"),
+					}
+					assert.ElementsMatch(t,
+						[]string{filepath.Join(tc.root, "sub", "deep.txt"), filepath.Clean(tc.root) + sep + "." + sep + "keep.txt"},
+						drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(direct), globs)),
+					)
 				})
 			}
 		})
@@ -144,19 +161,35 @@ func TestGetAllFiles_SymlinkedRoot(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for _, tc := range symlinkedRoots(t) {
 				t.Run(tc.name, func(t *testing.T) {
-					var logs bytes.Buffer
-					logger := zerolog.New(&logs)
-					fileFilter := NewFileFilter(tc.root, &logger, option)
-					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetAllFiles()))
-					assert.Empty(t, drainFilteredFiles(t, fileFilter.GetAllFiles()))
-					lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
-					require.Len(t, lines, 1, logs.String())
-					var entry map[string]any
-					require.NoError(t, json.Unmarshal([]byte(lines[0]), &entry))
-					assert.Equal(t, "warn", entry["level"])
-					assert.Equal(t, tc.root, entry["path"])
+					fileFilter := NewFileFilter(tc.root, &log.Logger, option)
+					assert.ElementsMatch(t,
+						[]string{filepath.Join(tc.root, "secret.js"), filepath.Join(tc.root, "keep.txt"), filepath.Join(tc.root, "sub", "deep.txt"), filepath.Join(tc.root, ".gitignore")},
+						drainFilteredFiles(t, fileFilter.GetAllFiles()),
+					)
 				})
 			}
+			t.Run("symlink to regular file at root", func(t *testing.T) {
+				dir := t.TempDir()
+				realFile := filepath.Join(dir, "real.txt")
+				createFileInPath(t, realFile, []byte("x"))
+				fileLink := filepath.Join(dir, "file-link.txt")
+				createSymlink(t, realFile, fileLink)
+				assert.Empty(t, drainFilteredFiles(t, NewFileFilter(fileLink, &log.Logger, option).GetAllFiles()))
+			})
+			t.Run("broken symlinked root", func(t *testing.T) {
+				broken := filepath.Join(t.TempDir(), "broken")
+				createSymlink(t, filepath.Join(t.TempDir(), "missing"), broken)
+				assert.Empty(t, drainFilteredFiles(t, NewFileFilter(broken, &log.Logger, option).GetAllFiles()))
+				assert.Empty(t, drainFilteredFiles(t, NewFileFilter(broken+string(os.PathSeparator), &log.Logger, option).GetAllFiles()))
+			})
+			t.Run("symlink cycle at root", func(t *testing.T) {
+				dir := t.TempDir()
+				a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+				createSymlink(t, b, a)
+				createSymlink(t, a, b)
+				assert.Empty(t, drainFilteredFiles(t, NewFileFilter(a, &log.Logger, option).GetAllFiles()))
+				assert.Empty(t, drainFilteredFiles(t, NewFileFilter(a+string(os.PathSeparator), &log.Logger, option).GetAllFiles()))
+			})
 		})
 	}
 }
@@ -180,10 +213,24 @@ func TestFollowSymlinks(t *testing.T) {
 			rf := NewFileFilter(tc.root, &log.Logger, opt)
 			globs, err := rf.GetRules([]string{".gitignore"})
 			require.NoError(t, err)
-			assert.ElementsMatch(t, []string{filepath.Join(tc.root, "secret.js"), filepath.Join(tc.root, ".gitignore")}, drainFilteredFiles(t, rf.GetAllFiles()))
-			assert.ElementsMatch(t, []string{filepath.Join(tc.root, ".gitignore")}, drainFilteredFiles(t, rf.GetFilteredFiles(rf.GetAllFiles(), globs)))
+			assert.ElementsMatch(t,
+				[]string{filepath.Join(tc.root, "secret.js"), filepath.Join(tc.root, "keep.txt"), filepath.Join(tc.root, "sub", "deep.txt"), filepath.Join(tc.root, "nested-link.txt"), filepath.Join(tc.root, "nested-dir-link"), filepath.Join(tc.root, ".gitignore")},
+				drainFilteredFiles(t, rf.GetAllFiles()),
+			)
+			assert.ElementsMatch(t,
+				[]string{filepath.Join(tc.root, "keep.txt"), filepath.Join(tc.root, "sub", "deep.txt"), filepath.Join(tc.root, "nested-link.txt"), filepath.Join(tc.root, "nested-dir-link"), filepath.Join(tc.root, ".gitignore")},
+				drainFilteredFiles(t, rf.GetFilteredFiles(rf.GetAllFiles(), globs)),
+			)
 		})
 	}
+	t.Run("symlink to regular file at root", func(t *testing.T) {
+		dir := t.TempDir()
+		realFile := filepath.Join(dir, "real.txt")
+		createFileInPath(t, realFile, []byte("x"))
+		fileLink := filepath.Join(dir, "file-link.txt")
+		createSymlink(t, realFile, fileLink)
+		assert.Equal(t, []string{fileLink}, drainFilteredFiles(t, NewFileFilter(fileLink, &log.Logger, opt).GetAllFiles()))
+	})
 	t.Run("broken symlinked root", func(t *testing.T) {
 		broken := filepath.Join(t.TempDir(), "broken")
 		createSymlink(t, filepath.Join(t.TempDir(), "missing"), broken)

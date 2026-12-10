@@ -28,7 +28,7 @@ const (
 	FF_FILE_FILTER_METACHARACTER_FIX   string = "internal_snyk_file_filter_metacharacter_fix_enabled"   // FF_FILE_FILTER_METACHARACTER_FIX (boolean) enables the fix for ignore rules and paths containing regex metacharacters
 	FF_GITIGNORE_RESPECT_TRACKED_FILES string = "internal_snyk_gitignore_respect_tracked_files_enabled" // FF_GITIGNORE_RESPECT_TRACKED_FILES (boolean) enables tracked-file-aware .gitignore filtering (CLI-1411)
 	FF_FILE_FILTER_GIT_SEMANTICS       string = "internal_snyk_file_filter_git_semantics_enabled"       // FF_FILE_FILTER_GIT_SEMANTICS (boolean, on unless set to false) makes the file filter skip .git folders and keeps negations from re-including files inside excluded folders, as git does
-	FF_FILE_FILTER_FOLLOW_SYMLINKS     string = "internal_snyk_file_filter_follow_symlinks_enabled"     // FF_FILE_FILTER_FOLLOW_SYMLINKS (boolean) enables following symlinks in FileFilter (default false)
+	FF_FILE_FILTER_FOLLOW_SYMLINKS     string = "internal_snyk_file_filter_follow_symlinks_enabled"     // FF_FILE_FILTER_FOLLOW_SYMLINKS (boolean) enables following symlinks below the root in FileFilter (default false)
 )
 
 // by default, all rules are valid
@@ -45,7 +45,6 @@ type FileFilter struct {
 	dotSnykSections []DotSnykExcludeSectionName
 	config          configuration.Configuration
 	metrics         *metrics.Accumulator
-	symlinkRootWarn sync.Once
 }
 
 // DotSnykExcludeSectionName is the name of an `exclude` section in a .snyk
@@ -239,8 +238,8 @@ func NewFileFilterFromConfig(path string, logger *zerolog.Logger, config configu
 }
 
 // GetAllFiles traverses a given dir path and fetches all filesToFilter in the directory.
-// Unless FF_FILE_FILTER_FOLLOW_SYMLINKS is enabled, symlinks are not followed or returned, and a symlinked root
-// returns nothing while logging one warning per FileFilter (GetRules returns SNYK-CLI-0010).
+// A symlinked directory root is always walked; symlinks below the root are skipped unless
+// FF_FILE_FILTER_FOLLOW_SYMLINKS is enabled.
 // With FF_FILE_FILTER_GIT_SEMANTICS, folders named .git are not entered.
 func (fw *FileFilter) GetAllFiles() chan string {
 	var filesCh = make(chan string)
@@ -249,13 +248,7 @@ func (fw *FileFilter) GetAllFiles() chan string {
 
 		followSymlinks := fw.followSymlinks()
 		walkRoot := fw.path
-		if !followSymlinks {
-			// A path with a trailing separator makes the OS follow a symlinked root, so WalkDir would list its target.
-			if err := checkNotSymlink(fw.path); err != nil {
-				fw.symlinkRootWarn.Do(func() { fw.logger.Warn().Str("path", fw.path).Err(err).Msg("skipping files of symlinked root") })
-				return
-			}
-		} else if isSymlink(fw.path) {
+		if isSymlink(fw.path) {
 			info, err := os.Stat(fw.path)
 			if err != nil {
 				fw.logger.Error().Msgf("walk dir failed: %v", err)
@@ -297,14 +290,8 @@ func (fw *FileFilter) GetAllFiles() chan string {
 }
 
 // GetRules builds a list of glob patterns that can be used to filter filesToFilter.
-// Unless FF_FILE_FILTER_FOLLOW_SYMLINKS is enabled, symlinked rule files are skipped and a symlinked root returns SNYK-CLI-0010.
+// Symlinked rule files below the root are skipped unless FF_FILE_FILTER_FOLLOW_SYMLINKS is enabled.
 func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
-	if !fw.followSymlinks() {
-		if err := checkNotSymlink(fw.path); err != nil {
-			return nil, err
-		}
-	}
-
 	variant := fw.metricVariant()
 	start := time.Now()
 	defer fw.recordSumLazy(variant, metricRulesBuildDurationMs, func() int {
