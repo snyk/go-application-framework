@@ -121,7 +121,7 @@ func TestFileFilter_GetFilteredFiles_roundTripKeepsFilesOfGetRules(t *testing.T)
 		{
 			name:      "name excluded everywhere, with a folder negation",
 			gitignore: "foo\n!foo/\n",
-			expected:  []string{".gitignore", "bar/foo", "dist/b.js", "docs/readme.md", "foo/bar/f.js", "foo/e.js", "keep.log", "keep.txt", "node_modules/a.js", "src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log", "x.log"},
+			expected:  []string{".gitignore", "dist/b.js", "docs/readme.md", "foo/bar/f.js", "foo/e.js", "keep.log", "keep.txt", "node_modules/a.js", "src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log", "x.log"},
 		},
 	}
 
@@ -191,4 +191,21 @@ func TestSplitRuleMark(t *testing.T) {
 			assert.Equal(t, tc.wantMark, mark)
 		})
 	}
+}
+
+func TestSplitRuleMark_folderOnlyMark(t *testing.T) {
+	plain, mark := splitRuleMark(gitIgnoreGlobPrefix + folderGlobPrefix + "!/base/foo")
+
+	assert.Equal(t, gitIgnoreGlobPrefix+"!/base/foo", plain)
+	assert.Equal(t, folderGlobPrefix, mark)
+	assert.Equal(t, gitIgnoreGlobPrefix+folderGlobPrefix+"!/base/foo", withRuleMark(plain, mark))
+}
+
+// "foo" and "foo/" make the same plain glob, but only the second one is folder-only.
+func TestRuleMarkStore_sameGlobWithDifferentMarks(t *testing.T) {
+	var store ruleMarkStore
+	plain := store.stripAndRecord([]string{exactGlobPrefix + "/base/**/foo", folderGlobPrefix + "/base/**/foo"})
+
+	assert.Equal(t, []string{"/base/**/foo", "/base/**/foo"}, plain)
+	assert.Equal(t, []string{exactGlobPrefix + "/base/**/foo", folderGlobPrefix + "/base/**/foo"}, store.restore(plain))
 }
