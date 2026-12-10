@@ -2,6 +2,7 @@ package utils
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -290,7 +291,8 @@ func (fw *FileFilter) GetAllFiles() chan string {
 }
 
 // GetRules builds a list of glob patterns that can be used to filter filesToFilter.
-// Symlinked rule files below the root are skipped unless FF_FILE_FILTER_FOLLOW_SYMLINKS is enabled.
+// Symlinked rule files below the root are skipped unless FF_FILE_FILTER_FOLLOW_SYMLINKS is enabled;
+// non-regular and missing rule files (including dangling symlinks) are skipped, while other stat or read errors are returned.
 func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 	variant := fw.metricVariant()
 	start := time.Now()
@@ -306,7 +308,16 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 		fileName := filepath.Base(file)
 		for _, ruleFile := range ruleFiles {
 			if fileName == ruleFile {
-				if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() {
+				info, err := os.Stat(file)
+				if err != nil {
+					if errors.Is(err, fs.ErrNotExist) {
+						continue
+					}
+					for range files {
+					}
+					return nil, err
+				}
+				if !info.Mode().IsRegular() {
 					continue
 				}
 				ignoreFiles = append(ignoreFiles, file)

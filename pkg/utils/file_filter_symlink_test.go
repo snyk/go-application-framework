@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -263,4 +265,61 @@ func TestFollowSymlinks(t *testing.T) {
 	assert.ElementsMatch(t, walked, drainFilteredFiles(t, tf.GetAllFiles()))
 	filtered := append(walked, filepath.Join(tree, "linked-dir", "file.js"))
 	assert.ElementsMatch(t, filtered, drainFilteredFiles(t, tf.GetFilteredFiles(filesChannel(filtered), []string{"**/.git/**"})))
+}
+
+func TestGetRules_RuleFileStatHandling(t *testing.T) {
+	followOpt := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: true}))
+
+	t.Run("dangling symlinked rule file is skipped", func(t *testing.T) {
+		for name, opt := range map[string]FileFilterOption{
+			"follow symlinks off": WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: false})),
+			"follow symlinks on":  followOpt,
+		} {
+			t.Run(name, func(t *testing.T) {
+				root := t.TempDir()
+				createSymlink(t, filepath.Join(t.TempDir(), "missing"), filepath.Join(root, ".gitignore"))
+				createFileInPath(t, filepath.Join(root, "a.js"), []byte("x"))
+
+				globs, err := NewFileFilter(root, &log.Logger, opt).GetRules([]string{".gitignore"})
+				require.NoError(t, err)
+				assert.Equal(t, []string{"**/.git/**"}, globs)
+			})
+		}
+	})
+
+	t.Run("directory named like rule file is skipped", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(root, ".gitignore"), 0o755))
+		createFileInPath(t, filepath.Join(root, "a.js"), []byte("x"))
+
+		globs, err := NewFileFilter(root, &log.Logger).GetRules([]string{".gitignore"})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"**/.git/**"}, globs)
+	})
+
+	t.Run("symlink to directory named like rule file is skipped when following symlinks", func(t *testing.T) {
+		root := t.TempDir()
+		targetDir := filepath.Join(t.TempDir(), "dir")
+		require.NoError(t, os.Mkdir(targetDir, 0o755))
+		createSymlink(t, targetDir, filepath.Join(root, ".gitignore"))
+		createFileInPath(t, filepath.Join(root, "a.js"), []byte("x"))
+
+		globs, err := NewFileFilter(root, &log.Logger, followOpt).GetRules([]string{".gitignore"})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"**/.git/**"}, globs)
+	})
+
+	t.Run("non-ErrNotExist Stat error on rule file is returned", func(t *testing.T) {
+		root := t.TempDir()
+		gitignore := filepath.Join(root, ".gitignore")
+		other := filepath.Join(root, "loop")
+		createSymlink(t, other, gitignore)
+		createSymlink(t, gitignore, other)
+		createFileInPath(t, filepath.Join(root, "z.js"), []byte("x"))
+
+		globs, err := NewFileFilter(root, &log.Logger, followOpt).GetRules([]string{".gitignore"})
+		require.Error(t, err)
+		assert.False(t, errors.Is(err, fs.ErrNotExist), "expected non-ErrNotExist error, got: %v", err)
+		assert.Nil(t, globs)
+	})
 }
