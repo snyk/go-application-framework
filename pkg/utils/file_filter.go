@@ -273,7 +273,8 @@ func (fw *FileFilter) GetAllFiles() chan string {
 // GetRules builds a list of glob patterns that can be used to filter filesToFilter.
 // The globs are gitignore patterns (with FF_GITIGNORE_RESPECT_TRACKED_FILES on, each also keeps its "#gitignore:"
 // prefix). Pass them to GetFilteredFiles of the same FileFilter, which keeps the exact-match details of each rule
-// privately. Globs given to another FileFilter, or from a cached or serialized list, match as plain patterns.
+// privately. A folder-only rule (one ending in "/") is returned with a trailing "/", so plain matchers also read it
+// as folders only. Globs given to another FileFilter, or from a cached or serialized list, match as plain patterns.
 // Rule files that are symlinks are never read, as GetAllFiles does not return them.
 func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 	variant := fw.metricVariant()

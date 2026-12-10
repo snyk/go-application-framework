@@ -141,8 +141,8 @@ func TestFileFilter_GetFilteredFiles_roundTripKeepsFilesOfGetRules(t *testing.T)
 	}
 }
 
-// With "*" and "!src/", plain and exact globs differ: the exact "*" still matches each file under src/, so git
-// keeps none of them, while the plain negation "!/…/src" covers the whole subtree and re-includes them.
+// With "*" and "!src/", git keeps none of the files under src/, because "*" still matches each of them. The folder-only
+// negation is a plain "!/…/src/", which a plain consumer reads as folders only, so it also keeps none of them.
 func TestFileFilter_GetFilteredFiles_foreignInstanceFiltersPlainGlobsAsPlain(t *testing.T) {
 	root := newRuleMarkTree(t, "*\n!src/\n")
 	producer := NewFileFilter(root, &log.Logger)
@@ -155,7 +155,7 @@ func TestFileFilter_GetFilteredFiles_foreignInstanceFiltersPlainGlobsAsPlain(t *
 
 	t.Run("another filter applies the plain globs", func(t *testing.T) {
 		consumer := NewFileFilter(root, &log.Logger)
-		assert.Equal(t, []string{"src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log"}, keptFiles(t, root, consumer, rules))
+		assert.Empty(t, keptFiles(t, root, consumer, rules))
 	})
 }
 
@@ -242,6 +242,9 @@ func TestSplitRuleMark(t *testing.T) {
 		{name: "negation without mark", glob: "!/root/x", wantPlain: "!/root/x", wantMark: ""},
 		{name: "gitignore prefix without mark", glob: "#gitignore:/root/x", wantPlain: "#gitignore:/root/x", wantMark: ""},
 		{name: "unknown prefix is part of the glob", glob: "#foo:/root/x", wantPlain: "#foo:/root/x", wantMark: ""},
+		{name: "folder mark", glob: "#folder:/root/**/foo", wantPlain: "/root/**/foo/", wantMark: "#folder:"},
+		{name: "folder mark on a negation", glob: "#folder:!/root/**/foo", wantPlain: "!/root/**/foo/", wantMark: "#folder:"},
+		{name: "gitignore prefix around a folder negation", glob: "#gitignore:#folder:!/root/x", wantPlain: "#gitignore:!/root/x/", wantMark: "#folder:"},
 	}
 
 	for _, tc := range cases {
@@ -258,16 +261,122 @@ func TestSplitRuleMark(t *testing.T) {
 func TestSplitRuleMark_folderOnlyMark(t *testing.T) {
 	plain, mark := splitRuleMark(gitIgnoreGlobPrefix + folderGlobPrefix + "!/base/foo")
 
-	assert.Equal(t, gitIgnoreGlobPrefix+"!/base/foo", plain)
+	assert.Equal(t, gitIgnoreGlobPrefix+"!/base/foo/", plain)
 	assert.Equal(t, folderGlobPrefix, mark)
 	assert.Equal(t, gitIgnoreGlobPrefix+folderGlobPrefix+"!/base/foo", withRuleMark(plain, mark))
 }
 
-// "foo" and "foo/" make the same plain glob, but only the second one is folder-only.
-func TestRuleMarkStore_sameGlobWithDifferentMarks(t *testing.T) {
+// "foo" and "foo/" have different plain globs, because a folder-only glob ends in "/". The store keeps both marks.
+func TestRuleMarkStore_exactAndFolderOnlyTwinsKeepTheirMarks(t *testing.T) {
 	var store ruleMarkStore
 	plain := store.stripAndRecord([]string{exactGlobPrefix + "/base/**/foo", folderGlobPrefix + "/base/**/foo"})
 
-	assert.Equal(t, []string{"/base/**/foo", "/base/**/foo"}, plain)
+	assert.Equal(t, []string{"/base/**/foo", "/base/**/foo/"}, plain)
 	assert.Equal(t, []string{exactGlobPrefix + "/base/**/foo", folderGlobPrefix + "/base/**/foo"}, store.restore(plain))
+}
+
+// The folder-only glob has a trailing "/", so a plain matcher reads it as folders only, and restore takes the "/" off again.
+func TestFileFilter_GetRules_folderOnlyRuleKeepsItsOwnGlob(t *testing.T) {
+	for _, flag := range []bool{false, true} {
+		t.Run(fmt.Sprintf("trackedFiles=%t", flag), func(t *testing.T) {
+			root := newRuleMarkTree(t, "foo\nfoo/\n")
+			fw := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: flag})))
+
+			rules, err := fw.GetRules([]string{".gitignore"})
+			require.NoError(t, err)
+
+			prefix := ""
+			if flag {
+				prefix = gitIgnoreGlobPrefix
+			}
+			base := prefix + filepath.ToSlash(root)
+			require.Equal(t, []string{base + "/**/foo", base + "/**/foo/"}, rootRules(rules, root))
+			assert.Equal(t, []string{
+				".gitignore", "dist/b.js", "docs/readme.md", "keep.log", "keep.txt", "node_modules/a.js",
+				"src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log", "x.log",
+			}, keptFiles(t, root, fw, rules))
+		})
+	}
+}
+
+// Plain matchers only see the globs without the "#gitignore:" prefix, so this runs with the tracked-files flag off.
+func TestFileFilter_GetFilteredFiles_folderOnlyRuleOnlyFoldersForPlainMatcher(t *testing.T) {
+	root := newRuleMarkTree(t, "foo/\n")
+	fw := NewFileFilter(root, &log.Logger)
+
+	rules, err := fw.GetRules([]string{".gitignore"})
+	require.NoError(t, err)
+
+	assert.Contains(t, keptFiles(t, root, fw, rules), "bar/foo")
+	assert.NotContains(t, keptFiles(t, root, fw, rules), "foo/e.js")
+	assert.False(t, plainMatcherIgnores(t, rules, root, "bar/foo"), "plain matcher ignores a file named foo")
+	assert.True(t, plainMatcherIgnores(t, rules, root, "foo/e.js"), "plain matcher keeps a file inside folder foo")
+}
+
+// rootRules returns the globs of GetRules that come from the rules of root, without the built-in ".git" glob.
+func rootRules(rules []string, root string) []string {
+	base := filepath.ToSlash(root)
+	return slices.DeleteFunc(slices.Clone(rules), func(rule string) bool { return !strings.Contains(rule, base) })
+}
+
+// A file named foo and a folder foo are both excluded by the two rules, in either order, and a subset keeps only its own meaning.
+func TestFileFilter_GetFilteredFiles_folderOnlyAndExactGlobsKeepSeparateMeanings(t *testing.T) {
+	root := newRuleMarkTree(t, "foo\nfoo/\n")
+	fw := NewFileFilter(root, &log.Logger)
+	rules, err := fw.GetRules([]string{".gitignore"})
+	require.NoError(t, err)
+	ownRules := rootRules(rules, root)
+	require.Len(t, ownRules, 2)
+	plainRule, folderRule := ownRules[0], ownRules[1]
+
+	allButFoo := []string{
+		".gitignore", "dist/b.js", "docs/readme.md", "keep.log", "keep.txt", "node_modules/a.js",
+		"src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log", "x.log",
+	}
+	cases := []struct {
+		name  string
+		globs []string
+		want  []string
+	}{
+		{name: "both as returned", globs: []string{plainRule, folderRule}, want: allButFoo},
+		{name: "reversed", globs: []string{folderRule, plainRule}, want: allButFoo},
+		{name: "folder-only rule alone keeps the file foo", globs: []string{folderRule}, want: slices.Sorted(slices.Values(append([]string{"bar/foo"}, allButFoo...)))},
+		{name: "plain rule alone drops the file foo and the folder", globs: []string{plainRule}, want: allButFoo},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, keptFiles(t, root, fw, tc.globs))
+		})
+	}
+}
+
+// The trailing "/" of a folder-only glob is what tells it apart from the exact glob of the same rule, so an exact
+// glob must never end in "/". Checked across rule shapes, with and without git semantics.
+func TestParseIgnoreRuleToGlobs_exactGlobNeverEndsWithSlash(t *testing.T) {
+	rules := []string{"foo", "foo/", "foo//", "/foo", "/foo/", "a/b", "a/b/", "**/foo", "**/foo/", "foo/**", "foo/**/",
+		"foo\\ ", "foo ", "!foo", "!foo/", "a/../b", "..", "/", "//", "*", "f?o", "[ab]", "#x", "foo\\\\"}
+	for _, rule := range rules {
+		for _, gitSemantics := range []bool{true, false} {
+			for _, glob := range parseIgnoreRuleToGlobs(rule, "/root", nil, true, gitSemantics) {
+				if strings.HasPrefix(glob, exactGlobPrefix) {
+					assert.False(t, strings.HasSuffix(glob, "/"), "rule %q gives exact glob %q ending in /", rule, glob)
+				}
+			}
+		}
+	}
+}
+
+func TestFileFilter_GetRules_doubleSlashFolderRuleMatchesFolderRule(t *testing.T) {
+	root := newRuleMarkTree(t, "foo//\n")
+	fw := NewFileFilter(root, &log.Logger)
+	rules, err := fw.GetRules([]string{".gitignore"})
+	require.NoError(t, err)
+
+	folderFW := NewFileFilter(root, &log.Logger)
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".gitignore"), []byte("foo/\n"), 0o600))
+	folderRules, err := folderFW.GetRules([]string{".gitignore"})
+	require.NoError(t, err)
+
+	assert.Equal(t, keptFiles(t, root, folderFW, folderRules), keptFiles(t, root, fw, rules))
 }
