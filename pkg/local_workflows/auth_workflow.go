@@ -429,12 +429,12 @@ func checkPrivateKeyStorage(ctx context.Context, config configuration.Configurat
 func mintToken(httpClient *http.Client, apiURL string, credential machinecredential.Credential) (string, error) {
 	mintConfig := configuration.NewWithOpts()
 	mintConfig.Set(configuration.API_URL, apiURL)
-	source := credential.Source()
+	identity := credential.Identity()
 	authenticator := auth.NewOAuth2AuthenticatorWithOpts(mintConfig,
 		auth.WithHttpClient(httpClient),
-		auth.WithClientAssertionProvider(source.ClientID, source.Signer))
+		auth.WithClientAssertionProvider(identity.ClientID, identity.Signer))
 	if err := authenticator.Authenticate(); err != nil {
-		return "", fmt.Errorf("failed authenticating as client %s, so nothing was stored: %w", source.ClientID, err)
+		return "", fmt.Errorf("failed authenticating as client %s, so nothing was stored: %w", identity.ClientID, err)
 	}
 	return mintConfig.GetString(auth.CONFIG_KEY_OAUTH_TOKEN), nil
 }
