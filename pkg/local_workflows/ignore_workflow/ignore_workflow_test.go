@@ -1693,6 +1693,149 @@ func Test_ignoreCreateWorkflowEntryPoint_openSourceWithIgnoreApprovalWorkflowOff
 	assert.Len(t, run.requests, 1)
 }
 
+const (
+	expirationRequiredMessage      = "A temporary ignore of an Open Source issue needs an expiration date. Provide it using the --expiration flag. The date format is YYYY-MM-DD."
+	expirationPromptOutput         = "<p class='prompt-help'>\nEnter the expiration date in YYYY-MM-DD format or leave empty for no expiration.</p>"
+	requiredExpirationPromptOutput = "<p class='prompt-help'>\nEnter the expiration date in YYYY-MM-DD format.</p>"
+	testExpires                    = "2027-03-31T00:00:00Z"
+)
+
+// requestExpires returns the expires of the only request of run, or "" when the request has none.
+func requestExpires(t *testing.T, run *ignoreCreateRun) string {
+	t.Helper()
+	require.Len(t, run.requestBodies, 1)
+	var payload policyApi.CreatePolicyPayload
+	require.NoError(t, json.Unmarshal([]byte(run.requestBodies[0]), &payload))
+	if payload.Data.Attributes.Action.Data.Expires == nil {
+		return ""
+	}
+	return payload.Data.Attributes.Action.Data.Expires.Format(time.RFC3339)
+}
+
+func Test_ignoreCreateWorkflowEntryPoint_expiration(t *testing.T) {
+	codeId := uuid.New().String()
+	never := local_models.DefaultSuppressionExpiration
+	testCases := []struct {
+		name            string
+		findingId       string
+		ignoreType      policyApi.PolicyActionIgnoreDataIgnoreType
+		expiration      string
+		refused         bool
+		expectedExpires string // empty when the request has no expires
+	}{
+		{name: "Open Source temporary ignore with never is refused", findingId: testOpenSourceId, ignoreType: policyApi.TemporaryIgnore, expiration: never, refused: true},
+		{name: "Open Source temporary ignore with a date sends it", findingId: testOpenSourceId, ignoreType: policyApi.TemporaryIgnore, expiration: testExpiration, expectedExpires: testExpires},
+		{name: "Open Source wont-fix with never sends no expires, as before", findingId: testOpenSourceId, ignoreType: policyApi.WontFix, expiration: never},
+		{name: "Snyk Code temporary ignore with never sends no expires, as before", findingId: codeId, ignoreType: policyApi.TemporaryIgnore, expiration: never},
+		{name: "Snyk Code temporary ignore with a date sends it, as before", findingId: codeId, ignoreType: policyApi.TemporaryIgnore, expiration: testExpiration, expectedExpires: testExpires},
+	}
+
+	for _, tc := range testCases {
+		for _, interactive := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s (interactive=%t)", tc.name, interactive), func(t *testing.T) {
+				run := setupIgnoreCreateRun(t, interactive, getOpenSourcePolicyResponse(t, policyApi.PolicyReviewPending))
+				run.config.Set(FindingsIdKey, tc.findingId)
+				run.config.Set(IgnoreTypeKey, string(tc.ignoreType))
+				run.config.Set(ExpirationKey, tc.expiration)
+
+				_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+
+				if tc.refused {
+					var snykErr snyk_errors.Error
+					require.ErrorAs(t, err, &snykErr)
+					assert.Equal(t, "SNYK-CLI-0010", snykErr.ErrorCode)
+					assert.Equal(t, expirationRequiredMessage, snykErr.Detail)
+					assert.Empty(t, run.requests, "a refused expiration must send no request")
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, tc.expectedExpires, requestExpires(t, run))
+			})
+		}
+	}
+}
+
+func Test_ignoreCreateWorkflowEntryPoint_expirationPrompt(t *testing.T) {
+	t.Run("Open Source temporary ignore asks again after an empty answer", func(t *testing.T) {
+		run := setupIgnoreCreateRun(t, true, getOpenSourcePolicyResponse(t, policyApi.PolicyReviewPending))
+		run.config.Set(FindingsIdKey, testOpenSourceId)
+		run.config.Set(IgnoreTypeKey, string(policyApi.TemporaryIgnore))
+		run.config.Set(ExpirationKey, nil) // not set, so the workflow prompts for it
+		gomock.InOrder(
+			run.userInterface.EXPECT().Input(expirationDescription).Return("", nil),
+			run.userInterface.EXPECT().Input(expirationDescription).Return("", nil),
+			run.userInterface.EXPECT().Input(expirationDescription).Return(testExpiration, nil),
+		)
+
+		_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+		require.NoError(t, err)
+
+		assert.Equal(t, testExpires, requestExpires(t, run))
+		require.GreaterOrEqual(t, len(run.events), 4)
+		assert.Equal(t, []string{versionControlLine, requiredExpirationPromptOutput, requiredExpirationPromptOutput, requiredExpirationPromptOutput}, run.events[:4])
+	})
+
+	testCases := []struct {
+		name       string
+		findingId  string
+		ignoreType policyApi.PolicyActionIgnoreDataIgnoreType
+	}{
+		{name: "Snyk Code temporary ignore", findingId: uuid.New().String(), ignoreType: policyApi.TemporaryIgnore},
+		{name: "Open Source wont-fix", findingId: testOpenSourceId, ignoreType: policyApi.WontFix},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name+" takes an empty answer as no expiration, as before", func(t *testing.T) {
+			run := setupIgnoreCreateRun(t, true, getOpenSourcePolicyResponse(t, policyApi.PolicyReviewPending))
+			run.config.Set(FindingsIdKey, tc.findingId)
+			run.config.Set(IgnoreTypeKey, string(tc.ignoreType))
+			run.config.Set(ExpirationKey, nil) // not set, so the workflow prompts for it
+			run.userInterface.EXPECT().Input(expirationDescription).Return("", nil).Times(1)
+
+			_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+			require.NoError(t, err)
+
+			assert.Empty(t, requestExpires(t, run))
+			require.GreaterOrEqual(t, len(run.events), 2)
+			assert.Equal(t, []string{versionControlLine, expirationPromptOutput}, run.events[:2])
+		})
+	}
+}
+
+func Test_ignoreCreateWorkflowEntryPoint_whitespaceOnlyReason(t *testing.T) {
+	const emptyReasonMessage = "The ignore reason cannot be empty. Provide a justification for ignoring this finding."
+	assertRefused := func(t *testing.T, run *ignoreCreateRun, err error) {
+		t.Helper()
+		var snykErr snyk_errors.Error
+		require.ErrorAs(t, err, &snykErr)
+		assert.Equal(t, "SNYK-CLI-0010", snykErr.ErrorCode)
+		assert.Equal(t, emptyReasonMessage, snykErr.Detail)
+		assert.Empty(t, run.requests, "a reason of only whitespace must send no request")
+	}
+
+	for _, findingId := range []string{uuid.New().String(), testOpenSourceId} {
+		for _, interactive := range []bool{false, true} {
+			t.Run(fmt.Sprintf("--reason of only whitespace is refused like an empty one (finding id %s, interactive=%t)", findingId, interactive), func(t *testing.T) {
+				run := setupIgnoreCreateRun(t, interactive, "{}")
+				run.config.Set(FindingsIdKey, findingId)
+				run.config.Set(ReasonKey, " \t ")
+
+				_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+				assertRefused(t, run, err)
+			})
+		}
+
+		t.Run(fmt.Sprintf("an answer of only whitespace is refused like an empty one (finding id %s)", findingId), func(t *testing.T) {
+			run := setupIgnoreCreateRun(t, true, "{}")
+			run.config.Set(FindingsIdKey, findingId)
+			run.config.Set(ReasonKey, nil) // not set, so the workflow prompts for it
+			run.userInterface.EXPECT().Input(reasonDescription).Return("   ", nil).Times(1)
+
+			_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+			assertRefused(t, run, err)
+		})
+	}
+}
+
 func Test_getOrgIgnoreApprovalEnabled_CacheDependentOnOrg(t *testing.T) {
 	testutils.CheckCacheRespectOrgDependency(
 		t,

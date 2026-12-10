@@ -137,6 +137,29 @@ func promptIfEmpty(value string, userInterface ui.UserInterface, promptHelp stri
 	return input, nil
 }
 
+// promptForExpiration prompts for the expiration date if it is empty. When the date is required, the prompt does not
+// offer to leave it empty, and an empty answer asks again.
+func promptForExpiration(expiration string, required bool, userInterface ui.UserInterface) (string, error) {
+	if !required {
+		return promptIfEmpty(expiration, userInterface, expirationPromptHelp, expirationDescription, isValidInteractiveExpiration)
+	}
+
+	for expiration == "" {
+		var err error
+		expiration, err = promptIfEmpty(expiration, userInterface, requiredExpirationPromptHelp, expirationDescription, isValidInteractiveExpiration)
+		if err != nil {
+			return "", err
+		}
+	}
+	return expiration, nil
+}
+
+// isExpirationRequired reports whether an ignore needs an expiration date. policy-service refuses a temporary ignore of
+// an Open Source issue without one, since nothing else would end it.
+func isExpirationRequired(findingsId string, ignoreType string) bool {
+	return isOpenSourceIssueId(findingsId) && ignoreType == string(policyApi.TemporaryIgnore)
+}
+
 func isValidIgnoreType(input string) error {
 	ignoreTypeMapped := policyApi.PolicyActionIgnoreDataIgnoreType(input)
 	validIgnoreType := ignoreTypeMapped == policyApi.TemporaryIgnore || ignoreTypeMapped == policyApi.WontFix || ignoreTypeMapped == policyApi.NotVulnerable
@@ -171,7 +194,8 @@ func isOpenSourceIssueId(id string) bool {
 }
 
 func isValidReason(input string) error {
-	if input == "" {
+	// a reason of only whitespace is no reason, and policy-service refuses it when the organization requires a reason
+	if strings.TrimSpace(input) == "" {
 		return cli.NewValidationFailureError("The ignore reason cannot be empty. Provide a justification for ignoring this finding.")
 	}
 	return nil

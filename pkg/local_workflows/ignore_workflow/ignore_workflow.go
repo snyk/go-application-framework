@@ -44,9 +44,10 @@ const (
 	reasonPromptHelp  = "\nProvide a reason for why this issue is ignored."
 	reasonDescription = "Reason"
 
-	ExpirationKey         = "expiration"
-	expirationPromptHelp  = "\nEnter the expiration date in YYYY-MM-DD format or leave empty for no expiration."
-	expirationDescription = "Expiration"
+	ExpirationKey                = "expiration"
+	expirationPromptHelp         = "\nEnter the expiration date in YYYY-MM-DD format or leave empty for no expiration."
+	requiredExpirationPromptHelp = "\nEnter the expiration date in YYYY-MM-DD format."
+	expirationDescription        = "Expiration"
 
 	RemoteRepoUrlKey         = configuration.FLAG_REMOTE_REPO_URL
 	remoteRepoUrlPromptHelp  = "\nProvide the remote repository URL."
@@ -162,7 +163,7 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 			return nil, err
 		}
 
-		expireStr, err = promptIfEmpty(expireStr, userInterface, expirationPromptHelp, expirationDescription, isValidInteractiveExpiration)
+		expireStr, err = promptForExpiration(expireStr, isExpirationRequired(findingsId, ignoreType), userInterface)
 		if err != nil {
 			return nil, err
 		}
@@ -206,6 +207,10 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		if repoUrl == "" {
 			return nil, cli.NewEmptyFlagOptionError("The remote repository URL could not be automatically detected. Provide it using the --remote-repo-url flag.")
 		}
+	}
+
+	if expireStr == local_models.DefaultSuppressionExpiration && isExpirationRequired(findingsId, ignoreType) {
+		return nil, cli.NewValidationFailureError("A temporary ignore of an Open Source issue needs an expiration date. Provide it using the --expiration flag. The date format is YYYY-MM-DD.")
 	}
 
 	openSource := isOpenSourceIssueId(findingsId)
