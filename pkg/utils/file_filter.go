@@ -181,8 +181,12 @@ func (fw *FileFilter) metricVariant() string {
 // that skipped the default functions, like the one NewFileFilter creates, has no value and does not read environment
 // variables, so there the flag can only be turned off by setting the key explicitly.
 func (fw *FileFilter) gitSemantics() bool {
-	if fw.config.Get(FF_FILE_FILTER_GIT_SEMANTICS) == nil {
+	v := fw.config.Get(FF_FILE_FILTER_GIT_SEMANTICS)
+	if v == nil {
 		return true
+	}
+	if b, ok := v.(bool); ok {
+		return b
 	}
 	return fw.config.GetBool(FF_FILE_FILTER_GIT_SEMANTICS)
 }
@@ -265,64 +269,251 @@ func NewFileFilterFromConfig(path string, logger *zerolog.Logger, config configu
 
 // GetAllFiles traverses a given dir path and fetches all filesToFilter in the directory.
 // A symlinked directory root is always walked; symlinks below the root are skipped unless
-// FF_FILE_FILTER_FOLLOW_SYMLINKS is enabled.
-// Skipped symlinks are logged and counted by WithMetrics on every call.
+// FF_FILE_FILTER_FOLLOW_SYMLINKS is enabled, in which case symlinked directories are walked
+// recursively with cycle and duplicate-target protection while broken, unreadable, cyclic,
+// or duplicate symlinks are skipped.
+// Symlinks skipped because FF_FILE_FILTER_FOLLOW_SYMLINKS is disabled are logged and counted by WithMetrics;
+// broken, unreadable, cyclic, or duplicate symlinks skipped while following are debug-logged only.
 // With FF_FILE_FILTER_GIT_SEMANTICS, folders named .git are not entered.
 func (fw *FileFilter) GetAllFiles() chan string {
-	return fw.walkFiles(true)
+	return fw.walkFiles(true, nil, nil)
+}
+
+func appendAncestorChain(infos []os.FileInfo, start string) ([]os.FileInfo, error) {
+	for cur := start; ; {
+		info, statErr := os.Stat(cur)
+		if statErr != nil {
+			if len(infos) == 0 {
+				return nil, statErr
+			}
+			break
+		}
+		if !sameAsAny(info, infos) {
+			infos = append(infos, info)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return infos, nil
+}
+
+func ancestorInfos(dir string) ([]os.FileInfo, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	infos, err := appendAncestorChain(nil, abs)
+	if err != nil {
+		return nil, err
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(abs); evalErr == nil && resolved != abs {
+		if combined, err := appendAncestorChain(infos, resolved); err == nil {
+			infos = combined
+		}
+	}
+	return infos, nil
+}
+
+func sameAsAny(info os.FileInfo, list []os.FileInfo) bool {
+	for _, candidate := range list {
+		if os.SameFile(info, candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+func isGitTarget(entryPath, realRoot string) bool {
+	absEntry, err := filepath.Abs(entryPath)
+	if err != nil {
+		return true
+	}
+	realPath, err := filepath.EvalSymlinks(absEntry)
+	if err != nil {
+		return true
+	}
+	if filepath.Base(realPath) == gitFolderName {
+		return true
+	}
+	sep := string(filepath.Separator)
+	parts := strings.Split(realPath, sep)
+	if realRoot != "" {
+		rootParts := strings.Split(realRoot, sep)
+		common := 0
+		for common < len(parts) && common < len(rootParts) && parts[common] == rootParts[common] {
+			common++
+		}
+		parts = parts[common:]
+	}
+	return slices.Contains(parts, gitFolderName)
+}
+
+type fileWalker struct {
+	fw               *FileFilter
+	followSymlinks   bool
+	gitSemantics     bool
+	reportSymlinks   bool
+	realRoot         string
+	followedSymlinks []os.FileInfo
+	activeAncestors  []os.FileInfo
+	filesCh          chan<- string
+	onSymlinkStatErr func(path string, err error) error
+	onDirErr         func(path string, err error) error
+	abortErr         error
 }
 
 // GetRules walks without reporting symlinks, as the GetAllFiles walk that follows it reports the same ones.
-func (fw *FileFilter) walkFiles(reportSymlinks bool) chan string {
-	var filesCh = make(chan string)
+func (fw *FileFilter) walkFiles(
+	reportSymlinks bool,
+	onSymlinkStatErr func(path string, err error) error,
+	onDirErr func(path string, err error) error,
+) chan string {
+	filesCh := make(chan string)
 	go func() {
 		defer close(filesCh)
 		defer fw.flushSkippedSymlinkCount()
 
 		followSymlinks := fw.followSymlinks()
-		walkRoot := fw.path
-		if isSymlink(fw.path) {
-			info, err := os.Stat(fw.path)
-			if err != nil {
-				fw.logger.Error().Msgf("walk dir failed: %v", err)
+		rootInfo, err := os.Stat(fw.path)
+		if err != nil {
+			fw.logger.Error().Msgf("walk dir failed: %v", err)
+			return
+		}
+		if !rootInfo.IsDir() {
+			if followSymlinks || !isSymlink(fw.path) {
+				filesCh <- fw.path
+			} else if reportSymlinks {
+				fw.reportSkippedSymlink(fw.path)
+			}
+			return
+		}
+
+		w := &fileWalker{
+			fw:               fw,
+			followSymlinks:   followSymlinks,
+			gitSemantics:     fw.gitSemantics(),
+			reportSymlinks:   reportSymlinks,
+			filesCh:          filesCh,
+			onSymlinkStatErr: onSymlinkStatErr,
+			onDirErr:         onDirErr,
+		}
+		if w.followSymlinks {
+			ancestors, ancErr := ancestorInfos(fw.path)
+			if ancErr != nil {
+				fw.logger.Error().Msgf("walk dir failed: %v", ancErr)
 				return
 			}
-			if info.IsDir() {
-				walkRoot = fw.path + string(os.PathSeparator)
+			w.activeAncestors = ancestors
+			if absRoot, absErr := filepath.Abs(fw.path); absErr == nil {
+				if resolved, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil {
+					w.realRoot = resolved
+				}
 			}
 		}
 
-		gitSemantics := fw.gitSemantics()
-		err := filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-
-			if !followSymlinks && d.Type()&fs.ModeSymlink != 0 {
-				if reportSymlinks {
-					fw.reportSkippedSymlink(path)
-				}
-				// WalkDir does not enter symlinks and treats them differently: SkipDir on a symlink would skip
-				// the rest of its parent folder, so return nil.
-				return nil
-			}
-
-			if gitSemantics && d.IsDir() && d.Name() == gitFolderName {
-				return filepath.SkipDir
-			}
-
-			if !d.IsDir() {
-				filesCh <- path
-			}
-
-			return err
-		})
-		if err != nil {
+		if err := w.walkDir(fw.path, false); err != nil && w.abortErr == nil {
 			fw.logger.Error().Msgf("walk dir failed: %v", err)
 		}
 	}()
 
 	return filesCh
+}
+
+func (w *fileWalker) walkDir(dir string, inSymlink bool) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if inSymlink {
+			if w.onDirErr != nil {
+				if cbErr := w.onDirErr(dir, err); cbErr != nil {
+					w.abortErr = cbErr
+					return cbErr
+				}
+			}
+			w.fw.logger.Debug().Err(err).Str("path", dir).Msg("skipping unreadable symlinked directory")
+			return nil
+		}
+		return err
+	}
+
+	for _, entry := range entries {
+		entryPath := filepath.Join(dir, entry.Name())
+		if entry.Type()&fs.ModeSymlink != 0 {
+			if !w.followSymlinks {
+				if w.reportSymlinks {
+					w.fw.reportSkippedSymlink(entryPath)
+				}
+				continue
+			}
+			if err := w.walkSymlink(entryPath, entry.Name()); err != nil {
+				return err
+			}
+			continue
+		}
+		if entry.IsDir() {
+			if w.gitSemantics && entry.Name() == gitFolderName {
+				continue
+			}
+			if err := w.walkDir(entryPath, inSymlink); err != nil {
+				return err
+			}
+			continue
+		}
+		w.filesCh <- entryPath
+	}
+	return nil
+}
+
+func (w *fileWalker) walkSymlink(entryPath, name string) error {
+	if w.gitSemantics && name == gitFolderName {
+		return nil
+	}
+	info, statErr := os.Stat(entryPath)
+	if statErr != nil {
+		if w.onSymlinkStatErr != nil {
+			if cbErr := w.onSymlinkStatErr(entryPath, statErr); cbErr != nil {
+				w.abortErr = cbErr
+				return cbErr
+			}
+		}
+		w.fw.logger.Debug().Err(statErr).Str("path", entryPath).Msg("skipping symbolic link")
+		return nil
+	}
+	if w.gitSemantics && isGitTarget(entryPath, w.realRoot) {
+		return nil
+	}
+	if !info.IsDir() {
+		w.filesCh <- entryPath
+		return nil
+	}
+	return w.walkSymlinkDir(entryPath, info)
+}
+
+func (w *fileWalker) walkSymlinkDir(entryPath string, info os.FileInfo) error {
+	parentAncestors, parentErr := ancestorInfos(filepath.Dir(entryPath))
+	if parentErr != nil {
+		w.fw.logger.Debug().Err(parentErr).Str("path", entryPath).Msg("skipping symbolic link")
+		return nil
+	}
+	if sameAsAny(info, w.followedSymlinks) || sameAsAny(info, w.activeAncestors) || sameAsAny(info, parentAncestors) {
+		w.fw.logger.Debug().Str("path", entryPath).Msg("skipping already visited symlinked directory")
+		return nil
+	}
+	w.followedSymlinks = append(w.followedSymlinks, info)
+	prevLen := len(w.activeAncestors)
+	for _, anc := range parentAncestors {
+		if !sameAsAny(anc, w.activeAncestors) {
+			w.activeAncestors = append(w.activeAncestors, anc)
+		}
+	}
+	if len(w.activeAncestors) > prevLen {
+		defer func() {
+			w.activeAncestors = w.activeAncestors[:prevLen]
+		}()
+	}
+	return w.walkDir(entryPath, true)
 }
 
 // GetRules builds a list of glob patterns that can be used to filter filesToFilter.
@@ -335,7 +526,24 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 		return int(time.Since(start).Milliseconds())
 	})
 
-	files := fw.walkFiles(false)
+	var walkErr error
+	files := fw.walkFiles(
+		false,
+		func(entryPath string, statErr error) error {
+			if !errors.Is(statErr, fs.ErrNotExist) && slices.Contains(ruleFiles, filepath.Base(entryPath)) {
+				walkErr = statErr
+				return statErr
+			}
+			return nil
+		},
+		func(_ string, dirErr error) error {
+			if !errors.Is(dirErr, fs.ErrNotExist) {
+				walkErr = dirErr
+				return dirErr
+			}
+			return nil
+		},
+	)
 
 	// iterate filesToFilter channel and find ignore filesToFilter
 	var ignoreFiles = make([]string, 0)
@@ -358,6 +566,9 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 				ignoreFiles = append(ignoreFiles, file)
 			}
 		}
+	}
+	if walkErr != nil {
+		return nil, walkErr
 	}
 
 	// iterate ignore filesToFilter and extract glob patterns
