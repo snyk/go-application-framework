@@ -1726,6 +1726,7 @@ func Test_ignoreCreateWorkflowEntryPoint_expiration(t *testing.T) {
 		{name: "Open Source temporary ignore with never is refused", findingId: testOpenSourceId, ignoreType: policyApi.TemporaryIgnore, expiration: never, refused: true},
 		{name: "Open Source temporary ignore with a date sends it", findingId: testOpenSourceId, ignoreType: policyApi.TemporaryIgnore, expiration: testExpiration, expectedExpires: testExpires},
 		{name: "Open Source wont-fix with never sends no expires, as before", findingId: testOpenSourceId, ignoreType: policyApi.WontFix, expiration: never},
+		{name: "Open Source not-vulnerable with never sends no expires, as before", findingId: testOpenSourceId, ignoreType: policyApi.NotVulnerable, expiration: never},
 		{name: "Snyk Code temporary ignore with never sends no expires, as before", findingId: codeId, ignoreType: policyApi.TemporaryIgnore, expiration: never},
 		{name: "Snyk Code temporary ignore with a date sends it, as before", findingId: codeId, ignoreType: policyApi.TemporaryIgnore, expiration: testExpiration, expectedExpires: testExpires},
 	}
@@ -1775,6 +1776,37 @@ func Test_ignoreCreateWorkflowEntryPoint_expirationPrompt(t *testing.T) {
 		assert.Equal(t, []string{versionControlLine, requiredExpirationPromptOutput, requiredExpirationPromptOutput, requiredExpirationPromptOutput}, run.events[:4])
 	})
 
+	t.Run("Open Source temporary ignore refuses an answer of never without suggesting it", func(t *testing.T) {
+		run := setupIgnoreCreateRun(t, true, getOpenSourcePolicyResponse(t, policyApi.PolicyReviewPending))
+		run.config.Set(FindingsIdKey, testOpenSourceId)
+		run.config.Set(IgnoreTypeKey, string(policyApi.TemporaryIgnore))
+		run.config.Set(ExpirationKey, nil) // not set, so the workflow prompts for it
+		run.userInterface.EXPECT().Input(expirationDescription).Return(local_models.DefaultSuppressionExpiration, nil).Times(1)
+
+		_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+
+		var snykErr snyk_errors.Error
+		require.ErrorAs(t, err, &snykErr)
+		assert.Equal(t, "SNYK-CLI-0010", snykErr.ErrorCode)
+		assert.Equal(t, "Invalid expiration date format: 'never'. Use YYYY-MM-DD format.", snykErr.Detail)
+		assert.Empty(t, run.requests)
+	})
+
+	t.Run("Open Source temporary ignore with --expiration never is refused before the reason prompt", func(t *testing.T) {
+		run := setupIgnoreCreateRun(t, true, getOpenSourcePolicyResponse(t, policyApi.PolicyReviewPending))
+		run.config.Set(FindingsIdKey, testOpenSourceId)
+		run.config.Set(IgnoreTypeKey, string(policyApi.TemporaryIgnore))
+		run.config.Set(ExpirationKey, local_models.DefaultSuppressionExpiration)
+		run.config.Set(ReasonKey, nil) // not set, and no Input is expected, so a prompt for it fails the test
+
+		_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+
+		var snykErr snyk_errors.Error
+		require.ErrorAs(t, err, &snykErr)
+		assert.Equal(t, expirationRequiredMessage, snykErr.Detail)
+		assert.Equal(t, []string{versionControlLine}, run.events, "no prompt is shown before the refusal")
+	})
+
 	testCases := []struct {
 		name       string
 		findingId  string
@@ -1797,6 +1829,45 @@ func Test_ignoreCreateWorkflowEntryPoint_expirationPrompt(t *testing.T) {
 			assert.Empty(t, requestExpires(t, run))
 			require.GreaterOrEqual(t, len(run.events), 2)
 			assert.Equal(t, []string{versionControlLine, expirationPromptOutput}, run.events[:2])
+		})
+	}
+}
+
+func Test_ignoreCreateWorkflowEntryPoint_expirationFlagMessages(t *testing.T) {
+	codeId := uuid.New().String()
+	testCases := []struct {
+		name            string
+		findingId       string
+		expiration      any // nil when the flag is not set
+		expectedMessage string
+	}{
+		{name: "missing for an Open Source temporary ignore does not suggest never", findingId: testOpenSourceId, expiration: nil,
+			expectedMessage: "The expiration flag is required and cannot be empty. Provide it using the --expiration flag. The date format is YYYY-MM-DD."},
+		{name: "missing for a Snyk Code temporary ignore, as before", findingId: codeId, expiration: nil,
+			expectedMessage: "The expiration flag is required and cannot be empty. Provide it using the --expiration flag. The date format is YYYY-MM-DD or 'never' for no expiration."},
+		{name: "empty for an Open Source temporary ignore does not suggest never", findingId: testOpenSourceId, expiration: "",
+			expectedMessage: "The expiration date cannot be empty. Use YYYY-MM-DD format."},
+		{name: "empty for a Snyk Code temporary ignore, as before", findingId: codeId, expiration: "",
+			expectedMessage: "The expiriration date cannot be empty. Use YYYY-MM-DD format or use 'never' for no expiration."},
+		{name: "invalid for an Open Source temporary ignore does not suggest never", findingId: testOpenSourceId, expiration: "31-03-2027",
+			expectedMessage: "Invalid expiration date format: '31-03-2027'. Use YYYY-MM-DD format."},
+		{name: "invalid for a Snyk Code temporary ignore, as before", findingId: codeId, expiration: "31-03-2027",
+			expectedMessage: "Invalid expiration date format: '31-03-2027'. Use YYYY-MM-DD format or use 'never' for no expiration."},
+	}
+
+	for _, tc := range testCases {
+		t.Run("--expiration "+tc.name, func(t *testing.T) {
+			run := setupIgnoreCreateRun(t, false, "{}")
+			run.config.Set(FindingsIdKey, tc.findingId)
+			run.config.Set(IgnoreTypeKey, string(policyApi.TemporaryIgnore))
+			run.config.Set(ExpirationKey, tc.expiration)
+
+			_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+
+			var snykErr snyk_errors.Error
+			require.ErrorAs(t, err, &snykErr)
+			assert.Equal(t, tc.expectedMessage, snykErr.Detail)
+			assert.Empty(t, run.requests)
 		})
 	}
 }

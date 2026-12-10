@@ -33,7 +33,9 @@ func addCreateIgnoreDefaultConfigurationValues(invocationCtx workflow.Invocation
 
 	config.AddDefaultValue(ExpirationKey, func(_ configuration.Configuration, existingValue interface{}) (interface{}, error) {
 		isSet := config.IsSet(ExpirationKey)
-		return defaultFuncWithValidator(existingValue, isSet, isValidExpirationDate)
+		return defaultFuncWithValidator(existingValue, isSet, func(input string) error {
+			return isValidExpirationDate(input, isExpirationRequired(config.GetString(FindingsIdKey), config.GetString(IgnoreTypeKey)))
+		})
 	})
 
 	config.AddDefaultValue(FindingsIdKey, func(_ configuration.Configuration, existingValue interface{}) (interface{}, error) {
@@ -146,7 +148,7 @@ func promptForExpiration(expiration string, required bool, userInterface ui.User
 
 	for expiration == "" {
 		var err error
-		expiration, err = promptIfEmpty(expiration, userInterface, requiredExpirationPromptHelp, expirationDescription, isValidInteractiveExpiration)
+		expiration, err = promptIfEmpty(expiration, userInterface, requiredExpirationPromptHelp, expirationDescription, isValidRequiredInteractiveExpiration)
 		if err != nil {
 			return "", err
 		}
@@ -158,6 +160,14 @@ func promptForExpiration(expiration string, required bool, userInterface ui.User
 // an Open Source issue without one, since nothing else would end it.
 func isExpirationRequired(findingsId string, ignoreType string) bool {
 	return isOpenSourceIssueId(findingsId) && ignoreType == string(policyApi.TemporaryIgnore)
+}
+
+// checkExpirationGiven refuses an ignore that never expires when it needs an expiration date.
+func checkExpirationGiven(expiration string, findingsId string, ignoreType string) error {
+	if expiration == local_models.DefaultSuppressionExpiration && isExpirationRequired(findingsId, ignoreType) {
+		return cli.NewValidationFailureError("A temporary ignore of an Open Source issue needs an expiration date. Provide it using the --expiration flag. The date format is YYYY-MM-DD.")
+	}
+	return nil
 }
 
 func isValidIgnoreType(input string) error {
@@ -201,8 +211,17 @@ func isValidReason(input string) error {
 	return nil
 }
 
-func isValidExpirationDate(input string) error {
+// invalidRequiredExpirationMessage is the message for an invalid date when the ignore needs one, so it does not suggest
+// 'never'.
+const invalidRequiredExpirationMessage = "Invalid expiration date format: '%s'. Use YYYY-MM-DD format."
+
+// isValidExpirationDate validates the --expiration flag. When the ignore needs an expiration date, the messages do not
+// suggest 'never', which is refused later.
+func isValidExpirationDate(input string, required bool) error {
 	if input == "" {
+		if required {
+			return cli.NewValidationFailureError("The expiration date cannot be empty. Use YYYY-MM-DD format.")
+		}
 		return cli.NewValidationFailureError("The expiriration date cannot be empty. Use YYYY-MM-DD format or use 'never' for no expiration.")
 	}
 
@@ -212,7 +231,23 @@ func isValidExpirationDate(input string) error {
 
 	_, parseErr := time.Parse(time.DateOnly, input)
 	if parseErr != nil {
+		if required {
+			return cli.NewValidationFailureError(fmt.Sprintf(invalidRequiredExpirationMessage, input))
+		}
 		return cli.NewValidationFailureError(fmt.Sprintf("Invalid expiration date format: '%s'. Use YYYY-MM-DD format or use 'never' for no expiration.", input))
+	}
+	return nil
+}
+
+// isValidRequiredInteractiveExpiration accepts only a date. An empty answer is not refused, so that promptForExpiration
+// asks again.
+func isValidRequiredInteractiveExpiration(input string) error {
+	if input == "" {
+		return nil
+	}
+
+	if _, parseErr := time.Parse(time.DateOnly, input); parseErr != nil {
+		return cli.NewValidationFailureError(fmt.Sprintf(invalidRequiredExpirationMessage, input))
 	}
 	return nil
 }

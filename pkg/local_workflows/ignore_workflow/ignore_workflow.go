@@ -171,6 +171,10 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		if expireStr == "" {
 			expireStr = local_models.DefaultSuppressionExpiration
 		}
+		// --expiration never is refused before the prompts that follow
+		if err = checkExpirationGiven(expireStr, findingsId, ignoreType); err != nil {
+			return nil, err
+		}
 
 		reasonHelp, ok := reasonPromptHelpMap[ignoreType]
 		if !ok {
@@ -197,6 +201,9 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		}
 
 		if expireStr == "" {
+			if isExpirationRequired(findingsId, ignoreType) {
+				return nil, cli.NewEmptyFlagOptionError("The expiration flag is required and cannot be empty. Provide it using the --expiration flag. The date format is YYYY-MM-DD.")
+			}
 			return nil, cli.NewEmptyFlagOptionError("The expiration flag is required and cannot be empty. Provide it using the --expiration flag. The date format is YYYY-MM-DD or 'never' for no expiration.")
 		}
 
@@ -207,10 +214,10 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		if repoUrl == "" {
 			return nil, cli.NewEmptyFlagOptionError("The remote repository URL could not be automatically detected. Provide it using the --remote-repo-url flag.")
 		}
-	}
 
-	if expireStr == local_models.DefaultSuppressionExpiration && isExpirationRequired(findingsId, ignoreType) {
-		return nil, cli.NewValidationFailureError("A temporary ignore of an Open Source issue needs an expiration date. Provide it using the --expiration flag. The date format is YYYY-MM-DD.")
+		if err = checkExpirationGiven(expireStr, findingsId, ignoreType); err != nil {
+			return nil, err
+		}
 	}
 
 	openSource := isOpenSourceIssueId(findingsId)
