@@ -17,11 +17,15 @@ import (
 // maxFleetKeyFileBytes bounds what is read from a fleet key file, which holds one small key.
 const maxFleetKeyFileBytes = 64 << 10
 
-// IdentifierTypeSerialNumber is the type of a hardware serial number, the only identifier the
-// enrollment service knows.
-const IdentifierTypeSerialNumber = "serial_number"
+const (
+	// IdentifierTypeSerialNumber is the type of a hardware serial number.
+	IdentifierTypeSerialNumber = "serial_number"
+	// IdentifierTypeEntraDeviceID is the type of a Windows machine's Microsoft Entra device ID, which
+	// names a machine registered by it, such as one without a usable serial number.
+	IdentifierTypeEntraDeviceID = "entra_device_id"
+)
 
-// Identifier names a machine, as an admin registered it.
+// Identifier names a machine, as it was registered.
 type Identifier struct {
 	Type  string `json:"type"`
 	Value string `json:"value"`
