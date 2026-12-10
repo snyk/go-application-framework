@@ -983,9 +983,26 @@ func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule str
 		rule = trimmed + "[ ]"
 	}
 	if anchored {
-		return []string{exactGlobPrefix + prefix + join(baseDir, rule)}
+		return []string{exactGlobPrefix + prefix + rootedGlob(join(baseDir, rule))}
 	}
-	return []string{exactGlobPrefix + prefix + join(baseDir, all, rule)}
+	return []string{exactGlobPrefix + prefix + rootedGlob(join(baseDir, all, rule))}
+}
+
+// rootedGlob adds a leading "/" to a relative glob. Without it, a relative baseDir such as "." matches at any depth.
+// The drive check is textual because filepath.VolumeName only detects drives on Windows.
+func rootedGlob(glob string) string {
+	if strings.HasPrefix(glob, "/") || strings.HasPrefix(glob, "**") || hasDriveLetter(glob) {
+		return glob
+	}
+	return "/" + glob
+}
+
+func hasDriveLetter(glob string) bool {
+	if len(glob) < 2 || glob[1] != ':' {
+		return false
+	}
+	letter := glob[0] | 0x20
+	return letter >= 'a' && letter <= 'z'
 }
 
 // hasInnerSlash reports whether a rule still contains a slash after one leading and one trailing slash are removed.

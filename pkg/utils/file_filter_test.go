@@ -1553,6 +1553,34 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			invalidRules:  []string{},
 			expectedGlobs: []string{"#exact:/tmp/test/a..b/c"},
 		},
+		{
+			name:          "anchored rule under relative root is rooted",
+			rule:          "/doc",
+			baseDir:       ".",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/doc"},
+		},
+		{
+			name:          "unanchored rule under relative root keeps its any-depth globstar",
+			rule:          "frotz",
+			baseDir:       ".",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:**/frotz"},
+		},
+		{
+			name:          "anchored rule under relative nested folder is rooted",
+			rule:          "/frotz",
+			baseDir:       "sub",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/sub/frotz"},
+		},
+		{
+			name:          "unanchored rule under relative nested folder is rooted",
+			rule:          "frotz",
+			baseDir:       "sub",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/sub/**/frotz"},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -2440,6 +2468,52 @@ func TestFileFilter_GetFilteredFiles_keepsTrackedFilesInLinkedWorktree(t *testin
 		"tracked.log",
 		"regular.txt",
 	})
+}
+
+// TestFileFilter_GetFilteredFiles_relativeRootAnchorsRules pins that a relative scan root keeps anchored rules
+// anchored to the rule file's folder, as git does.
+func TestFileFilter_GetFilteredFiles_relativeRootAnchorsRules(t *testing.T) {
+	ruleFiles := map[string]string{
+		".gitignore":     "/doc\n",
+		"sub/.gitignore": "/frotz\n",
+	}
+	files := []string{"doc/x", "a/doc/x", "sub/frotz", "sub/a/frotz", "x/sub/frotz"}
+	expected := []string{"a/doc/x", "sub/a/frotz", "x/sub/frotz"}
+
+	testCases := []struct {
+		name string
+		root func(dir string) string
+	}{
+		{name: "relative root", root: func(string) string { return "." }},
+		{name: "absolute root", root: func(dir string) string { return dir }},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			for name, content := range ruleFiles {
+				createFileInPath(t, filepath.Join(dir, name), []byte(content))
+			}
+			for _, name := range files {
+				createFileInPath(t, filepath.Join(dir, name), []byte("content"))
+			}
+
+			root := tc.root(dir)
+			config := newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})
+			filtered := runFileFilter(t, NewFileFilter(root, &log.Logger, WithConfig(config)), ".gitignore")
+
+			kept := make([]string, 0, len(filtered))
+			for _, file := range filtered {
+				if strings.HasPrefix(filepath.Base(file), ".gitignore") {
+					continue
+				}
+				relativePath, err := filepath.Rel(root, file)
+				require.NoError(t, err)
+				kept = append(kept, filepath.ToSlash(relativePath))
+			}
+			assert.ElementsMatch(t, expected, kept)
+		})
+	}
 }
 
 func setupGitTrackedFilesTestCase(t *testing.T, testCase gitTrackedFilesTestCase) (string, *git.Worktree) {
