@@ -356,6 +356,70 @@ func Test_AddFeatureFlagsToConfig_FlagMissingFromResponseIsNotRequestedAgain(t *
 		"a flag the gateway does not report must resolve to false without being requested again")
 }
 
+func Test_AddFeatureFlagToConfigWithDefault(t *testing.T) {
+	t.Run("omitted flag resolves to default true without re-requesting in shared batch", func(t *testing.T) {
+		stub := stubFlagGateway(t, "default-true-flag", "default-false-flag")
+		config := newFlagTestConfig()
+		engine := newFlagTestEngine(t, config)
+
+		AddFeatureFlagsToConfig(engine, map[string]string{"default_false_key": "default-false-flag"})
+		AddFeatureFlagToConfigWithDefault(engine, "default_true_key", "default-true-flag", true)
+
+		for i := 0; i < 3; i++ {
+			assert.True(t, config.GetBool("default_true_key"))
+			assert.False(t, config.GetBool("default_false_key"))
+		}
+		assert.Equal(t, [][]string{{"default-false-flag", "default-true-flag"}}, stub.recordedBatches())
+	})
+
+	t.Run("explicit false from gateway is cached and not overwritten by default true", func(t *testing.T) {
+		originalEvaluateFlags := evaluateFlags
+		t.Cleanup(func() { evaluateFlags = originalEvaluateFlags })
+
+		calls := 0
+		disabled := false
+		evaluateFlags = func(
+			_ configuration.Configuration, _ workflow.Engine, flags []string, _ uuid.UUID,
+		) (*v20241015.ListFeatureFlagsResponse, error) {
+			calls++
+			return newFlagsResponse([]v20241015.FeatureFlagAttributes{{Key: "explicit-false-flag", Value: &disabled}}), nil
+		}
+
+		config := newFlagTestConfig()
+		engine := newFlagTestEngine(t, config)
+		AddFeatureFlagToConfigWithDefault(engine, "explicit_false_key", "explicit-false-flag", true)
+
+		for i := 0; i < 3; i++ {
+			assert.False(t, config.GetBool("explicit_false_key"))
+		}
+		assert.Equal(t, 1, calls)
+	})
+
+	t.Run("gateway error falls back to default true without error", func(t *testing.T) {
+		originalEvaluateFlags := evaluateFlags
+		t.Cleanup(func() { evaluateFlags = originalEvaluateFlags })
+
+		evaluateFlags = func(
+			_ configuration.Configuration, _ workflow.Engine, _ []string, _ uuid.UUID,
+		) (*v20241015.ListFeatureFlagsResponse, error) {
+			return nil, errors.New("gateway unavailable")
+		}
+
+		config := newFlagTestConfig()
+		engine := newFlagTestEngine(t, config)
+		AddFeatureFlagsToConfig(engine, map[string]string{"regular_key": "regular-flag"})
+		AddFeatureFlagToConfigWithDefault(engine, "fallback_key", "fallback-flag", true)
+
+		val, err := config.GetBoolWithError("fallback_key")
+		assert.NoError(t, err)
+		assert.True(t, val)
+
+		regVal, regErr := config.GetBoolWithError("regular_key")
+		assert.Error(t, regErr)
+		assert.False(t, regVal)
+	})
+}
+
 func Test_AddFeatureFlagsToConfig_LocallySetKeyIsNotEvaluatedRemotely(t *testing.T) {
 	stub := stubFlagGateway(t)
 	config := newFlagTestConfig()
