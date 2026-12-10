@@ -23,13 +23,15 @@ import (
 // the git index, also of a repository above the project root.
 //
 // filePath and the FileFilter's path are made absolute, resolving ".." lexically. Unless
-// FF_FILE_FILTER_FOLLOW_SYMLINKS is enabled, a symlink filePath returns a catalog validation error (SNYK-CLI-0010),
+// FF_FILE_FILTER_LEGACY_BEHAVIOUR is enabled, a symlink filePath returns a catalog validation error (SNYK-CLI-0010),
 // rule files that are symlinks are skipped, and a file below a symlinked folder below the boundary is not allowed.
 // The boundary and the folders above it may be symlinks, which without a project root or .git means every folder in
 // the file's path. The FileFilter's path may name the project through a symlink that filePath does not use, or the
 // other way round, as long as both name the same folder. Skipped symlinks are logged and counted by WithMetrics on
 // every call. It returns an error if filePath is empty, cannot be stat'ed, is a directory, or is not inside the
 // FileFilter's path, or if a rule file cannot be stat'ed or read.
+//
+//nolint:misspell // matches backend feature flag name
 func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs []string) (bool, error) {
 	if filePath == "" {
 		return false, fmt.Errorf("file path must not be empty")
@@ -39,16 +41,16 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 	if err != nil {
 		return false, err
 	}
-	followSymlinks := fw.followSymlinks()
+	legacyBehaviour := fw.legacyBehaviour()
 	stat := os.Lstat
-	if followSymlinks {
+	if legacyBehaviour {
 		stat = os.Stat
 	}
 	info, err := stat(file)
 	if err != nil {
 		return false, err
 	}
-	if !followSymlinks && info.Mode()&os.ModeSymlink != 0 {
+	if !legacyBehaviour && info.Mode()&os.ModeSymlink != 0 {
 		fw.reportSkippedSymlink(file)
 		cause := &symlinkError{Path: file}
 		return false, cli.NewValidationFailureError(cause.Error(), snyk_errors.WithMeta("path", file), snyk_errors.WithCause(cause))
@@ -60,11 +62,8 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 	if err != nil {
 		return false, err
 	}
-	if followSymlinks && fw.gitSemantics() && isGitSymlinkTarget(file, projectRoot) {
-		return false, nil
-	}
 	root, dirs := ruleFolders(filepath.Dir(file), projectRoot)
-	ruleFilePaths, ok, err := fw.collectRuleFiles(dirs, slices.Index(dirs, root), ruleFiles, followSymlinks)
+	ruleFilePaths, ok, err := fw.collectRuleFiles(dirs, slices.Index(dirs, root), ruleFiles, legacyBehaviour)
 	if err != nil {
 		return false, err
 	}
@@ -78,21 +77,11 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 	return !fw.newFolderExclusions(root, slices.Concat(globs, fw.defaultRules, fileRules)).isExcluded(file), nil
 }
 
-func isGitSymlinkTarget(file, projectRoot string) bool {
-	realRoot := ""
-	if projectRoot != "" {
-		if resolved, err := filepath.EvalSymlinks(projectRoot); err == nil {
-			realRoot = resolved
-		}
-	}
-	return isGitTarget(file, realRoot)
-}
-
-// collectRuleFiles gathers readable rule files across dirs. It returns ok=false when followSymlinks is false
+// collectRuleFiles gathers readable rule files across dirs. It returns ok=false when legacyBehaviour is false
 // and a folder below the boundary is a symlink. Non-fs.ErrNotExist stat errors on candidate rule files are returned.
-func (fw *FileFilter) collectRuleFiles(dirs []string, rootIndex int, ruleFiles []string, followSymlinks bool) ([]string, bool, error) {
+func (fw *FileFilter) collectRuleFiles(dirs []string, rootIndex int, ruleFiles []string, legacyBehaviour bool) ([]string, bool, error) {
 	stat := os.Lstat
-	if followSymlinks {
+	if legacyBehaviour {
 		stat = os.Stat
 	}
 	names := slices.Compact(slices.Sorted(slices.Values(ruleFiles)))
@@ -101,7 +90,7 @@ func (fw *FileFilter) collectRuleFiles(dirs []string, rootIndex int, ruleFiles [
 	})
 	var ruleFilePaths []string
 	for i, dir := range dirs {
-		if !followSymlinks && i > rootIndex {
+		if !legacyBehaviour && i > rootIndex {
 			dirInfo, statErr := os.Lstat(dir)
 			if statErr != nil {
 				return nil, false, statErr

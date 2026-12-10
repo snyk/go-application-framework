@@ -200,8 +200,8 @@ func TestIsFileAllowed_ProjectRootAndFileUseDifferentSpellingsOfTheSameFolder(t 
 	allowed, err := singleFileFilter(alias).IsFileAllowed(backFile, singleFileRuleFiles, nil)
 	require.NoError(t, err)
 	assert.False(t, allowed)
-	followOpt := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: true}))
-	allowed, err = singleFileFilter(alias, followOpt).IsFileAllowed(backFile, singleFileRuleFiles, nil)
+	legacyOpt := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_LEGACY_BEHAVIOUR: true})) //nolint:misspell // matches backend feature flag name
+	allowed, err = singleFileFilter(alias, legacyOpt).IsFileAllowed(backFile, singleFileRuleFiles, nil)
 	require.NoError(t, err)
 	assert.True(t, allowed)
 }
@@ -337,7 +337,8 @@ func TestIsFileAllowed_SkipsSymlinkedRuleFile(t *testing.T) {
 	}
 }
 
-func TestIsFileAllowed_FollowSymlinks(t *testing.T) {
+//nolint:misspell // matches backend feature flag name
+func TestIsFileAllowed_LegacyBehaviour(t *testing.T) {
 	boundaries := []struct {
 		name           string
 		useProjectRoot bool
@@ -377,26 +378,18 @@ func TestIsFileAllowed_FollowSymlinks(t *testing.T) {
 					"keep.go":      "x",
 					"sub/skip.tmp": "x",
 				})
-				gitTargetDir := singleFileTree(t, map[string]string{
-					".git/config":           "x",
-					".git/hooks/pre-commit": "x",
-				})
 				extLink := filepath.Join(root, "ext-link")
-				gitCfgLink := filepath.Join(root, "git-cfg")
-				gitHooksLink := filepath.Join(root, "git-hooks")
 				createSymlink(t, "b.go", fileLink)
 				createSymlink(t, "missing.go", brokenLink)
 				createSymlink(t, "real", dirLink)
 				createSymlink(t, extDir, extLink)
-				createSymlink(t, filepath.Join(gitTargetDir, ".git", "config"), gitCfgLink)
-				createSymlink(t, filepath.Join(gitTargetDir, ".git", "hooks"), gitHooksLink)
 
 				recorder := newMetricsRecorder(t)
 				var logs bytes.Buffer
 				logger := zerolog.New(zerolog.SyncWriter(&logs))
 				opt := WithConfig(newTestConfig(map[string]bool{
-					FF_FILE_FILTER_GIT_SEMANTICS:   gitSemantics,
-					FF_FILE_FILTER_FOLLOW_SYMLINKS: true,
+					FF_FILE_FILTER_GIT_SEMANTICS:    gitSemantics,
+					FF_FILE_FILTER_LEGACY_BEHAVIOUR: true,
 				}))
 				filter := singleFileFilterLogging(projectRoot, &logger, opt, WithMetrics(recorder))
 
@@ -420,14 +413,6 @@ func TestIsFileAllowed_FollowSymlinks(t *testing.T) {
 				require.NoError(t, err)
 				assert.False(t, allowed)
 
-				allowed, err = filter.IsFileAllowed(gitCfgLink, singleFileRuleFiles, nil)
-				require.NoError(t, err)
-				assert.Equal(t, !gitSemantics, allowed)
-
-				allowed, err = filter.IsFileAllowed(filepath.Join(gitHooksLink, "pre-commit"), singleFileRuleFiles, nil)
-				require.NoError(t, err)
-				assert.Equal(t, !gitSemantics, allowed)
-
 				allowed, err = filter.IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
 				require.NoError(t, err)
 				assert.False(t, allowed)
@@ -448,47 +433,16 @@ func TestIsFileAllowed_FollowSymlinks(t *testing.T) {
 				assert.Empty(t, logs.String())
 				assert.Empty(t, recordedMetrics(t, recorder))
 
-				noFollowOpt := WithConfig(newTestConfig(map[string]bool{
-					FF_FILE_FILTER_GIT_SEMANTICS:   gitSemantics,
-					FF_FILE_FILTER_FOLLOW_SYMLINKS: false,
+				defaultOpt := WithConfig(newTestConfig(map[string]bool{
+					FF_FILE_FILTER_GIT_SEMANTICS:    gitSemantics,
+					FF_FILE_FILTER_LEGACY_BEHAVIOUR: false,
 				}))
-				noFollowFilter := singleFileFilterLogging(projectRoot, &log.Logger, noFollowOpt)
-				allowed, err = noFollowFilter.IsFileAllowed(filepath.Join(extLink, "keep.go"), singleFileRuleFiles, nil)
+				defaultFilter := singleFileFilterLogging(projectRoot, &log.Logger, defaultOpt)
+				allowed, err = defaultFilter.IsFileAllowed(filepath.Join(extLink, "keep.go"), singleFileRuleFiles, nil)
 				require.NoError(t, err)
 				assert.False(t, allowed)
 			})
 		}
-	}
-	for _, gitSemantics := range []bool{true, false} {
-		name := "no git boundary/git semantics on"
-		if !gitSemantics {
-			name = "no git boundary/git semantics off"
-		}
-		t.Run(name, func(t *testing.T) {
-			workDir := t.TempDir()
-			gitTargetDir := singleFileTree(t, map[string]string{
-				".git/config":           "x",
-				".git/hooks/pre-commit": "x",
-			})
-			gitDirLink := filepath.Join(workDir, "git-dir")
-			gitHooksLink := filepath.Join(workDir, "git-hooks")
-			createSymlink(t, filepath.Join(gitTargetDir, ".git"), gitDirLink)
-			createSymlink(t, filepath.Join(gitTargetDir, ".git", "hooks"), gitHooksLink)
-
-			opt := WithConfig(newTestConfig(map[string]bool{
-				FF_FILE_FILTER_GIT_SEMANTICS:   gitSemantics,
-				FF_FILE_FILTER_FOLLOW_SYMLINKS: true,
-			}))
-			filter := singleFileFilterLogging("", &log.Logger, opt)
-
-			allowed, err := filter.IsFileAllowed(filepath.Join(gitDirLink, "config"), singleFileRuleFiles, nil)
-			require.NoError(t, err)
-			assert.Equal(t, !gitSemantics, allowed)
-
-			allowed, err = filter.IsFileAllowed(filepath.Join(gitHooksLink, "pre-commit"), singleFileRuleFiles, nil)
-			require.NoError(t, err)
-			assert.Equal(t, !gitSemantics, allowed)
-		})
 	}
 }
 
@@ -539,8 +493,9 @@ func TestIgnoreRuleOrder_ParentBeforeNested(t *testing.T) {
 	}
 }
 
+//nolint:misspell // matches backend feature flag name
 func TestIsFileAllowed_RuleFileStatHandling(t *testing.T) {
-	followOpt := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_FOLLOW_SYMLINKS: true}))
+	legacyOpt := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_LEGACY_BEHAVIOUR: true}))
 
 	t.Run("missing rule file is skipped and other rules apply", func(t *testing.T) {
 		root := singleFileTree(t, map[string]string{".gitignore": "*.log\n", "a.go": "x", "debug.log": "x"})
@@ -559,7 +514,7 @@ func TestIsFileAllowed_RuleFileStatHandling(t *testing.T) {
 		root := singleFileTree(t, map[string]string{"a.js": "x"})
 		createSymlink(t, filepath.Join(t.TempDir(), "missing"), filepath.Join(root, ".gitignore"))
 
-		allowed, err := singleFileFilter(root, followOpt).IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
+		allowed, err := singleFileFilter(root, legacyOpt).IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
 		require.NoError(t, err)
 		assert.True(t, allowed)
 	})
@@ -579,7 +534,7 @@ func TestIsFileAllowed_RuleFileStatHandling(t *testing.T) {
 		require.NoError(t, os.Mkdir(targetDir, 0o755))
 		createSymlink(t, targetDir, filepath.Join(root, ".gitignore"))
 
-		allowed, err := singleFileFilter(root, followOpt).IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
+		allowed, err := singleFileFilter(root, legacyOpt).IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
 		require.NoError(t, err)
 		assert.True(t, allowed)
 	})
@@ -591,7 +546,7 @@ func TestIsFileAllowed_RuleFileStatHandling(t *testing.T) {
 		createSymlink(t, other, gitignore)
 		createSymlink(t, gitignore, other)
 
-		allowed, err := singleFileFilter(root, followOpt).IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
+		allowed, err := singleFileFilter(root, legacyOpt).IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
 		require.Error(t, err)
 		assert.False(t, errors.Is(err, fs.ErrNotExist), "expected non-ErrNotExist error, got: %v", err)
 		assert.False(t, allowed)

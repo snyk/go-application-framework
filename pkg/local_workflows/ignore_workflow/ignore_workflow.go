@@ -44,9 +44,10 @@ const (
 	reasonPromptHelp  = "\nProvide a reason for why this issue is ignored."
 	reasonDescription = "Reason"
 
-	ExpirationKey         = "expiration"
-	expirationPromptHelp  = "\nEnter the expiration date in YYYY-MM-DD format or leave empty for no expiration."
-	expirationDescription = "Expiration"
+	ExpirationKey                = "expiration"
+	expirationPromptHelp         = "\nEnter the expiration date in YYYY-MM-DD format or leave empty for no expiration."
+	requiredExpirationPromptHelp = "\nEnter the expiration date in YYYY-MM-DD format."
+	expirationDescription        = "Expiration"
 
 	RemoteRepoUrlKey         = configuration.FLAG_REMOTE_REPO_URL
 	remoteRepoUrlPromptHelp  = "\nProvide the remote repository URL."
@@ -162,13 +163,17 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 			return nil, err
 		}
 
-		expireStr, err = promptIfEmpty(expireStr, userInterface, expirationPromptHelp, expirationDescription, isValidInteractiveExpiration)
+		expireStr, err = promptForExpiration(expireStr, isExpirationRequired(findingsId, ignoreType), userInterface)
 		if err != nil {
 			return nil, err
 		}
 		// an empty expiration means the ignores never expires
 		if expireStr == "" {
 			expireStr = local_models.DefaultSuppressionExpiration
+		}
+		// --expiration never is refused before the prompts that follow
+		if err = checkExpirationGiven(expireStr, findingsId, ignoreType); err != nil {
+			return nil, err
 		}
 
 		reasonHelp, ok := reasonPromptHelpMap[ignoreType]
@@ -196,6 +201,9 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		}
 
 		if expireStr == "" {
+			if isExpirationRequired(findingsId, ignoreType) {
+				return nil, cli.NewEmptyFlagOptionError("The expiration flag is required and cannot be empty. Provide it using the --expiration flag. The date format is YYYY-MM-DD.")
+			}
 			return nil, cli.NewEmptyFlagOptionError("The expiration flag is required and cannot be empty. Provide it using the --expiration flag. The date format is YYYY-MM-DD or 'never' for no expiration.")
 		}
 
@@ -205,6 +213,10 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 
 		if repoUrl == "" {
 			return nil, cli.NewEmptyFlagOptionError("The remote repository URL could not be automatically detected. Provide it using the --remote-repo-url flag.")
+		}
+
+		if err = checkExpirationGiven(expireStr, findingsId, ignoreType); err != nil {
+			return nil, err
 		}
 	}
 

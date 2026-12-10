@@ -21,22 +21,22 @@ type excludedFolder struct {
 // that end before a "/", which is what the rules see when they match the path as a string, also for paths
 // that are not clean.
 type folderExclusions struct {
-	predicate      *exclusionPredicate
-	rootPrefix     string
-	filter         *FileFilter
-	followSymlinks bool
-	mu             sync.Mutex
-	folders        map[string]func() excludedFolder
-	reported       sync.Map // skipped symlinks this run has reported
+	predicate       *exclusionPredicate
+	rootPrefix      string
+	filter          *FileFilter
+	legacyBehaviour bool
+	mu              sync.Mutex
+	folders         map[string]func() excludedFolder
+	reported        sync.Map // skipped symlinks this run has reported
 }
 
 func (fw *FileFilter) newFolderExclusions(root string, rules []string) *folderExclusions {
 	return &folderExclusions{
-		predicate:      fw.newExclusionPredicate(root, rules),
-		rootPrefix:     folderRootPrefix(root),
-		filter:         fw,
-		followSymlinks: fw.followSymlinks(),
-		folders:        map[string]func() excludedFolder{},
+		predicate:       fw.newExclusionPredicate(root, rules),
+		rootPrefix:      folderRootPrefix(root),
+		filter:          fw,
+		legacyBehaviour: fw.legacyBehaviour(),
+		folders:         map[string]func() excludedFolder{},
 	}
 }
 
@@ -101,7 +101,7 @@ func (e *folderExclusions) isExcluded(file string) bool {
 	if e.excludedByFolder(file) || e.predicate.isExcluded(file) {
 		return true
 	}
-	if e.followSymlinks || !isSymlink(file) {
+	if e.legacyBehaviour || !isSymlink(file) {
 		return false
 	}
 	e.reportSkippedSymlink(file)
@@ -122,7 +122,8 @@ func inGitFolder(slashPath string) bool {
 		strings.Contains(slashPath, "/"+gitFolderName+"/")
 }
 
-// isSymlink reports whether file is a symbolic link; paths that cannot be stat'ed return false.
+// isSymlink covers callers that pass their own file channel, since GetAllFiles never returns symlinks. A path
+// that cannot be stat'ed is not reported as a symlink.
 func isSymlink(file string) bool {
 	info, err := os.Lstat(file)
 	return err == nil && info.Mode()&fs.ModeSymlink != 0
@@ -138,7 +139,7 @@ func (e *folderExclusions) of(slashDir string) excludedFolder {
 				parent = e.of(parentDir)
 			}
 			state := e.predicate.folderState(slashDir, parent)
-			if !e.followSymlinks {
+			if !e.legacyBehaviour {
 				state.linked = parent.linked
 				base := path.Base(slashDir)
 				if parent.linked == "" && base != "." && base != ".." && isSymlink(filepath.FromSlash(slashDir)) {
