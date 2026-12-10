@@ -196,7 +196,7 @@ func storeFailure(clientID string, usedDeviceToken bool, cause error) error {
 // read is replaced too.
 func replacedCredentialLogger(invocationCtx workflow.InvocationContext, config configuration.Configuration) func() {
 	logger := invocationCtx.GetEnhancedLogger()
-	previous, err := machinecredential.Load(config)
+	previous, err := machinecredential.LoadSource(config)
 	switch {
 	case err == nil:
 		return func() { logger.Warn().Msgf("replaced the credential of client %s", previous.ClientID) }

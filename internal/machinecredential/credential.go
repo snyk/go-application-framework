@@ -146,7 +146,12 @@ func LoadSource(config configuration.Configuration) (Source, error) {
 	if err != nil {
 		return Source{}, err
 	}
-	return Source{ClientID: credential.ClientID, Signer: NewSigner(credential.Key)}, nil
+	return credential.Source(), nil
+}
+
+// Source returns credential as a Source, for a credential that is not stored yet.
+func (c Credential) Source() Source {
+	return Source{ClientID: c.ClientID, Signer: NewSigner(c.Key)}
 }
 
 // SecretTerms returns the values of the stored credential that must not appear in logs: the PEM of
