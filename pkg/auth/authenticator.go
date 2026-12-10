@@ -81,10 +81,10 @@ func CreateAuthenticator(config configuration.Configuration, httpClient *http.Cl
 // stored key. A stored credential that cannot be read is an error rather than a reason to fall back.
 func newOAuth2AuthenticatorForStoredCredential(config configuration.Configuration, httpClient *http.Client) (Authenticator, error) {
 	opts := []OAuth2AuthenticatorOption{WithHttpClient(httpClient)}
-	credential, err := machinecredential.Load(config)
+	source, err := machinecredential.LoadSource(config)
 	switch {
 	case err == nil:
-		opts = append(opts, WithClientAssertionProvider(credential.ClientID, machinecredential.NewSigner(credential.Key)))
+		opts = append(opts, WithClientAssertionProvider(source.ClientID, source.Signer))
 	case !errors.Is(err, machinecredential.ErrNotEnrolled):
 		return nil, &machinecredential.AuthenticationError{Err: fmt.Errorf("machine authentication failed, the stored machine credential cannot be used: %w", err)}
 	}

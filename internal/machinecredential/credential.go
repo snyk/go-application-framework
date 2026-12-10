@@ -132,6 +132,23 @@ func Load(config configuration.Configuration) (Credential, error) {
 	return Credential{ClientID: stored.ClientID, Key: key}, nil
 }
 
+// Source is a loaded credential that signs client assertions without exposing its key.
+type Source struct {
+	ClientID string
+	// Origin is the API origin the credential is bound to, or "" when it is not bound.
+	Origin string
+	Signer *Signer
+}
+
+// LoadSource reads the stored credential as a Source, or returns ErrNotEnrolled when there is none.
+func LoadSource(config configuration.Configuration) (Source, error) {
+	credential, err := Load(config)
+	if err != nil {
+		return Source{}, err
+	}
+	return Source{ClientID: credential.ClientID, Signer: NewSigner(credential.Key)}, nil
+}
+
 // SecretTerms returns the values of the stored credential that must not appear in logs: the PEM of
 // the key and each of its lines. The client id is deliberately left out. It reads the stored value
 // without validating it, so it also covers a credential Load rejects.
