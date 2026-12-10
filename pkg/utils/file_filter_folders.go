@@ -21,19 +21,19 @@ type excludedFolder struct {
 // that end before a "/", which is what the rules see when they match the path as a string, also for paths
 // that are not clean.
 type folderExclusions struct {
-	predicate      *exclusionPredicate
-	rootPrefix     string
-	followSymlinks bool
-	mu             sync.Mutex
-	folders        map[string]func() excludedFolder
+	predicate       *exclusionPredicate
+	rootPrefix      string
+	legacyBehaviour bool
+	mu              sync.Mutex
+	folders         map[string]func() excludedFolder
 }
 
 func (fw *FileFilter) newFolderExclusions(rules []string) *folderExclusions {
 	return &folderExclusions{
-		predicate:      fw.newExclusionPredicate(rules),
-		rootPrefix:     folderRootPrefix(fw.path),
-		followSymlinks: fw.followSymlinks(),
-		folders:        map[string]func() excludedFolder{},
+		predicate:       fw.newExclusionPredicate(rules),
+		rootPrefix:      folderRootPrefix(fw.path),
+		legacyBehaviour: fw.legacyBehaviour(),
+		folders:         map[string]func() excludedFolder{},
 	}
 }
 
@@ -90,7 +90,7 @@ func (e *folderExclusions) isExcluded(file string) bool {
 	if e.predicate.gitSemantics && inGitFolder(filepath.ToSlash(file)) {
 		return true
 	}
-	return e.excludedByFolder(file) || e.predicate.isExcluded(file) || (!e.followSymlinks && isSymlink(file))
+	return e.excludedByFolder(file) || e.predicate.isExcluded(file) || (!e.legacyBehaviour && isSymlink(file))
 }
 
 // inGitFolder reports whether a path element of slashPath is .git.
@@ -101,7 +101,8 @@ func inGitFolder(slashPath string) bool {
 		strings.Contains(slashPath, "/"+gitFolderName+"/")
 }
 
-// isSymlink reports whether file is a symbolic link; paths that cannot be stat'ed return false.
+// isSymlink covers callers that pass their own file channel, since GetAllFiles never returns symlinks. A path
+// that cannot be stat'ed is not reported as a symlink.
 func isSymlink(file string) bool {
 	info, err := os.Lstat(file)
 	return err == nil && info.Mode()&fs.ModeSymlink != 0
@@ -117,8 +118,7 @@ func (e *folderExclusions) of(slashDir string) excludedFolder {
 				parent = e.of(parentDir)
 			}
 			state := e.predicate.folderState(slashDir, parent)
-			base := path.Base(slashDir)
-			state.linked = !e.followSymlinks && (parent.linked || (base != "." && base != ".." && isSymlink(filepath.FromSlash(slashDir))))
+			state.linked = !e.legacyBehaviour && (parent.linked || isSymlink(filepath.FromSlash(slashDir)))
 			return state
 		})
 		e.folders[slashDir] = folder

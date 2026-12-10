@@ -2296,6 +2296,7 @@ func Test_CreateAppEngine_locallySetFeatureFlagIsNotEvaluatedRemotely(t *testing
 	requested := gateway.requestedFlags()
 	require.Contains(t, requested, "clientFileFilterGitignore_MetaCharFix",
 		"the batch must cover the registration group the overridden flag belongs to")
+	assert.Contains(t, requested, "clientFileFilter_LegacyBehaviour")
 	assert.NotContains(t, requested, "clientFileFilterGitignore_TrackedFilesRollout",
 		"the flag behind a locally set key must not be evaluated remotely")
 	assert.False(t, config.GetBool(pkg_utils.FF_GITIGNORE_RESPECT_TRACKED_FILES),
