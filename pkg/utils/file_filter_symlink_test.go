@@ -397,7 +397,7 @@ func TestFollowSymlinks(t *testing.T) {
 		createSymlink(t, filepath.Join(root, "sub", ".git", "objects"), filepath.Join(root, "git-objects"))
 		createSymlink(t, gitTarget, filepath.Join(root, ".git"))
 
-		rf := NewFileFilter(root, &log.Logger, opt)
+		rf := NewFileFilter(root, &logger, opt, WithMetrics(recorder))
 		allFiles := drainFilteredFiles(t, rf.GetAllFiles())
 		assert.ElementsMatch(t, []string{
 			filepath.Join(root, "skip.tmp"),
@@ -479,7 +479,8 @@ func TestFollowSymlinks(t *testing.T) {
 		createSymlink(t, shared, filepath.Join(root, "dup-a"))
 		createSymlink(t, shared, filepath.Join(root, "dup-b"))
 
-		files := drainFilteredFiles(t, NewFileFilter(root, &log.Logger, opt).GetAllFiles())
+		subRecorder := metrics.NewRecorderFake()
+		files := drainFilteredFiles(t, NewFileFilter(root, &log.Logger, opt, WithMetrics(subRecorder)).GetAllFiles())
 		assert.ElementsMatch(t, []string{
 			filepath.Join(root, "a-dir", "f.txt"),
 			filepath.Join(root, "z-link", "f.txt"),
@@ -490,6 +491,7 @@ func TestFollowSymlinks(t *testing.T) {
 			filepath.Join(root, "sub", "nested", "real.txt"),
 			filepath.Join(root, "dup-a", "x.txt"),
 		}, files)
+		assert.Empty(t, recordedMetrics(t, subRecorder))
 	})
 	t.Run("relative root with absolute cycle and mixed duplicate targets", func(t *testing.T) {
 		parent := t.TempDir()
