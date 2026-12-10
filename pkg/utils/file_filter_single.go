@@ -96,11 +96,26 @@ func symlinkBeforeDotDot(filePath string) (string, error) {
 	}
 	raw := filePath
 	if !filepath.IsAbs(raw) {
-		wd, err := os.Getwd()
-		if err != nil {
-			return "", err
+		switch vol := filepath.VolumeName(raw); {
+		case vol != "":
+			base, err := filepath.Abs(vol)
+			if err != nil {
+				return "", err
+			}
+			raw = base + string(filepath.Separator) + raw[len(vol):]
+		case strings.HasPrefix(filepath.ToSlash(raw), "/"):
+			wd, err := os.Getwd()
+			if err != nil {
+				return "", err
+			}
+			raw = filepath.VolumeName(wd) + raw
+		default:
+			wd, err := os.Getwd()
+			if err != nil {
+				return "", err
+			}
+			raw = wd + string(filepath.Separator) + raw
 		}
-		raw = wd + string(filepath.Separator) + raw
 	}
 	vol := filepath.VolumeName(raw)
 	slashRest := filepath.ToSlash(raw[len(vol):])
