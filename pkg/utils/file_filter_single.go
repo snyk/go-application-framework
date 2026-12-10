@@ -24,7 +24,8 @@ import (
 //
 // filePath and the FileFilter's path are made absolute, resolving ".." lexically. Unless
 // FF_FILE_FILTER_LEGACY_BEHAVIOUR is enabled, a symlink filePath returns a catalog validation error (SNYK-CLI-0010),
-// rule files that are symlinks are skipped, and a file below a symlinked folder below the boundary is not allowed.
+// a ".." that traverses back through a symlinked folder is not allowed, rule files that are symlinks are skipped,
+// and a file below a symlinked folder below the boundary is not allowed.
 // The boundary and the folders above it may be symlinks, which without a project root or .git means every folder in
 // the file's path. The FileFilter's path may name the project through a symlink that filePath does not use, or the
 // other way round, as long as both name the same folder. Skipped symlinks are logged and counted by WithMetrics on
@@ -37,11 +38,21 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 		return false, fmt.Errorf("file path must not be empty")
 	}
 	defer fw.flushSkippedSymlinkCount()
+	legacyBehaviour := fw.legacyBehaviour()
+	if !legacyBehaviour {
+		sym, err := symlinkBeforeDotDot(filePath)
+		if err != nil {
+			return false, err
+		}
+		if sym != "" {
+			fw.reportSkippedSymlink(sym)
+			return false, nil
+		}
+	}
 	file, err := filepath.Abs(filePath)
 	if err != nil {
 		return false, err
 	}
-	legacyBehaviour := fw.legacyBehaviour()
 	stat := os.Lstat
 	if legacyBehaviour {
 		stat = os.Stat
@@ -63,7 +74,7 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 		return false, err
 	}
 	root, dirs := ruleFolders(filepath.Dir(file), projectRoot)
-	ruleFilePaths, ok, err := fw.collectRuleFiles(dirs, slices.Index(dirs, root), ruleFiles, legacyBehaviour)
+	ruleFilePaths, ok, err := fw.collectRuleFiles(dirs, ruleFiles, legacyBehaviour)
 	if err != nil {
 		return false, err
 	}
@@ -77,9 +88,55 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 	return !fw.newFolderExclusions(root, slices.Concat(globs, fw.defaultRules, fileRules)).isExcluded(file), nil
 }
 
-// collectRuleFiles gathers readable rule files across dirs. It returns ok=false when legacyBehaviour is false
-// and a folder below the boundary is a symlink. Non-fs.ErrNotExist stat errors on candidate rule files are returned.
-func (fw *FileFilter) collectRuleFiles(dirs []string, rootIndex int, ruleFiles []string, legacyBehaviour bool) ([]string, bool, error) {
+// symlinkBeforeDotDot reports the first symlinked directory prefix popped by a ".." segment in filePath,
+// because the OS resolves symlinks before ".." whereas filepath.Abs cleans ".." lexically.
+func symlinkBeforeDotDot(filePath string) (string, error) {
+	if !strings.Contains(filePath, "..") {
+		return "", nil
+	}
+	raw := filePath
+	if !filepath.IsAbs(raw) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		raw = wd + string(filepath.Separator) + raw
+	}
+	vol := filepath.VolumeName(raw)
+	slashRest := filepath.ToSlash(raw[len(vol):])
+	slashPrefix := ""
+	if strings.HasPrefix(slashRest, "/") {
+		slashPrefix = string(filepath.Separator)
+	}
+	var stack []string
+	for _, seg := range strings.Split(slashRest, "/") {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if len(stack) == 0 {
+				continue
+			}
+			prefix := vol + slashPrefix + filepath.Join(stack...)
+			info, err := os.Lstat(prefix)
+			if err != nil {
+				return "", err
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return prefix, nil
+			}
+			stack = stack[:len(stack)-1]
+		default:
+			stack = append(stack, seg)
+		}
+	}
+	return "", nil
+}
+
+// collectRuleFiles gathers readable rule files across dirs (starting at the boundary). It returns ok=false when
+// legacyBehaviour is false and a folder below the boundary is a symlink. Non-fs.ErrNotExist stat errors on
+// candidate rule files are returned.
+func (fw *FileFilter) collectRuleFiles(dirs []string, ruleFiles []string, legacyBehaviour bool) ([]string, bool, error) {
 	stat := os.Lstat
 	if legacyBehaviour {
 		stat = os.Stat
@@ -90,7 +147,7 @@ func (fw *FileFilter) collectRuleFiles(dirs []string, rootIndex int, ruleFiles [
 	})
 	var ruleFilePaths []string
 	for i, dir := range dirs {
-		if !legacyBehaviour && i > rootIndex {
+		if !legacyBehaviour && i > 0 {
 			dirInfo, statErr := os.Lstat(dir)
 			if statErr != nil {
 				return nil, false, statErr

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -144,9 +145,9 @@ func TestIsFileAllowed_ProjectRootMustContainFile(t *testing.T) {
 	tree := singleFileTree(t, map[string]string{"proj/a.txt": "x", "projects/b.txt": "x"})
 	proj := filepath.Join(tree, "proj")
 	for file, root := range map[string]string{
-		filepath.Join(tree, "projects", "b.txt"): proj,
-		tree + "/proj/../projects/b.txt":         proj,
-		filepath.Join(proj, "a.txt"):             filepath.Join(proj, "a.txt"),
+		filepath.Join(tree, "projects", "b.txt"):             proj,
+		tree + filepath.FromSlash("/proj/../projects/b.txt"): proj,
+		filepath.Join(proj, "a.txt"):                         filepath.Join(proj, "a.txt"),
 	} {
 		allowed, err := singleFileFilter(root).IsFileAllowed(file, singleFileRuleFiles, nil)
 		require.ErrorContains(t, err, "is not inside the project root")
@@ -154,7 +155,7 @@ func TestIsFileAllowed_ProjectRootMustContainFile(t *testing.T) {
 	}
 	requireAllowedIn(t, proj, filepath.Join(proj, "a.txt"))
 	requireAllowedIn(t, proj+string(filepath.Separator), filepath.Join(proj, "a.txt"))
-	requireAllowedIn(t, tree+"/projects/../proj", filepath.Join(proj, "a.txt"))
+	requireAllowedIn(t, tree+filepath.FromSlash("/projects/../proj"), filepath.Join(proj, "a.txt"))
 	createFileInPath(t, filepath.Join(proj, "..cache", "x.txt"), []byte("x"))
 	requireAllowedIn(t, proj, filepath.Join(proj, "..cache", "x.txt"))
 	t.Chdir(tree)
@@ -229,11 +230,12 @@ func TestIsFileAllowed_GlobsRelativeAndErrors(t *testing.T) {
 	allowed, err = filter.IsFileAllowed(filepath.Join(root, "missing.go"), singleFileRuleFiles, nil)
 	require.ErrorIs(t, err, fs.ErrNotExist)
 	assert.False(t, allowed)
-	skipWithoutPermissions(t)
-	lockPath(t, filepath.Join(root, ".gitignore"), 0o644)
-	allowed, err = filter.IsFileAllowed(filepath.Join(root, "a.txt"), singleFileRuleFiles, nil)
-	require.ErrorIs(t, err, fs.ErrPermission)
-	assert.False(t, allowed)
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		lockPath(t, filepath.Join(root, ".gitignore"), 0o644)
+		allowed, err = filter.IsFileAllowed(filepath.Join(root, "a.txt"), singleFileRuleFiles, nil)
+		require.ErrorIs(t, err, fs.ErrPermission)
+		assert.False(t, allowed)
+	}
 }
 
 func TestIsFileAllowed_IgnoresRuleFileNamesWithSeparator(t *testing.T) {
@@ -259,7 +261,7 @@ func TestIsFileAllowed_ThroughDirectorySymlink(t *testing.T) {
 				alias := filepath.Join(root, "alias")
 				createSymlink(t, "real", alias)
 				createSymlink(t, filepath.Join("real", "sub"), filepath.Join(root, "ln"))
-				requireAllowed(t, true, root+"/ln/../x.go", option)
+				requireAllowed(t, false, root+filepath.FromSlash("/ln/../x.go"), option)
 				projectRoot := ""
 				if marker != ".git/HEAD" {
 					var logs bytes.Buffer
@@ -510,7 +512,7 @@ func TestIsFileAllowed_RuleFileStatHandling(t *testing.T) {
 		assert.False(t, allowed)
 	})
 
-	t.Run("dangling symlinked rule file is skipped when following symlinks", func(t *testing.T) {
+	t.Run("dangling symlinked rule file is skipped with legacy behaviour enabled", func(t *testing.T) {
 		root := singleFileTree(t, map[string]string{"a.js": "x"})
 		createSymlink(t, filepath.Join(t.TempDir(), "missing"), filepath.Join(root, ".gitignore"))
 
@@ -528,7 +530,7 @@ func TestIsFileAllowed_RuleFileStatHandling(t *testing.T) {
 		assert.True(t, allowed)
 	})
 
-	t.Run("symlink to directory named like rule file is skipped when following symlinks", func(t *testing.T) {
+	t.Run("symlink to directory named like rule file is skipped with legacy behaviour enabled", func(t *testing.T) {
 		root := singleFileTree(t, map[string]string{"a.js": "x"})
 		targetDir := filepath.Join(t.TempDir(), "dir")
 		require.NoError(t, os.Mkdir(targetDir, 0o755))
