@@ -60,6 +60,9 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 	if err != nil {
 		return false, err
 	}
+	if followSymlinks && fw.gitSemantics() && isGitSymlinkTarget(file, projectRoot) {
+		return false, nil
+	}
 	root, dirs := ruleFolders(filepath.Dir(file), projectRoot)
 	ruleFilePaths, ok, err := fw.collectRuleFiles(dirs, slices.Index(dirs, root), ruleFiles, followSymlinks)
 	if err != nil {
@@ -73,6 +76,16 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 		return false, err
 	}
 	return !fw.newFolderExclusions(root, slices.Concat(globs, fw.defaultRules, fileRules)).isExcluded(file), nil
+}
+
+func isGitSymlinkTarget(file, projectRoot string) bool {
+	realRoot := ""
+	if projectRoot != "" {
+		if resolved, err := filepath.EvalSymlinks(projectRoot); err == nil {
+			realRoot = resolved
+		}
+	}
+	return isGitTarget(file, realRoot)
 }
 
 // collectRuleFiles gathers readable rule files across dirs. It returns ok=false when followSymlinks is false

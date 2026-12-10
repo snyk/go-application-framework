@@ -377,11 +377,19 @@ func TestIsFileAllowed_FollowSymlinks(t *testing.T) {
 					"keep.go":      "x",
 					"sub/skip.tmp": "x",
 				})
+				gitTargetDir := singleFileTree(t, map[string]string{
+					".git/config":           "x",
+					".git/hooks/pre-commit": "x",
+				})
 				extLink := filepath.Join(root, "ext-link")
+				gitCfgLink := filepath.Join(root, "git-cfg")
+				gitHooksLink := filepath.Join(root, "git-hooks")
 				createSymlink(t, "b.go", fileLink)
 				createSymlink(t, "missing.go", brokenLink)
 				createSymlink(t, "real", dirLink)
 				createSymlink(t, extDir, extLink)
+				createSymlink(t, filepath.Join(gitTargetDir, ".git", "config"), gitCfgLink)
+				createSymlink(t, filepath.Join(gitTargetDir, ".git", "hooks"), gitHooksLink)
 
 				recorder := newMetricsRecorder(t)
 				var logs bytes.Buffer
@@ -411,6 +419,14 @@ func TestIsFileAllowed_FollowSymlinks(t *testing.T) {
 				allowed, err = filter.IsFileAllowed(filepath.Join(extLink, "sub", "skip.tmp"), singleFileRuleFiles, nil)
 				require.NoError(t, err)
 				assert.False(t, allowed)
+
+				allowed, err = filter.IsFileAllowed(gitCfgLink, singleFileRuleFiles, nil)
+				require.NoError(t, err)
+				assert.Equal(t, !gitSemantics, allowed)
+
+				allowed, err = filter.IsFileAllowed(filepath.Join(gitHooksLink, "pre-commit"), singleFileRuleFiles, nil)
+				require.NoError(t, err)
+				assert.Equal(t, !gitSemantics, allowed)
 
 				allowed, err = filter.IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
 				require.NoError(t, err)
@@ -442,6 +458,37 @@ func TestIsFileAllowed_FollowSymlinks(t *testing.T) {
 				assert.False(t, allowed)
 			})
 		}
+	}
+	for _, gitSemantics := range []bool{true, false} {
+		name := "no git boundary/git semantics on"
+		if !gitSemantics {
+			name = "no git boundary/git semantics off"
+		}
+		t.Run(name, func(t *testing.T) {
+			workDir := t.TempDir()
+			gitTargetDir := singleFileTree(t, map[string]string{
+				".git/config":           "x",
+				".git/hooks/pre-commit": "x",
+			})
+			gitDirLink := filepath.Join(workDir, "git-dir")
+			gitHooksLink := filepath.Join(workDir, "git-hooks")
+			createSymlink(t, filepath.Join(gitTargetDir, ".git"), gitDirLink)
+			createSymlink(t, filepath.Join(gitTargetDir, ".git", "hooks"), gitHooksLink)
+
+			opt := WithConfig(newTestConfig(map[string]bool{
+				FF_FILE_FILTER_GIT_SEMANTICS:   gitSemantics,
+				FF_FILE_FILTER_FOLLOW_SYMLINKS: true,
+			}))
+			filter := singleFileFilterLogging("", &log.Logger, opt)
+
+			allowed, err := filter.IsFileAllowed(filepath.Join(gitDirLink, "config"), singleFileRuleFiles, nil)
+			require.NoError(t, err)
+			assert.Equal(t, !gitSemantics, allowed)
+
+			allowed, err = filter.IsFileAllowed(filepath.Join(gitHooksLink, "pre-commit"), singleFileRuleFiles, nil)
+			require.NoError(t, err)
+			assert.Equal(t, !gitSemantics, allowed)
+		})
 	}
 }
 
