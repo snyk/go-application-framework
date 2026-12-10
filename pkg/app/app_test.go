@@ -2172,6 +2172,21 @@ func (r *flagGatewayRecorder) requestedFlags() []string {
 
 func newFlagGatewayServer(t *testing.T) (*httptest.Server, *flagGatewayRecorder) {
 	t.Helper()
+	return newFlagGatewayServerWithHandler(t, func(flags []string) (int, []v20241015.FeatureFlagAttributes) {
+		enabled := true
+		evaluations := make([]v20241015.FeatureFlagAttributes, 0, len(flags))
+		for _, flag := range flags {
+			evaluations = append(evaluations, v20241015.FeatureFlagAttributes{Key: flag, Value: &enabled})
+		}
+		return http.StatusOK, evaluations
+	})
+}
+
+func newFlagGatewayServerWithHandler(
+	t *testing.T,
+	handler func(flags []string) (int, []v20241015.FeatureFlagAttributes),
+) (*httptest.Server, *flagGatewayRecorder) {
+	t.Helper()
 
 	recorder := &flagGatewayRecorder{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2194,10 +2209,10 @@ func newFlagGatewayServer(t *testing.T) (*httptest.Server, *flagGatewayRecorder)
 		recorder.flags = append(recorder.flags, request.Data.Attributes.Flags...)
 		recorder.mutex.Unlock()
 
-		enabled := true
-		evaluations := make([]v20241015.FeatureFlagAttributes, 0, len(request.Data.Attributes.Flags))
-		for _, flag := range request.Data.Attributes.Flags {
-			evaluations = append(evaluations, v20241015.FeatureFlagAttributes{Key: flag, Value: &enabled})
+		status, evaluations := handler(request.Data.Attributes.Flags)
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
 		}
 
 		w.Header().Set("Content-Type", "application/vnd.api+json")
@@ -2285,6 +2300,100 @@ func Test_CreateAppEngine_locallySetFeatureFlagIsNotEvaluatedRemotely(t *testing
 		"the flag behind a locally set key must not be evaluated remotely")
 	assert.False(t, config.GetBool(pkg_utils.FF_GITIGNORE_RESPECT_TRACKED_FILES),
 		"the local value must win over the remote one")
+}
+
+func Test_CreateAppEngine_gitSemanticsFeatureFlag(t *testing.T) {
+	const (
+		orgId    = "0d2bc57c-1df9-4115-996f-4f19aa12912b"
+		flagName = "clientFileFilter_GitSemantics"
+	)
+
+	t.Run("backend true enables git semantics and requests flag", func(t *testing.T) {
+		server, gateway := newFlagGatewayServer(t)
+		config := configuration.NewInMemory()
+		config.Set(configuration.API_URL, server.URL)
+		config.Set(configuration.ORGANIZATION, orgId)
+		engine := CreateAppEngineWithOptions(WithConfiguration(config))
+		require.NoError(t, engine.Init())
+
+		assert.True(t, config.GetBool(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS))
+		assert.Contains(t, gateway.requestedFlags(), flagName)
+	})
+
+	t.Run("backend false disables git semantics", func(t *testing.T) {
+		disabled := false
+		server, gateway := newFlagGatewayServerWithHandler(t, func(_ []string) (int, []v20241015.FeatureFlagAttributes) {
+			return http.StatusOK, []v20241015.FeatureFlagAttributes{{Key: flagName, Value: &disabled}}
+		})
+		config := configuration.NewInMemory()
+		config.Set(configuration.API_URL, server.URL)
+		config.Set(configuration.ORGANIZATION, orgId)
+		engine := CreateAppEngineWithOptions(WithConfiguration(config))
+		require.NoError(t, engine.Init())
+
+		assert.False(t, config.GetBool(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS))
+		assert.Contains(t, gateway.requestedFlags(), flagName)
+	})
+
+	t.Run("backend unset keeps git semantics enabled", func(t *testing.T) {
+		server, gateway := newFlagGatewayServerWithHandler(t, func(_ []string) (int, []v20241015.FeatureFlagAttributes) {
+			return http.StatusOK, nil
+		})
+		config := configuration.NewInMemory()
+		config.Set(configuration.API_URL, server.URL)
+		config.Set(configuration.ORGANIZATION, orgId)
+		engine := CreateAppEngineWithOptions(WithConfiguration(config))
+		require.NoError(t, engine.Init())
+
+		assert.True(t, config.GetBool(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS))
+		assert.Contains(t, gateway.requestedFlags(), flagName)
+	})
+
+	t.Run("backend unavailable keeps git semantics enabled", func(t *testing.T) {
+		server, gateway := newFlagGatewayServerWithHandler(t, func(_ []string) (int, []v20241015.FeatureFlagAttributes) {
+			return http.StatusInternalServerError, nil
+		})
+		config := configuration.NewInMemory()
+		config.Set(configuration.API_URL, server.URL)
+		config.Set(configuration.ORGANIZATION, orgId)
+		engine := CreateAppEngineWithOptions(WithConfiguration(config))
+		require.NoError(t, engine.Init())
+
+		assert.True(t, config.GetBool(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS))
+		assert.Contains(t, gateway.requestedFlags(), flagName)
+	})
+
+	t.Run("explicit local config override wins over backend true", func(t *testing.T) {
+		server, gateway := newFlagGatewayServer(t)
+		config := configuration.NewInMemory()
+		config.Set(configuration.API_URL, server.URL)
+		config.Set(configuration.ORGANIZATION, orgId)
+		config.Set(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS, false)
+		engine := CreateAppEngineWithOptions(WithConfiguration(config))
+		require.NoError(t, engine.Init())
+
+		_ = config.GetBool(pkg_utils.FF_FILE_FILTER_METACHARACTER_FIX)
+		assert.False(t, config.GetBool(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS))
+		requested := gateway.requestedFlags()
+		require.Contains(t, requested, "clientFileFilterGitignore_MetaCharFix")
+		assert.NotContains(t, requested, flagName)
+	})
+
+	t.Run("explicit env override wins over backend true", func(t *testing.T) {
+		t.Setenv("INTERNAL_SNYK_FILE_FILTER_GIT_SEMANTICS_ENABLED", "false")
+		server, gateway := newFlagGatewayServer(t)
+		config := configuration.NewWithOpts(configuration.WithAutomaticEnv())
+		config.Set(configuration.API_URL, server.URL)
+		config.Set(configuration.ORGANIZATION, orgId)
+		engine := CreateAppEngineWithOptions(WithConfiguration(config))
+		require.NoError(t, engine.Init())
+
+		_ = config.GetBool(pkg_utils.FF_FILE_FILTER_METACHARACTER_FIX)
+		assert.False(t, config.GetBool(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS))
+		requested := gateway.requestedFlags()
+		require.Contains(t, requested, "clientFileFilterGitignore_MetaCharFix")
+		assert.NotContains(t, requested, flagName)
+	})
 }
 
 func Test_defaultFuncOrganization_CachedClonesReResolveWithTheirOwnToken(t *testing.T) {

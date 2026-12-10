@@ -47,10 +47,11 @@ type registeredFlag struct {
 }
 
 // orgFetchResult memorizes the flags already looked up for one fetchKey. A flag
-// present in values has been looked up, an absent one still needs fetching.
+// present in values has been looked up (nil means omitted by the gateway); an
+// absent key still needs fetching.
 type orgFetchResult struct {
 	mu     sync.Mutex
-	values map[string]bool
+	values map[string]*bool
 }
 
 func getOrCreateRegistry(config configuration.Configuration) *flagRegistry {
@@ -99,7 +100,7 @@ func (r *flagRegistry) fetchResultFor(key fetchKey) *orgFetchResult {
 
 	result, ok := r.orgFetch[key]
 	if !ok {
-		result = &orgFetchResult{values: make(map[string]bool)}
+		result = &orgFetchResult{values: make(map[string]*bool)}
 		r.orgFetch[key] = result
 	}
 	return result
@@ -109,14 +110,17 @@ func (r *flagRegistry) fetchResultFor(key fetchKey) *orgFetchResult {
 // registered but not yet known in a single request. Flags registered after an
 // earlier lookup are picked up here, flags already looked up are not requested
 // again, and neither are flags whose configuration key is locally overridden.
-func (r *flagRegistry) resolve(c configuration.Configuration, engine workflow.Engine, orgID string, flagName string) (bool, error) {
+func (r *flagRegistry) resolve(c configuration.Configuration, engine workflow.Engine, orgID string, flagName string, defaultValue bool) (bool, error) {
 	fetched := r.fetchResultFor(fetchKey{orgID: orgID, apiURL: c.GetString(configuration.API_URL)})
 
 	fetched.mu.Lock()
 	defer fetched.mu.Unlock()
 
 	if value, known := fetched.values[flagName]; known {
-		return value, nil
+		if value == nil {
+			return defaultValue, nil
+		}
+		return *value, nil
 	}
 
 	missing := make([]string, 0)
@@ -139,22 +143,29 @@ func (r *flagRegistry) resolve(c configuration.Configuration, engine workflow.En
 	// Requesting no flags at all would be rejected by the gateway and, since
 	// nothing would be memorized, repeated on every single access.
 	if len(missing) == 0 {
-		return false, nil
+		return defaultValue, nil
 	}
 
 	values, err := areFeaturesEnabled(c, engine, orgID, missing...)
 	if err != nil {
-		return false, fmt.Errorf("check feature flags batch: %w", err)
+		return defaultValue, fmt.Errorf("check feature flags batch: %w", err)
 	}
 
 	// Every requested flag is memorized, including the ones the gateway did not
-	// return, so that an unknown flag resolves to false instead of being
-	// requested again on every access.
+	// return (stored as nil), so that an unknown flag resolves to its default
+	// instead of being requested again on every access.
 	for _, name := range missing {
-		fetched.values[name] = values[name]
+		if v, ok := values[name]; ok {
+			fetched.values[name] = &v
+		} else {
+			fetched.values[name] = nil
+		}
 	}
 
-	return fetched.values[flagName], nil
+	if value := fetched.values[flagName]; value != nil {
+		return *value, nil
+	}
+	return defaultValue, nil
 }
 
 // AddFeatureFlagsToConfig registers configuration keys that are backed by remote
@@ -178,6 +189,28 @@ func AddFeatureFlagsToConfig(
 	engine workflow.Engine,
 	configKeyToFlag map[string]string,
 ) {
+	addFeatureFlagsToConfig(engine, configKeyToFlag, false, false)
+}
+
+// AddFeatureFlagToConfigWithDefault registers a configuration key backed by a
+// remote feature flag in the shared flag registry, falling back to defaultValue
+// when the backend is unavailable or does not return the flag. Override and
+// cloning semantics match AddFeatureFlagsToConfig.
+func AddFeatureFlagToConfigWithDefault(
+	engine workflow.Engine,
+	configKey string,
+	flagName string,
+	defaultValue bool,
+) {
+	addFeatureFlagsToConfig(engine, map[string]string{configKey: flagName}, defaultValue, true)
+}
+
+func addFeatureFlagsToConfig(
+	engine workflow.Engine,
+	configKeyToFlag map[string]string,
+	defaultValue bool,
+	fallbackOnError bool,
+) {
 	config := engine.GetConfiguration()
 	registry := getOrCreateRegistry(config)
 	registry.addFlags(configKeyToFlag)
@@ -194,7 +227,12 @@ func AddFeatureFlagsToConfig(
 			}
 
 			orgID := c.GetString(configuration.ORGANIZATION)
-			return registry.resolve(c, engine, orgID, flagName)
+			val, resolveErr := registry.resolve(c, engine, orgID, flagName, defaultValue)
+			if resolveErr != nil && fallbackOnError {
+				engine.GetLogger().Debug().Err(resolveErr).Str("flag", flagName).Msg("falling back to default feature flag value")
+				return defaultValue, nil
+			}
+			return val, resolveErr
 		}
 		config.AddDefaultValue(configKey, callback)
 	}
