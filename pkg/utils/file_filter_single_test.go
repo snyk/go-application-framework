@@ -372,9 +372,16 @@ func TestIsFileAllowed_FollowSymlinks(t *testing.T) {
 				fileLink := filepath.Join(root, "link.go")
 				brokenLink := filepath.Join(root, "broken.go")
 				dirLink := filepath.Join(root, "alias")
+				extDir := singleFileTree(t, map[string]string{
+					".gitignore":   "*.tmp\n",
+					"keep.go":      "x",
+					"sub/skip.tmp": "x",
+				})
+				extLink := filepath.Join(root, "ext-link")
 				createSymlink(t, "b.go", fileLink)
 				createSymlink(t, "missing.go", brokenLink)
 				createSymlink(t, "real", dirLink)
+				createSymlink(t, extDir, extLink)
 
 				recorder := newMetricsRecorder(t)
 				var logs bytes.Buffer
@@ -397,6 +404,14 @@ func TestIsFileAllowed_FollowSymlinks(t *testing.T) {
 				require.NoError(t, err)
 				assert.False(t, allowed)
 
+				allowed, err = filter.IsFileAllowed(filepath.Join(extLink, "keep.go"), singleFileRuleFiles, nil)
+				require.NoError(t, err)
+				assert.True(t, allowed)
+
+				allowed, err = filter.IsFileAllowed(filepath.Join(extLink, "sub", "skip.tmp"), singleFileRuleFiles, nil)
+				require.NoError(t, err)
+				assert.False(t, allowed)
+
 				allowed, err = filter.IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
 				require.NoError(t, err)
 				assert.False(t, allowed)
@@ -416,6 +431,15 @@ func TestIsFileAllowed_FollowSymlinks(t *testing.T) {
 
 				assert.Empty(t, logs.String())
 				assert.Empty(t, recordedMetrics(t, recorder))
+
+				noFollowOpt := WithConfig(newTestConfig(map[string]bool{
+					FF_FILE_FILTER_GIT_SEMANTICS:   gitSemantics,
+					FF_FILE_FILTER_FOLLOW_SYMLINKS: false,
+				}))
+				noFollowFilter := singleFileFilterLogging(projectRoot, &log.Logger, noFollowOpt)
+				allowed, err = noFollowFilter.IsFileAllowed(filepath.Join(extLink, "keep.go"), singleFileRuleFiles, nil)
+				require.NoError(t, err)
+				assert.False(t, allowed)
 			})
 		}
 	}
