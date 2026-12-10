@@ -68,6 +68,7 @@ func newEnrollEnvWithRuntimeInfo(t *testing.T, withRuntimeInfo bool) *enrollEnv 
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	stubEntraDeviceID(t, "", nil)
 
 	server := fakeapi.NewServer(t)
 	config := openFileBackedConfig()
@@ -214,6 +215,15 @@ func rfc7638Thumbprint(t *testing.T, key crypto.Signer) string {
 
 func (e *enrollEnv) setMachine(machine runtimeinfo.Machine) {
 	e.config.Set(configuration.MACHINE_ID, machine)
+}
+
+// stubEntraDeviceID makes the workflow read id and err as the machine's Microsoft Entra device ID,
+// whatever the machine running the test is joined to. Tests that call it can't run in parallel.
+func stubEntraDeviceID(t *testing.T, id string, err error) {
+	t.Helper()
+	original := entraDeviceID
+	entraDeviceID = func() (string, error) { return id, err }
+	t.Cleanup(func() { entraDeviceID = original })
 }
 
 func writeFleetKey(t *testing.T) (string, *ecdsa.PrivateKey) {
@@ -512,9 +522,105 @@ func Test_machineEnroll_fleetKeyRejectsNoMachineIDEvenWithASerialNumber(t *testi
 		return nil, errors.New("read too early")
 	}
 
-	_, err := enrollWithFleetKey(t.Context(), runtimeInfo, http.DefaultClient, "http://127.0.0.1:1", readFleetKey)
+	stubEntraDeviceID(t, "", nil)
+	logger := zerolog.Nop()
+
+	_, err := enrollWithFleetKey(t.Context(), &logger, runtimeInfo, http.DefaultClient, "http://127.0.0.1:1", readFleetKey)
 
 	require.ErrorIs(t, err, runtimeinfo.ErrNoMachineID)
+}
+
+const testEntraDeviceID = "3de72294-4e51-45b4-852c-6e568c585b0e"
+
+func Test_machineEnroll_fleetKeyNamesTheMachineByItsEntraDeviceID(t *testing.T) {
+	for name, machine := range map[string]runtimeinfo.Machine{
+		"without a serial number":                      {ID: "stable-id"},
+		"with a serial number it wasn't registered by": {ID: "stable-id", SerialNumber: "VM-SERIAL"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnrollEnv(t)
+			machineID := env.server.RegisterMachineWithIdentifiers(machineenrollment.Identifier{Type: machineenrollment.IdentifierTypeEntraDeviceID, Value: testEntraDeviceID})
+			fleetKeyFile, fleetKey := writeFleetKey(t)
+			env.server.AllowFleetKey(&fleetKey.PublicKey, machineID)
+			env.setMachine(machine)
+			stubEntraDeviceID(t, testEntraDeviceID, nil)
+
+			output, err := env.enrollForData(map[string]string{flagFleetKeyFile: fleetKeyFile, jsonFlag: "true"})
+
+			require.NoError(t, err)
+			require.Len(t, output, 1)
+			payload, ok := output[0].GetPayload().([]byte)
+			require.True(t, ok, "the payload is bytes")
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal(payload, &fields))
+			assert.Equal(t, machineID, fields["enrolled_machine_id"])
+		})
+	}
+}
+
+func Test_machineEnroll_fleetKeyStillNamesTheMachineBySerialNumberWhenTheEntraDeviceIDCannotBeRead(t *testing.T) {
+	env := newEnrollEnv(t)
+	logs := &bytes.Buffer{}
+	logger := zerolog.New(logs).Level(zerolog.DebugLevel)
+	env.engine.SetLogger(&logger)
+	machineID := env.server.RegisterMachine("SERIAL-42")
+	fleetKeyFile, fleetKey := writeFleetKey(t)
+	env.server.AllowFleetKey(&fleetKey.PublicKey, machineID)
+	env.setMachine(runtimeinfo.Machine{ID: "stable-id", SerialNumber: "SERIAL-42"})
+	stubEntraDeviceID(t, "", errors.New("join information unavailable"))
+
+	require.NoError(t, env.enroll(map[string]string{flagFleetKeyFile: fleetKeyFile}))
+
+	assert.Contains(t, logs.String(), "join information unavailable", "the failed read is logged")
+}
+
+func Test_fleetKeyIdentifiers(t *testing.T) {
+	serial := machineenrollment.Identifier{Type: machineenrollment.IdentifierTypeSerialNumber, Value: "SERIAL-42"}
+	entra := machineenrollment.Identifier{Type: machineenrollment.IdentifierTypeEntraDeviceID, Value: testEntraDeviceID}
+	entraErr := errors.New("join information unavailable")
+	tests := []struct {
+		name       string
+		machine    runtimeinfo.Machine
+		machineErr error
+		entraID    string
+		entraErr   error
+		want       []machineenrollment.Identifier
+	}{
+		{name: "both, serial number first", machine: runtimeinfo.Machine{ID: "stable-id", SerialNumber: "SERIAL-42"}, entraID: testEntraDeviceID, want: []machineenrollment.Identifier{serial, entra}},
+		{name: "the serial number alone off Microsoft Entra", machine: runtimeinfo.Machine{ID: "stable-id", SerialNumber: "SERIAL-42"}, want: []machineenrollment.Identifier{serial}},
+		{name: "the serial number alone when the Entra device ID can't be read", machine: runtimeinfo.Machine{ID: "stable-id", SerialNumber: "SERIAL-42"}, entraErr: entraErr, want: []machineenrollment.Identifier{serial}},
+		{name: "the Entra device ID alone without a serial number", machine: runtimeinfo.Machine{ID: "stable-id"}, entraID: testEntraDeviceID, want: []machineenrollment.Identifier{entra}},
+		{name: "the Entra device ID alone without a stable machine id", machine: runtimeinfo.Machine{SerialNumber: "SERIAL-42"}, machineErr: runtimeinfo.ErrNoMachineID, entraID: testEntraDeviceID, want: []machineenrollment.Identifier{entra}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			runtimeInfo := mocks.NewMockRuntimeInfo(ctrl)
+			runtimeInfo.EXPECT().GetMachineID().Return(tt.machine, tt.machineErr)
+			stubEntraDeviceID(t, tt.entraID, tt.entraErr)
+			logger := zerolog.Nop()
+
+			got, err := fleetKeyIdentifiers(&logger, runtimeInfo)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func Test_fleetKeyIdentifiers_withoutEitherSaysWhyEachIsUnknown(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	runtimeInfo := mocks.NewMockRuntimeInfo(ctrl)
+	runtimeInfo.EXPECT().GetMachineID().Return(runtimeinfo.Machine{ID: "stable-id"}, nil)
+	entraErr := errors.New("join information unavailable")
+	stubEntraDeviceID(t, "", entraErr)
+	logger := zerolog.Nop()
+
+	got, err := fleetKeyIdentifiers(&logger, runtimeInfo)
+
+	assert.Empty(t, got)
+	require.ErrorIs(t, err, entraErr)
+	assert.Contains(t, err.Error(), "no serial number is known")
 }
 
 func Test_machineEnroll_failedSaveAfterFleetKeyEnrollmentDoesNotMentionTheDeviceToken(t *testing.T) {

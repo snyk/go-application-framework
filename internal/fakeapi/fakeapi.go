@@ -57,7 +57,7 @@ const requestSchema = `{
 
 type machine struct {
 	id            string
-	serials       []string
+	identifiers   []machineenrollment.Identifier
 	deprovisioned bool
 	clientID      string // the active client, or ""
 }
@@ -251,9 +251,19 @@ func (s *Server) RevokeClient(clientID string) {
 
 // RegisterMachine registers a machine with serial numbers, as an admin does, and returns its id.
 func (s *Server) RegisterMachine(serialNumbers ...string) string {
+	identifiers := make([]machineenrollment.Identifier, len(serialNumbers))
+	for i, serial := range serialNumbers {
+		identifiers[i] = machineenrollment.Identifier{Type: machineenrollment.IdentifierTypeSerialNumber, Value: serial}
+	}
+	return s.RegisterMachineWithIdentifiers(identifiers...)
+}
+
+// RegisterMachineWithIdentifiers registers a machine with identifiers of any type, such as a Microsoft
+// Entra device ID, and returns its id.
+func (s *Server) RegisterMachineWithIdentifiers(identifiers ...machineenrollment.Identifier) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m := &machine{id: fmt.Sprintf("machine-%d", len(s.machines)+1), serials: serialNumbers}
+	m := &machine{id: fmt.Sprintf("machine-%d", len(s.machines)+1), identifiers: identifiers}
 	s.machines = append(s.machines, m)
 	return m.id
 }
@@ -465,15 +475,15 @@ func (s *Server) authorizeFleetKey(w http.ResponseWriter, authorization, audienc
 
 	var found []*machine
 	for _, m := range fk.machines {
-		if slices.ContainsFunc(m.serials, func(serial string) bool { return slices.Contains(identifiers, serial) }) && !slices.Contains(found, m) {
+		if slices.ContainsFunc(m.identifiers, func(id machineenrollment.Identifier) bool { return slices.Contains(identifiers, id) }) && !slices.Contains(found, m) {
 			found = append(found, m)
 		}
 	}
 	switch {
 	case len(found) == 0:
 		looked := make([]map[string]string, 0, len(identifiers))
-		for _, v := range identifiers {
-			looked = append(looked, map[string]string{"type": "serial_number", "value": v})
+		for _, id := range identifiers {
+			looked = append(looked, map[string]string{"type": id.Type, "value": id.Value})
 		}
 		s.writeErrorMeta(w, http.StatusForbidden, machineenrollment.CodeMachineNotRegistered,
 			"No machine this fleet key allows has any of these identifiers. Ask an admin to register the machine and allow the key for it.",
@@ -490,8 +500,8 @@ func (s *Server) authorizeFleetKey(w http.ResponseWriter, authorization, audienc
 	return nil, false
 }
 
-// checkFleetClaims checks the claims of a fleet key authorization and returns its serial numbers.
-func checkFleetClaims(claims map[string]any, audience, clientJKT string) ([]string, error) {
+// checkFleetClaims checks the claims of a fleet key authorization and returns its identifiers of a known type.
+func checkFleetClaims(claims map[string]any, audience, clientJKT string) ([]machineenrollment.Identifier, error) {
 	if err := checkAudienceAndAge(claims, audience); err != nil {
 		return nil, err
 	}
@@ -501,29 +511,30 @@ func checkFleetClaims(claims map[string]any, audience, clientJKT string) ([]stri
 	return knownIdentifiers(claims["identifiers"])
 }
 
-// knownIdentifiers returns the values of the serial_number identifiers, ignoring other types, and
+// knownIdentifiers returns the serial_number and entra_device_id identifiers, ignoring other types, and
 // fails unless there are 1 to 32 identifiers and one is of a known type.
-func knownIdentifiers(v any) ([]string, error) {
+func knownIdentifiers(v any) ([]machineenrollment.Identifier, error) {
 	list, _ := v.([]any) //nolint:errcheck // checked by the length
 	if len(list) == 0 || len(list) > 32 {
 		return nil, errors.New("identifiers must have between 1 and 32 entries")
 	}
-	var serials []string
+	var known []machineenrollment.Identifier
 	for _, item := range list {
-		id, _ := item.(map[string]any) //nolint:errcheck // an invalid entry has no type
-		if id["type"] != "serial_number" {
+		id, _ := item.(map[string]any)   //nolint:errcheck // an invalid entry has no type
+		idType, _ := id["type"].(string) //nolint:errcheck // an invalid type is unknown
+		if idType != machineenrollment.IdentifierTypeSerialNumber && idType != machineenrollment.IdentifierTypeEntraDeviceID {
 			continue
 		}
 		value, _ := id["value"].(string) //nolint:errcheck // checked below
 		if value == "" || len([]rune(value)) > 256 || strings.ContainsRune(value, 0) {
 			return nil, errors.New("an identifier has a bad value")
 		}
-		serials = append(serials, value)
+		known = append(known, machineenrollment.Identifier{Type: idType, Value: value})
 	}
-	if len(serials) == 0 {
+	if len(known) == 0 {
 		return nil, errors.New("no identifier is of a known type")
 	}
-	return serials, nil
+	return known, nil
 }
 
 func checkAudienceAndAge(claims map[string]any, audience string) error {
