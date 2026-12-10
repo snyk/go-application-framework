@@ -143,7 +143,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 		// create expected rules
 		expectedRules := append(
 			[]string{
-				exactGlobPrefix + fmt.Sprintf("%s/**/test1.ts", filepath.ToSlash(tempDir)),
+				fmt.Sprintf("%s/**/test1.ts", filepath.ToSlash(tempDir)),
 			},
 			fileFilter.defaultRules...,
 		)
@@ -169,7 +169,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 		// create expected rules
 		expectedRules := append(
 			[]string{
-				exactGlobPrefix + fmt.Sprintf("%s/**/test1.ts", filepath.ToSlash(tempDir)),
+				fmt.Sprintf("%s/**/test1.ts", filepath.ToSlash(tempDir)),
 			},
 			fileFilter.defaultRules...,
 		)
@@ -213,8 +213,8 @@ exclude:
 		// create expected rules
 		expectedRules := append(
 			[]string{
-				exactGlobPrefix + fmt.Sprintf("%s/**/%s", filepath.ToSlash(tempDir), tempFile1),
-				exactGlobPrefix + fmt.Sprintf("%s/**/%s", filepath.ToSlash(tempDir), tempFile2),
+				fmt.Sprintf("%s/**/%s", filepath.ToSlash(tempDir), tempFile1),
+				fmt.Sprintf("%s/**/%s", filepath.ToSlash(tempDir), tempFile2),
 			},
 			fileFilter.defaultRules...,
 		)
@@ -251,7 +251,7 @@ exclude:
 		// create expected rules
 		expectedRules := append(
 			[]string{
-				exactGlobPrefix + fmt.Sprintf("%s/**/test1.ts", filepath.ToSlash(tempDir)),
+				fmt.Sprintf("%s/**/test1.ts", filepath.ToSlash(tempDir)),
 			},
 			fileFilter.defaultRules...,
 		)
@@ -287,7 +287,7 @@ func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
 	// globsFor returns the expected glob patterns for a given filename.
 	globsFor := func(file string) []string {
 		return []string{
-			exactGlobPrefix + fmt.Sprintf("%s/**/%s", filepath.ToSlash(tempDir), file),
+			fmt.Sprintf("%s/**/%s", filepath.ToSlash(tempDir), file),
 		}
 	}
 
@@ -382,7 +382,7 @@ func TestFileFilter_GetRules_dotSnykMalformedSection(t *testing.T) {
 	// globsFor returns the expected glob patterns for a given filename.
 	globsFor := func(file string) []string {
 		return []string{
-			exactGlobPrefix + fmt.Sprintf("%s/**/%s", filepath.ToSlash(tempDir), file),
+			fmt.Sprintf("%s/**/%s", filepath.ToSlash(tempDir), file),
 		}
 	}
 

@@ -44,6 +44,7 @@ type FileFilter struct {
 	dotSnykSections []DotSnykExcludeSectionName
 	config          configuration.Configuration
 	metrics         *metrics.Accumulator
+	marks           ruleMarkStore // marks GetRules keeps out of its output, see ruleMarkStore
 }
 
 // DotSnykExcludeSectionName is the name of an `exclude` section in a .snyk
@@ -270,6 +271,8 @@ func (fw *FileFilter) GetAllFiles() chan string {
 }
 
 // GetRules builds a list of glob patterns that can be used to filter filesToFilter.
+// The globs are plain gitignore patterns. Pass them to GetFilteredFiles of the same FileFilter: it keeps the
+// exact-match details of each rule privately, and globs handed to another FileFilter match as plain patterns.
 // Rule files that are symlinks are never read, as GetAllFiles does not return them.
 func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 	variant := fw.metricVariant()
@@ -299,7 +302,7 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 
 	rules := append(fw.defaultRules, globs...)
 
-	return rules, nil
+	return fw.marks.stripAndRecord(rules), nil
 }
 
 // GetFilteredFiles returns a filtered channel of filepaths from a given channel of filespaths and glob patterns to filter on.
@@ -315,7 +318,7 @@ func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan
 
 		// Building the predicate is part of the run: with FF_GITIGNORE_RESPECT_TRACKED_FILES it
 		// opens the repository and reads the git index, so it is timed alongside the filtering.
-		folders := fw.newFolderExclusions(globs)
+		folders := fw.newFolderExclusions(fw.marks.restore(globs))
 
 		var matching sync.WaitGroup
 		defer close(filteredFilesCh)
