@@ -1647,6 +1647,59 @@ func TestParseIgnoreRuleToGlobs_legacyBehavior(t *testing.T) {
 	}
 }
 
+// windowsStyleJoin simulates legacyExactJoin on Windows, where filepath.Join reads a backslash as a separator.
+// It lets the escape order be tested on any OS.
+func windowsStyleJoin(parts ...string) string {
+	normalized := make([]string, len(parts))
+	for i, p := range parts {
+		normalized[i] = strings.ReplaceAll(p, `\`, "/")
+	}
+	return escapeSpecialGlobCharsLegacy(joinGlob(normalized...))
+}
+
+// TestExactRuleGlobs_legacyEscapesAfterJoin pins that the legacy path escapes the joined glob once, so a
+// backslash-separating join never sees an escape backslash.
+func TestExactRuleGlobs_legacyEscapesAfterJoin(t *testing.T) {
+	testCases := []struct {
+		name     string
+		rule     string
+		baseDir  string
+		expected string
+	}{
+		{
+			name:     "unanchored dollar in rule is escaped once",
+			rule:     "*$",
+			baseDir:  "/tmp/a$b",
+			expected: `#exact:/tmp/a\$b/**/*\$`,
+		},
+		{
+			name:     "anchored dollar in rule is escaped once",
+			rule:     "/*$",
+			baseDir:  "/tmp/a$b",
+			expected: `#exact:/tmp/a\$b/*\$`,
+		},
+		{
+			name:     "UNC admin share keeps its escape",
+			rule:     "node_modules",
+			baseDir:  `//server/C$/work`,
+			expected: `#exact://server/C\$/work/**/node_modules`,
+		},
+		{
+			name:     "escaped trailing space becomes a character class",
+			rule:     `foo\ `,
+			baseDir:  "/tmp/a$b",
+			expected: `#exact:/tmp/a\$b/**/foo[ ]`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			globs := exactRuleGlobs(windowsStyleJoin, "", tc.baseDir, tc.rule, identityEscape)
+			assert.Equal(t, []string{tc.expected}, globs, "Rule: %q, BaseDir: %q", tc.rule, tc.baseDir)
+		})
+	}
+}
+
 func TestParseIgnoreRuleToGlobs_WithoutGitSemantics(t *testing.T) {
 	for _, enableMetacharacterFix := range []bool{false, true} {
 		t.Run(fmt.Sprintf("enableMetacharacterFix=%v", enableMetacharacterFix), func(t *testing.T) {
@@ -1684,6 +1737,9 @@ func TestParseIgnoreRuleToGlobs_WithoutGitSemantics(t *testing.T) {
 			}
 			for _, tc := range cases {
 				t.Run(fmt.Sprintf("%q", tc.rule), func(t *testing.T) {
+					if runtime.GOOS == "windows" && !enableMetacharacterFix && strings.Contains(tc.rule, `\`) {
+						t.Skip("the legacy parser joins with filepath.Join, which reads a backslash as a path separator on Windows")
+					}
 					globs := parseIgnoreRuleToGlobs(tc.rule, baseDir, []string{}, enableMetacharacterFix, false)
 					assert.ElementsMatch(t, tc.expected, globs,
 						"Rule: %q, Expected: %v, Got: %v", tc.rule, tc.expected, globs)
