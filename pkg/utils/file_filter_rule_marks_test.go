@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,7 +49,7 @@ func keptFiles(t *testing.T, root string, fw *FileFilter, globs []string) []stri
 
 // plainMatcherIgnores reports whether a plain gitignore matcher built from rules ignores rel the way git does:
 // a file is ignored when it or one of its folders is ignored, as git does not enter an ignored folder.
-func plainMatcherIgnores(t *testing.T, rules []string, root string, rel string) bool {
+func plainMatcherIgnores(t *testing.T, rules []string, root, rel string) bool {
 	t.Helper()
 	patterns := make([]gitignore.Pattern, 0, len(rules))
 	for _, rule := range rules {
@@ -89,7 +90,7 @@ func TestFileFilter_GetRules_plainGlobsWorkWithPlainGitignoreMatcher(t *testing.
 		assert.ElementsMatch(t, []string{"keep.log", "src/main.js", "src/sub/d.ts", "foo/e.js", "foo/bar/f.js", "bar/foo", "docs/readme.md", "keep.txt"}, kept)
 	})
 
-	t.Run("flag on: only the outer gitignore prefix remains on rules", func(t *testing.T) {
+	t.Run("flag on: no rule carries a private mark, with or without the gitignore prefix", func(t *testing.T) {
 		root := newRuleMarkTree(t, ruleMarkTreeGitignore)
 		fw := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: true})))
 
@@ -127,7 +128,7 @@ func TestFileFilter_GetFilteredFiles_roundTripKeepsFilesOfGetRules(t *testing.T)
 
 	for _, tc := range cases {
 		for _, flag := range []bool{false, true} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/trackedFiles=%t", tc.name, flag), func(t *testing.T) {
 				root := newRuleMarkTree(t, tc.gitignore)
 				fw := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: flag})))
 
@@ -167,6 +168,66 @@ func TestFileFilter_GetFilteredFiles_callerExactGlobFiltersAsBefore(t *testing.T
 	assert.Equal(t, []string{".gitignore", "bar/foo", "dist/b.js", "docs/readme.md", "foo/bar/f.js", "foo/e.js", "keep.log", "keep.txt", "node_modules/a.js", "src/gen/c.js", "src/main.js", "src/sub/d.ts"}, kept)
 }
 
+// The store keeps marks by plain glob, so the order, duplicates and subset of the globs passed to restore, and
+// calls that returned the same glob, must not change the mark a glob gets.
+func TestRuleMarkStore_restoreAppliesMarkByGlobWhateverTheOrder(t *testing.T) {
+	const exactA, exactB = "#exact:/root/a", "#exact:/root/b"
+	var store ruleMarkStore
+	first := store.stripAndRecord([]string{exactA, exactB})
+	second := store.stripAndRecord([]string{exactB})
+	plainA, plainB := first[0], first[1]
+
+	cases := []struct {
+		name  string
+		globs []string
+		want  []string
+	}{
+		{name: "as returned", globs: []string{plainA, plainB}, want: []string{exactA, exactB}},
+		{name: "reordered", globs: []string{plainB, plainA}, want: []string{exactB, exactA}},
+		{name: "duplicated", globs: []string{plainA, plainA, plainB}, want: []string{exactA, exactA, exactB}},
+		{name: "subset", globs: []string{plainB}, want: []string{exactB}},
+		{name: "concatenated calls", globs: slices.Concat(first, second), want: []string{exactA, exactB, exactB}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, store.restore(tc.globs))
+		})
+	}
+}
+
+func TestRuleMarkStore_laterCallDoesNotChangeMarkOfEarlierGlob(t *testing.T) {
+	var store ruleMarkStore
+	first := store.stripAndRecord([]string{"#exact:/root/a"})
+
+	store.stripAndRecord([]string{"/root/a"})
+
+	assert.Equal(t, []string{"#exact:/root/a"}, store.restore(first))
+}
+
+func TestFileFilter_GetFilteredFiles_secondGetRulesKeepsFilesOfFirst(t *testing.T) {
+	for _, flag := range []bool{false, true} {
+		t.Run(fmt.Sprintf("trackedFiles=%t", flag), func(t *testing.T) {
+			root := newRuleMarkTree(t, ruleMarkTreeGitignore)
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".dcignore"), []byte("foo\nsrc/gen\n"), 0o600))
+			config := newTestConfig(map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: flag})
+
+			alone := NewFileFilter(root, &log.Logger, WithConfig(config))
+			aloneRules, err := alone.GetRules([]string{".gitignore"})
+			require.NoError(t, err)
+			want := keptFiles(t, root, alone, aloneRules)
+
+			fw := NewFileFilter(root, &log.Logger, WithConfig(config))
+			firstRules, err := fw.GetRules([]string{".gitignore"})
+			require.NoError(t, err)
+			_, err = fw.GetRules([]string{".dcignore"})
+			require.NoError(t, err)
+
+			assert.Equal(t, want, keptFiles(t, root, fw, firstRules))
+		})
+	}
+}
+
 func TestSplitRuleMark(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -189,6 +250,7 @@ func TestSplitRuleMark(t *testing.T) {
 
 			assert.Equal(t, tc.wantPlain, plain)
 			assert.Equal(t, tc.wantMark, mark)
+			assert.Equal(t, tc.glob, withRuleMark(plain, mark))
 		})
 	}
 }
