@@ -824,6 +824,15 @@ func escapeSpecialGlobCharsLegacy(rule string) string {
 	return result.String()
 }
 
+// legacyExactJoin joins the parts into a glob and escapes the result once, after the separators are resolved.
+// Escaping first would let filepath.Join read the escape backslash as a separator on Windows.
+func legacyExactJoin(parts ...string) string {
+	return escapeSpecialGlobCharsLegacy(filepath.ToSlash(filepath.Join(parts...)))
+}
+
+// identityEscape returns its input unchanged.
+func identityEscape(s string) string { return s }
+
 // joinGlob joins path parts like path.Join but preserves a leading "//" (UNC path prefix).
 // path.Clean (called by path.Join) collapses "//" to "/", which breaks UNC paths on Windows.
 func joinGlob(parts ...string) string {
@@ -952,7 +961,9 @@ func gitSemanticsGlobstar(rule string, gitSemantics bool) string {
 
 // exactRuleGlobs returns the one glob of a rule with git semantics on. The glob names only the path the rule
 // names (see exactGlobPrefix): under baseDir if the rule starts with "/" or "**", else under any folder below it.
-// baseDir is already escaped, and escape escapes the rule text.
+// Metacharacter fix: the caller escapes baseDir and passes escapeIgnoreRuleMetaChars as escape.
+// Legacy: baseDir and rule are raw, escape is identity, and join escapes the joined path, so no
+// escaping sees a backslash-separated path (filepath.Join on Windows).
 func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule string, escape func(string) string) []string {
 	const all = "**"
 	const slash = "/"
@@ -991,8 +1002,7 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics boo
 	}
 
 	if gitSemantics {
-		legacyJoin := func(parts ...string) string { return filepath.ToSlash(filepath.Join(parts...)) }
-		return exactRuleGlobs(legacyJoin, prefix, escapeSpecialGlobCharsLegacy(baseDir), rule, escapeSpecialGlobCharsLegacy)
+		return exactRuleGlobs(legacyExactJoin, prefix, baseDir, rule, identityEscape)
 	}
 
 	startingSlash := strings.HasPrefix(rule, slash)
