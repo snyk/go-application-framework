@@ -338,7 +338,7 @@ func buildScenarios(t *testing.T) []scenario {
 			gitDiffers: true, // special .dcignore and .snyk handling
 			why:        "a ! in a .snyk exclude list re-includes a folder that .gitignore excludes, which is how generated code that is not committed is scanned",
 		},
-		symlinkEntriesSkippedScenario(t),
+		symlinkEntriesListedScenario(t),
 		{
 			name: "never-include-git-dir-despite-negation",
 			// No git templates and the files ref format, so the .git folder content does not depend on the installed git.
@@ -452,23 +452,22 @@ func symlinkNeverFollowedScenario(variant string, gitignore string, want []strin
 	}
 }
 
-func symlinkEntriesSkippedScenario(t *testing.T) scenario {
+func symlinkEntriesListedScenario(t *testing.T) scenario {
 	t.Helper()
 
 	outside := newScenarioTempDir(t, "scenario-outside")
 	writeScenarioFile(t, filepath.Join(outside, "vuln.js"), "x")
 
 	return scenario{
-		name:       "symlink-entries-skipped",
-		gitDiffers: true,
-		files:      repoFiles(nil, "real.js", "real-dir/file.js"),
+		name:  "symlink-entries-listed",
+		files: repoFiles(nil, "real.js", "real-dir/file.js"),
 		links: map[string]string{
 			"linked_vuln.js": filepath.Join(outside, "vuln.js"),
 			"inside-link.js": "real.js",
 			"linked-dir":     "real-dir",
 		},
-		want: []string{"real-dir/file.js", "real.js"},
-		why:  "symlink entries are never listed: reading one would upload a file from outside the repo",
+		want: []string{"inside-link.js", "linked-dir", "linked_vuln.js", "real-dir/file.js", "real.js"},
+		why:  "a symlink is listed as an entry but not followed: files below a linked folder are not listed",
 	}
 }
 
