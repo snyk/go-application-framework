@@ -1,10 +1,12 @@
 package auth
 
 import (
+	"crypto/rsa"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 
+	"github.com/snyk/go-application-framework/internal/fakeapi"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/pkg/configuration"
@@ -143,11 +146,31 @@ func Test_CreateAuthenticator_ExpiredOAuthTokenWithRefreshToken_RefreshesThrough
 	assert.True(t, persisted.Valid())
 }
 
-func storeMachineCredential(t *testing.T, config configuration.Configuration) {
+func storeMachineCredential(t *testing.T, config configuration.Configuration) *rsa.PrivateKey {
 	t.Helper()
 	key, err := machineenrollment.GenerateKey()
 	require.NoError(t, err)
 	require.NoError(t, machinecredential.Publish(config, machinecredential.Credential{ClientID: "client-1", Key: key}))
+	return key
+}
+
+func Test_CreateAuthenticator_StoredMachineCredential_SendsMachineTokenTheAPIAccepts(t *testing.T) {
+	server := fakeapi.NewServer(t)
+	config := configuration.NewWithOpts()
+	config.Set(configuration.API_URL, server.URL)
+	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	server.RegisterClient("client-1", &storeMachineCredential(t, config).PublicKey)
+
+	req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
+	require.NoError(t, err)
+	require.NoError(t, CreateAuthenticator(config, server.Client()).AddAuthenticationHeader(req))
+	assert.True(t, strings.HasPrefix(req.Header.Get("Authorization"), "Bearer "))
+	resp, err := server.Client().Do(req)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, 1, server.TokenRequests)
 }
 
 func Test_CreateAuthenticator_StoredMachineCredentialAndValidCachedToken_UsesCachedTokenWithoutCallingTokenEndpoint(t *testing.T) {

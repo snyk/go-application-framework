@@ -180,7 +180,7 @@ func defaultFuncTenantId(engine workflow.Engine, config configuration.Configurat
 }
 
 func lookupTenantId(engine workflow.Engine, c configuration.Configuration, apiClientFactory func(url string, client *http.Client) api.ApiClient) (string, error) {
-	_, err := machinecredential.Load(c)
+	_, err := machinecredential.LoadIdentity(c)
 	if err != nil && !errors.Is(err, machinecredential.ErrNotEnrolled) {
 		return "", err
 	}

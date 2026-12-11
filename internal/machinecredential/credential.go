@@ -132,6 +132,28 @@ func Load(config configuration.Configuration) (Credential, error) {
 	return Credential{ClientID: stored.ClientID, Key: key}, nil
 }
 
+// Identity is a loaded credential that signs client assertions without exposing its key.
+type Identity struct {
+	ClientID string
+	// Origin is the API origin the credential is bound to, or "" when it is not bound.
+	Origin string
+	Signer *Signer
+}
+
+// LoadIdentity reads the stored credential as an Identity, or returns ErrNotEnrolled when there is none.
+func LoadIdentity(config configuration.Configuration) (Identity, error) {
+	credential, err := Load(config)
+	if err != nil {
+		return Identity{}, err
+	}
+	return credential.Identity(), nil
+}
+
+// Identity returns credential as an Identity, for a credential that is not stored yet.
+func (c Credential) Identity() Identity {
+	return Identity{ClientID: c.ClientID, Signer: NewSigner(c.Key)}
+}
+
 // SecretTerms returns the values of the stored credential that must not appear in logs: the PEM of
 // the key and each of its lines. The client id is deliberately left out. It reads the stored value
 // without validating it, so it also covers a credential Load rejects.
