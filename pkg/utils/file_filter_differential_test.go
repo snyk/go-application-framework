@@ -22,12 +22,13 @@ var differentialFlagCombinations = []struct {
 	name  string
 	flags map[string]bool
 }{
-	{name: "tracked=false,metachar=false,git=true", flags: map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: false, FF_FILE_FILTER_METACHARACTER_FIX: false, FF_FILE_FILTER_GIT_SEMANTICS: true}},
+	{name: "tracked=false,metachar=false,git=unset", flags: map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: false, FF_FILE_FILTER_METACHARACTER_FIX: false}},
 	{name: "tracked=false,metachar=false,git=false", flags: map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: false, FF_FILE_FILTER_METACHARACTER_FIX: false, FF_FILE_FILTER_GIT_SEMANTICS: false}},
-	{name: "tracked=false,metachar=true,git=true", flags: map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: false, FF_FILE_FILTER_METACHARACTER_FIX: true, FF_FILE_FILTER_GIT_SEMANTICS: true}},
+	{name: "tracked=false,metachar=true,git=unset", flags: map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: false, FF_FILE_FILTER_METACHARACTER_FIX: true}},
 	{name: "tracked=false,metachar=true,git=false", flags: map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: false, FF_FILE_FILTER_METACHARACTER_FIX: true, FF_FILE_FILTER_GIT_SEMANTICS: false}},
-	{name: "tracked=true,metachar=false,git=true", flags: map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: true, FF_FILE_FILTER_METACHARACTER_FIX: false, FF_FILE_FILTER_GIT_SEMANTICS: true}},
+	{name: "tracked=true,metachar=false,git=unset", flags: map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: true, FF_FILE_FILTER_METACHARACTER_FIX: false}},
 	{name: "tracked=true,metachar=false,git=false", flags: map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: true, FF_FILE_FILTER_METACHARACTER_FIX: false, FF_FILE_FILTER_GIT_SEMANTICS: false}},
+	{name: "tracked=true,metachar=true,git=unset", flags: map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: true, FF_FILE_FILTER_METACHARACTER_FIX: true}},
 	{name: "tracked=true,metachar=true,git=true", flags: map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: true, FF_FILE_FILTER_METACHARACTER_FIX: true, FF_FILE_FILTER_GIT_SEMANTICS: true}},
 	{name: "tracked=true,metachar=true,git=false", flags: map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: true, FF_FILE_FILTER_METACHARACTER_FIX: true, FF_FILE_FILTER_GIT_SEMANTICS: false}},
 }

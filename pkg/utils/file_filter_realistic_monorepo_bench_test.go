@@ -109,8 +109,9 @@ func BenchmarkFileFilter_RealisticMonorepo(b *testing.B) {
 			enabled bool
 		}{{name: "on", enabled: true}, {name: "off", enabled: false}} {
 			config := newTestConfig(map[string]bool{
-				FF_FILE_FILTER_METACHARACTER_FIX: true,
-				FF_FILE_FILTER_GIT_SEMANTICS:     git.enabled,
+				FF_FILE_FILTER_METACHARACTER_FIX:   true,
+				FF_GITIGNORE_RESPECT_TRACKED_FILES: git.enabled,
+				FF_FILE_FILTER_GIT_SEMANTICS:       git.enabled,
 			})
 
 			b.Run(rules.name+"/git="+git.name+"/GetFilteredFiles", func(b *testing.B) {

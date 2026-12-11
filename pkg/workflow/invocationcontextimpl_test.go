@@ -96,8 +96,12 @@ func TestInvocationContextImpl_GetFileFilter(t *testing.T) {
 	t.Run("reports filter metrics through the analytics of the invocation", func(t *testing.T) {
 		base, _ := setup(t)
 		invocationAnalytics := analytics.New()
+		config := configuration.NewWithOpts()
+		config.Set(utils.FF_FILE_FILTER_METACHARACTER_FIX, true)
+		config.Set(utils.FF_GITIGNORE_RESPECT_TRACKED_FILES, true)
+		config.Set(utils.FF_FILE_FILTER_GIT_SEMANTICS, true)
 		ictx := &invocationContextImpl{
-			Configuration: configuration.NewWithOpts(),
+			Configuration: config,
 			logger:        &zerolog.Logger{},
 			Analytics:     invocationAnalytics,
 		}
@@ -106,15 +110,15 @@ func TestInvocationContextImpl_GetFileFilter(t *testing.T) {
 
 		metrics := fileFilterMetrics(t, invocationAnalytics)
 		assert.ElementsMatch(t, []string{
-			"file-filter.var0.filter.inputFileCount",
-			"file-filter.var0.filter.durationMs",
-			"file-filter.var0.rules.durationMs",
-			"file-filter.var0.filter.outputFileCount",
-			"file-filter.var0.feature.metaCharFix",
-			"file-filter.var0.feature.includeTracked",
-			"file-filter.var0.feature.gitSemantics",
+			"file-filter.filter.inputFileCount",
+			"file-filter.filter.durationMs",
+			"file-filter.rules.durationMs",
+			"file-filter.filter.outputFileCount",
+			"file-filter.feature.metaCharFix",
+			"file-filter.feature.includeTracked",
+			"file-filter.feature.gitSemantics",
 		}, slices.Collect(maps.Keys(metrics)))
-		assert.Equal(t, true, metrics["file-filter.var0.feature.gitSemantics"],
-			"git semantics are on unless the configuration turns them off")
+		assert.Equal(t, true, metrics["file-filter.feature.gitSemantics"],
+			"the configured git semantics flag is reported")
 	})
 }

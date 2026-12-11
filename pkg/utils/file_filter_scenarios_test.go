@@ -20,9 +20,11 @@ import (
 // without the symlink privilege. No POSIX errno has this value.
 const errWindowsPrivilegeNotHeld = syscall.Errno(1314)
 
-// currentImplementationName is the only implementation allowed to have known gaps: its
+// currentImplementationName is the implementation allowed to have known gaps: its
 // failures on scenarios with currentIncorrect skip the scenario with the difference instead
 // of failing the run, and a known gap that passes fails, so the marks stay true.
+// The metacharacter-fix implementation shares those gaps, except where a scenario sets
+// worksWithMetacharacterFixAsWell.
 const currentImplementationName = "current"
 
 // scenario is a small repository on disk plus the exact files a correct file filter returns.
@@ -45,8 +47,8 @@ type scenario struct {
 	currentIncorrect bool
 	// gitDiffers means want intentionally differs from what git lists, so TestScenarioWantsMatchGit skips it.
 	gitDiffers bool
-	// worksWithMetacharacterFixAsWell runs the current implementation a second time with
-	// FF_FILE_FILTER_METACHARACTER_FIX on, where it must be correct.
+	// worksWithMetacharacterFixAsWell means the metacharacter-fix implementation must be correct
+	// here, so currentIncorrect is only about the legacy implementation.
 	worksWithMetacharacterFixAsWell bool
 	// gitEnv is extra environment for git calls, e.g. GIT_CONFIG_GLOBAL=<file> for core.excludesFile.
 	// It is also set while the implementation runs, so implementations that read git
@@ -72,18 +74,18 @@ type scenarioOptions struct {
 
 type scenarioImplementation struct {
 	name string
-	// sharesCurrentGaps exempts the implementation from the known gaps of today's implementation,
-	// for variants that change how the filter runs but not what it matches.
+	// sharesCurrentGaps makes the implementation share the known gaps of the current implementation,
+	// except scenarios marked worksWithMetacharacterFixAsWell.
 	sharesCurrentGaps bool
-	// withoutGitSemantics runs with FF_FILE_FILTER_GIT_SEMANTICS off, where scenarios with
-	// wantWithoutGitSemantics expect that list.
+	// withoutGitSemantics runs the legacy configuration, where FF_FILE_FILTER_GIT_SEMANTICS is off,
+	// and scenarios with wantWithoutGitSemantics expect that list.
 	withoutGitSemantics bool
 	// run returns the files that survive filtering, as absolute or scan-root-relative paths.
 	// It takes testing.TB so the benchmark can run the same implementations.
 	run func(tb testing.TB, scanRoot string, opts scenarioOptions) []string
 }
 
-var scenarioImplementations = []scenarioImplementation{currentImplementation, currentWithoutGitSemantics}
+var scenarioImplementations = []scenarioImplementation{currentImplementation, currentWithMetacharacterFix}
 
 func TestScenarios(t *testing.T) {
 	only := os.Getenv("SCENARIO_ONLY")
@@ -423,8 +425,9 @@ func buildScenarios(t *testing.T) []scenario {
 		},
 		globalExcludesFileScenario(t),
 		{
-			name:             "scan-root-path-with-metacharacters",
-			currentIncorrect: true, // regex metacharacters in the scan root path void its rules
+			name:                            "scan-root-path-with-metacharacters",
+			currentIncorrect:                true, // regex metacharacters in the scan root path void its rules
+			worksWithMetacharacterFixAsWell: true,
 			files: repoFiles(map[string]string{"a+b(c)/.gitignore": ruleLines("*.log")},
 				"a+b(c)/x.log", "a+b(c)/keep.txt"),
 			scanSubdir: "a+b(c)",
@@ -586,7 +589,7 @@ func checkScenario(t *testing.T, impl scenarioImplementation, sc scenario) {
 	got := impl.run(t, scanRoot, scenarioOptions{ReadParentRuleFiles: sc.parentRules})
 	got = dropLinkEntriesIfRequested(sc, normalizeScenarioResult(t, scanRoot, got))
 
-	knownGap := (impl.name == currentImplementationName || impl.sharesCurrentGaps) && sc.currentIncorrect
+	knownGap := sc.currentIncorrect && (impl.name == currentImplementationName || (impl.sharesCurrentGaps && !sc.worksWithMetacharacterFixAsWell))
 	missing, unexpected := diffPaths(want, got)
 	switch {
 	case len(missing) == 0 && len(unexpected) == 0 && knownGap:

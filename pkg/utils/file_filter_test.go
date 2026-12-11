@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -80,36 +82,83 @@ func TestFileFilter_GetAllFiles(t *testing.T) {
 	})
 }
 
-func TestFileFilter_GitSemanticsIsOnByDefault(t *testing.T) {
-	t.Run("no config defaults to gitSemantics on", func(t *testing.T) {
-		fw := NewFileFilter(t.TempDir(), &log.Logger)
-		assert.True(t, fw.gitSemantics())
-	})
+func TestFileFilter_GitSemanticsRule(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		respectTracked bool
+		metacharacter  bool
+		explicit       *bool // nil leaves FF_FILE_FILTER_GIT_SEMANTICS unset
+		want           bool
+		wantLog        bool
+	}{
+		{name: "unset, both flags on", respectTracked: true, metacharacter: true, want: true},
+		{name: "unset, only tracked files on", respectTracked: true, want: false},
+		{name: "unset, only metacharacter fix on", metacharacter: true, want: false},
+		{name: "unset, both flags off", want: false},
+		{name: "explicit true, both flags on", respectTracked: true, metacharacter: true, explicit: new(true), want: true},
+		{name: "explicit true, only tracked files on", respectTracked: true, explicit: new(true), want: false, wantLog: true},
+		{name: "explicit true, only metacharacter fix on", metacharacter: true, explicit: new(true), want: false, wantLog: true},
+		{name: "explicit true, both flags off", explicit: new(true), want: false, wantLog: true},
+		{name: "explicit false, both flags on", respectTracked: true, metacharacter: true, explicit: new(false), want: false},
+		{name: "explicit false, only tracked files on", respectTracked: true, explicit: new(false), want: false},
+		{name: "explicit false, only metacharacter fix on", metacharacter: true, explicit: new(false), want: false},
+		{name: "explicit false, both flags off", explicit: new(false), want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := newTestConfig(map[string]bool{
+				FF_GITIGNORE_RESPECT_TRACKED_FILES: test.respectTracked,
+				FF_FILE_FILTER_METACHARACTER_FIX:   test.metacharacter,
+			})
+			if test.explicit != nil {
+				config.Set(FF_FILE_FILTER_GIT_SEMANTICS, *test.explicit)
+			}
+			var logs bytes.Buffer
+			logger := zerolog.New(&logs)
+			fw := NewFileFilterFromConfig(t.TempDir(), &logger, config)
 
-	t.Run("config with flag false disables gitSemantics", func(t *testing.T) {
-		fw := NewFileFilterFromConfig(
-			t.TempDir(),
-			&log.Logger,
-			newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: false}),
-		)
-		assert.False(t, fw.gitSemantics())
-	})
+			for range 3 {
+				assert.Equal(t, test.want, fw.gitSemantics())
+			}
 
-	t.Run("config with flag true enables gitSemantics", func(t *testing.T) {
-		fw := NewFileFilterFromConfig(
-			t.TempDir(),
-			&log.Logger,
-			newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}),
-		)
-		assert.True(t, fw.gitSemantics())
-	})
+			if test.wantLog {
+				assert.Equal(t, 1, strings.Count(logs.String(), "\n"), "the ignored setting is logged once per FileFilter")
+			} else {
+				assert.Empty(t, logs.String())
+			}
+		})
+	}
+}
 
-	t.Run("environment variable sets gitSemantics to false", func(t *testing.T) {
-		config := configuration.NewWithOpts(configuration.WithAutomaticEnv())
-		t.Setenv("INTERNAL_SNYK_FILE_FILTER_GIT_SEMANTICS_ENABLED", "false")
-		fw := NewFileFilterFromConfig(t.TempDir(), &log.Logger, config)
-		assert.False(t, fw.gitSemantics())
-	})
+func TestFileFilter_GitSemanticsWithoutConfigIsOn(t *testing.T) {
+	fw := NewFileFilter(t.TempDir(), &log.Logger)
+	assert.True(t, fw.gitSemantics())
+}
+
+func TestFileFilter_GitSemanticsEnvironmentVariableWins(t *testing.T) {
+	config := configuration.NewWithOpts(configuration.WithAutomaticEnv())
+	t.Setenv("INTERNAL_SNYK_FILE_FILTER_GIT_SEMANTICS_ENABLED", "false")
+	fw := NewFileFilterFromConfig(t.TempDir(), &log.Logger, config)
+	assert.False(t, fw.gitSemantics())
+}
+
+func TestFileFilter_FileFilterFlagsDefaultToTrue(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		flag string
+	}{
+		{name: "metacharacter fix", flag: FF_FILE_FILTER_METACHARACTER_FIX},
+		{name: "respect tracked files", flag: FF_GITIGNORE_RESPECT_TRACKED_FILES},
+	} {
+		t.Run(test.name+" is on when no config is given", func(t *testing.T) {
+			fw := NewFileFilter(t.TempDir(), &log.Logger)
+			assert.True(t, fw.config.GetBool(test.flag))
+		})
+
+		t.Run(test.name+" is off when the config sets it to false", func(t *testing.T) {
+			fw := NewFileFilterFromConfig(t.TempDir(), &log.Logger, newTestConfig(map[string]bool{test.flag: false}))
+			assert.False(t, fw.config.GetBool(test.flag))
+		})
+	}
 }
 
 func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
@@ -136,7 +185,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 
 		// create fileFilter
 		ruleFiles := []string{".gitignore"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilterFromConfig(tempDir, &log.Logger, newTestConfig(map[string]bool{FF_FILE_FILTER_METACHARACTER_FIX: false}))
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
@@ -163,7 +212,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 
 		// create fileFilter
 		ruleFiles := []string{".gitignore"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilterFromConfig(tempDir, &log.Logger, newTestConfig(map[string]bool{FF_FILE_FILTER_METACHARACTER_FIX: false}))
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
@@ -1714,14 +1763,14 @@ func TestFileFilter_MetacharacterFixToggle(t *testing.T) {
 			"flag on: node_modules must be excluded even though the base path has metacharacters")
 	})
 
-	t.Run("no config keeps the fix disabled", func(t *testing.T) {
+	t.Run("no config enables the fix", func(t *testing.T) {
 		base, nodeModulesFile, appFile := setup(t)
 		fileFilter := NewFileFilter(base, &log.Logger)
 
 		filtered := filterFiles(t, fileFilter)
 		assert.Contains(t, filtered, appFile, "app.js should be scanned")
-		assert.Contains(t, filtered, nodeModulesFile,
-			"without a config the fix defaults to disabled, reproducing the legacy behavior")
+		assert.NotContains(t, filtered, nodeModulesFile,
+			"without a config the fix defaults to enabled, so node_modules is excluded")
 	})
 }
 
@@ -2426,7 +2475,6 @@ func TestFileFilter_Metrics(t *testing.T) {
 			config := newTestConfig(map[string]bool{
 				FF_FILE_FILTER_METACHARACTER_FIX:   test.metacharacterFix,
 				FF_GITIGNORE_RESPECT_TRACKED_FILES: test.respectTrackedFiles,
-				FF_FILE_FILTER_GIT_SEMANTICS:       true,
 			})
 			fileFilter := NewFileFilter(newRepo(t), &log.Logger, WithConfig(config), WithMetrics(recorder))
 
@@ -2454,7 +2502,7 @@ func TestFileFilter_Metrics(t *testing.T) {
 			assert.Equal(t, map[string]bool{
 				metricFeatureMetacharFix:  test.metacharacterFix,
 				metricFeatureTrackedFiles: test.respectTrackedFiles,
-				metricFeatureGitSemantics: true,
+				metricFeatureGitSemantics: test.metacharacterFix && test.respectTrackedFiles,
 			}, variant.bools)
 		})
 	}
@@ -2503,13 +2551,17 @@ func TestFileFilter_Metrics(t *testing.T) {
 				const concurrentRuns = 4
 				recorder := newMetricsRecorder(t)
 
+				legacy := newTestConfig(map[string]bool{
+					FF_FILE_FILTER_METACHARACTER_FIX:   false,
+					FF_GITIGNORE_RESPECT_TRACKED_FILES: false,
+				})
 				filters := make([]*FileFilter, concurrentRuns)
 				if test.oneFilterEach {
 					for i := range filters {
-						filters[i] = NewFileFilter(newRepo(t), &log.Logger, WithMetrics(recorder))
+						filters[i] = NewFileFilter(newRepo(t), &log.Logger, WithConfig(legacy), WithMetrics(recorder))
 					}
 				} else {
-					shared := NewFileFilter(newRepo(t), &log.Logger, WithMetrics(recorder))
+					shared := NewFileFilter(newRepo(t), &log.Logger, WithConfig(legacy), WithMetrics(recorder))
 					for i := range filters {
 						filters[i] = shared
 					}
