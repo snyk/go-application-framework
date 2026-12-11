@@ -114,7 +114,7 @@ func TestInvocationContextImpl_GetFileFilter(t *testing.T) {
 			"file-filter.var0.feature.includeTracked",
 			"file-filter.var0.feature.gitSemantics",
 		}, slices.Collect(maps.Keys(metrics)))
-		assert.Equal(t, true, metrics["file-filter.var0.feature.gitSemantics"],
-			"git semantics are on unless the configuration turns them off")
+		assert.Equal(t, false, metrics["file-filter.var0.feature.gitSemantics"],
+			"git semantics are off unless the configuration turns them on")
 	})
 }
