@@ -12,7 +12,7 @@ import (
 type excludedFolder struct {
 	byAll   bool
 	byOther bool
-	linked  bool // the folder, or a folder above it below root, is a symlink
+	linked  string // the topmost folder, from the folder itself up to root, that is a symlink, or empty; a slash path
 }
 
 // folderExclusions memoizes which folders below root the rules exclude, so each folder is matched once,
@@ -23,15 +23,18 @@ type excludedFolder struct {
 type folderExclusions struct {
 	predicate       *exclusionPredicate
 	rootPrefix      string
+	filter          *FileFilter
 	legacyBehaviour bool
 	mu              sync.Mutex
 	folders         map[string]func() excludedFolder
+	reported        sync.Map // skipped symlinks this run has reported
 }
 
 func (fw *FileFilter) newFolderExclusions(rules []string) *folderExclusions {
 	return &folderExclusions{
 		predicate:       fw.newExclusionPredicate(rules),
 		rootPrefix:      folderRootPrefix(fw.path),
+		filter:          fw,
 		legacyBehaviour: fw.legacyBehaviour(),
 		folders:         map[string]func() excludedFolder{},
 	}
@@ -83,14 +86,32 @@ func (e *folderExclusions) excludedByFolder(file string) bool {
 		return false
 	}
 	folder := e.of(dir)
-	return folder.linked || e.predicate.excludedByFolder(file, folder)
+	if folder.linked != "" {
+		// One report for the topmost symlinked folder stands for every file below it.
+		e.reportSkippedSymlink(filepath.FromSlash(folder.linked))
+		return true
+	}
+	return e.predicate.excludedByFolder(file, folder)
 }
 
 func (e *folderExclusions) isExcluded(file string) bool {
 	if e.predicate.gitSemantics && inGitFolder(filepath.ToSlash(file)) {
 		return true
 	}
-	return e.excludedByFolder(file) || e.predicate.isExcluded(file) || (!e.legacyBehaviour && isSymlink(file))
+	if e.excludedByFolder(file) || e.predicate.isExcluded(file) {
+		return true
+	}
+	if e.legacyBehaviour || !isSymlink(file) {
+		return false
+	}
+	e.reportSkippedSymlink(file)
+	return true
+}
+
+func (e *folderExclusions) reportSkippedSymlink(path string) {
+	if _, reported := e.reported.LoadOrStore(filepath.Clean(path), struct{}{}); !reported {
+		e.filter.reportSkippedSymlink(path)
+	}
 }
 
 // inGitFolder reports whether a path element of slashPath is .git.
@@ -118,7 +139,13 @@ func (e *folderExclusions) of(slashDir string) excludedFolder {
 				parent = e.of(parentDir)
 			}
 			state := e.predicate.folderState(slashDir, parent)
-			state.linked = !e.legacyBehaviour && (parent.linked || isSymlink(filepath.FromSlash(slashDir)))
+			if !e.legacyBehaviour {
+				state.linked = parent.linked
+				base := path.Base(slashDir)
+				if parent.linked == "" && base != "." && base != ".." && isSymlink(filepath.FromSlash(slashDir)) {
+					state.linked = slashDir
+				}
+			}
 			return state
 		})
 		e.folders[slashDir] = folder
