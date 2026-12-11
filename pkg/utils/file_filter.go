@@ -44,6 +44,7 @@ type FileFilter struct {
 	dotSnykSections []DotSnykExcludeSectionName
 	config          configuration.Configuration
 	metrics         *metrics.Accumulator
+	marks           ruleMarkStore // marks GetRules keeps out of its output, see ruleMarkStore
 }
 
 // DotSnykExcludeSectionName is the name of an `exclude` section in a .snyk
@@ -270,6 +271,9 @@ func (fw *FileFilter) GetAllFiles() chan string {
 }
 
 // GetRules builds a list of glob patterns that can be used to filter filesToFilter.
+// The globs are gitignore patterns (with FF_GITIGNORE_RESPECT_TRACKED_FILES on, each also keeps its "#gitignore:"
+// prefix). Pass them to GetFilteredFiles of the same FileFilter, which keeps the exact-match details of each rule
+// privately. Globs given to another FileFilter, or from a cached or serialized list, match as plain patterns.
 // Rule files that are symlinks are never read, as GetAllFiles does not return them.
 func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 	variant := fw.metricVariant()
@@ -299,14 +303,15 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 
 	rules := append(fw.defaultRules, globs...)
 
-	return rules, nil
+	return fw.marks.stripAndRecord(rules), nil
 }
 
 // GetFilteredFiles returns a filtered channel of filepaths from a given channel of filespaths and glob patterns to filter on.
 // With FF_FILE_FILTER_GIT_SEMANTICS, which is on unless the configuration sets it to false, a file inside an excluded
 // folder below the FileFilter's path is filtered out even if a later negation matches it, as in git, and paths with a
 // .git element are filtered out whatever the rules say. Symlinks, and files inside a symlinked folder below the
-// FileFilter's path, are always filtered out.
+// FileFilter's path, are always filtered out. Globs that came from this FileFilter's GetRules get the private
+// exact-match details back.
 func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan string {
 	var filteredFilesCh = make(chan string)
 
@@ -315,7 +320,7 @@ func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan
 
 		// Building the predicate is part of the run: with FF_GITIGNORE_RESPECT_TRACKED_FILES it
 		// opens the repository and reads the git index, so it is timed alongside the filtering.
-		folders := fw.newFolderExclusions(globs)
+		folders := fw.newFolderExclusions(fw.marks.restore(globs))
 
 		var matching sync.WaitGroup
 		defer close(filteredFilesCh)
@@ -824,6 +829,15 @@ func escapeSpecialGlobCharsLegacy(rule string) string {
 	return result.String()
 }
 
+// legacyExactJoin joins the parts into a glob and escapes the result once, after the separators are resolved.
+// Escaping first would let filepath.Join read the escape backslash as a separator on Windows.
+func legacyExactJoin(parts ...string) string {
+	return escapeSpecialGlobCharsLegacy(filepath.ToSlash(filepath.Join(parts...)))
+}
+
+// identityEscape is the legacy path's escape: legacyExactJoin escapes after joining, so the rule is not escaped twice.
+func identityEscape(s string) string { return s }
+
 // joinGlob joins path parts like path.Join but preserves a leading "//" (UNC path prefix).
 // path.Clean (called by path.Join) collapses "//" to "/", which breaks UNC paths on Windows.
 func joinGlob(parts ...string) string {
@@ -882,12 +896,14 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 		return globs
 	}
 
+	if gitSemantics {
+		return exactRuleGlobs(joinGlob, prefix, baseDir, rule, escapeIgnoreRuleMetaChars)
+	}
+
 	startingSlash := strings.HasPrefix(rule, slash)
 	startingGlobstar := strings.HasPrefix(rule, all)
 	endingSlash := strings.HasSuffix(rule, slash)
 	endingGlobstar := strings.HasSuffix(rule, all)
-
-	rule = gitSemanticsGlobstar(rule, gitSemantics)
 
 	if startingSlash || startingGlobstar {
 		// case `/foo/`, `/foo` => `{baseDir}/foo/**`
@@ -899,9 +915,7 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 		// case `/foo` => `{baseDir}/foo`
 		// case `**/foo` => `{baseDir}/**/foo`
 		// case `/foo/**` => `{baseDir}/foo/**` (git semantics off)
-		// case `/foo/*/**` => `{baseDir}/foo/*/**` (git semantics on, rewritten prior)
 		// case `**/foo/**` => `{baseDir}/**/foo/**` (git semantics off)
-		// case `**/foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := prefix + joinGlob(baseDir, escapeIgnoreRuleMetaChars(rule))
 			globs = append(globs, glob)
@@ -914,7 +928,6 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 		}
 		// case `foo` => `{baseDir}/**/foo`
 		// case `foo/**` => `{baseDir}/**/foo/**` (git semantics off)
-		// case `foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := prefix + joinGlob(baseDir, all, escapeIgnoreRuleMetaChars(rule))
 			globs = append(globs, glob)
@@ -937,13 +950,54 @@ func trimTrailingWhitespace(rule string) string {
 
 // gitSemanticsGlobstar rewrites a rule ending in /** to match only what is inside a folder, not the folder itself.
 // That keeps the folder from being pruned, so a later negation can re-include a file inside it.
-func gitSemanticsGlobstar(rule string, gitSemantics bool) string {
+func gitSemanticsGlobstar(rule string) string {
 	const all = "**"
 	const slash = "/"
-	if gitSemantics && (rule == all || strings.HasSuffix(rule, slash+all)) {
+	if rule == all || strings.HasSuffix(rule, slash+all) {
 		return strings.TrimSuffix(rule, all) + "*" + slash + all
 	}
 	return rule
+}
+
+// exactRuleGlobs returns the one glob of a rule with git semantics on. The glob names only the path the rule
+// names (see exactGlobPrefix): under baseDir if the rule starts with "/" or "**", else under any folder below it.
+// Metacharacter fix: the caller escapes baseDir and passes escapeIgnoreRuleMetaChars as escape.
+// Legacy: baseDir and rule are raw, escape is identity, and join escapes the joined path, so no
+// escaping sees a backslash-separated path (filepath.Join on Windows).
+func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule string, escape func(string) string) []string {
+	const all = "**"
+	const slash = "/"
+	anchored := strings.HasPrefix(rule, slash) || strings.HasPrefix(rule, all)
+	rule = gitSemanticsGlobstar(strings.TrimSuffix(rule, slash))
+	if rule == "" || rule == slash {
+		return nil
+	}
+	rule = escape(rule)
+	// go-gitignore trims trailing spaces from a glob, so an escaped one is written as a character class.
+	if trimmed, ok := strings.CutSuffix(rule, `\ `); ok {
+		rule = trimmed + "[ ]"
+	}
+	if anchored {
+		return []string{exactGlobPrefix + prefix + rootedGlob(join(baseDir, rule))}
+	}
+	return []string{exactGlobPrefix + prefix + rootedGlob(join(baseDir, all, rule))}
+}
+
+// rootedGlob adds a leading "/" to a relative glob. Without it, a relative baseDir such as "." matches at any depth.
+// The drive check is textual because filepath.VolumeName only detects drives on Windows.
+func rootedGlob(glob string) string {
+	if strings.HasPrefix(glob, "/") || strings.HasPrefix(glob, "**") || hasDriveLetter(glob) {
+		return glob
+	}
+	return "/" + glob
+}
+
+func hasDriveLetter(glob string) bool {
+	if len(glob) < 2 || glob[1] != ':' {
+		return false
+	}
+	letter := glob[0] | 0x20
+	return letter >= 'a' && letter <= 'z'
 }
 
 // parseIgnoreRuleToGlobsLegacy to be removed in future releases.
@@ -964,12 +1018,14 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics boo
 		return globs
 	}
 
+	if gitSemantics {
+		return exactRuleGlobs(legacyExactJoin, prefix, baseDir, rule, identityEscape)
+	}
+
 	startingSlash := strings.HasPrefix(rule, slash)
 	startingGlobstar := strings.HasPrefix(rule, all)
 	endingSlash := strings.HasSuffix(rule, slash)
 	endingGlobstar := strings.HasSuffix(rule, all)
-
-	rule = gitSemanticsGlobstar(rule, gitSemantics)
 
 	if startingSlash || startingGlobstar {
 		// case `/foo/`, `/foo` => `{baseDir}/foo/**`
@@ -981,9 +1037,7 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics boo
 		// case `/foo` => `{baseDir}/foo`
 		// case `**/foo` => `{baseDir}/**/foo`
 		// case `/foo/**` => `{baseDir}/foo/**` (git semantics off)
-		// case `/foo/*/**` => `{baseDir}/foo/*/**` (git semantics on, rewritten prior)
 		// case `**/foo/**` => `{baseDir}/**/foo/**` (git semantics off)
-		// case `**/foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := filepath.ToSlash(prefix + filepath.Join(baseDir, rule))
 			globs = append(globs, escapeSpecialGlobCharsLegacy(glob))
@@ -996,7 +1050,6 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics boo
 		}
 		// case `foo` => `{baseDir}/**/foo`
 		// case `foo/**` => `{baseDir}/**/foo/**` (git semantics off)
-		// case `foo/*/**` => `{baseDir}/**/foo/*/**` (git semantics on, rewritten prior)
 		if !endingSlash {
 			glob := filepath.ToSlash(prefix + filepath.Join(baseDir, all, rule))
 			globs = append(globs, escapeSpecialGlobCharsLegacy(glob))

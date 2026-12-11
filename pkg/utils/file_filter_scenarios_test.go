@@ -374,6 +374,84 @@ func buildScenarios(t *testing.T) []scenario {
 			why:  "a .dcignore negation inside an excluded folder cannot re-include a file there",
 		},
 
+		// Section 1b: a negation re-includes only the path it names, as git does. Today's implementation
+		// keeps every file under a folder that a negation names.
+		{
+			name:                    "negation-names-folder-only",
+			files:                   repoFiles(map[string]string{".gitignore": ruleLines("*", "!src/")}, "src/a.js", "top.js"),
+			want:                    nil,
+			wantWithoutGitSemantics: []string{"src/a.js"},
+			why:                     "!src/ re-includes the folder src, not the files inside it",
+		},
+		{
+			name:  "negation-folder-then-contents",
+			files: repoFiles(map[string]string{".gitignore": ruleLines("*", "!src/", "!src/**")}, "src/a.js", "src/sub/b.js", "top.js"),
+			want:  []string{"src/a.js", "src/sub/b.js"},
+			why:   "a later negation of the contents re-includes the files below the folder",
+		},
+		{
+			name:                    "negation-folder-then-extension",
+			files:                   repoFiles(map[string]string{".gitignore": ruleLines("*", "!src/", "!*.js")}, "src/a.js", "src/sub/b.js", "top.js"),
+			want:                    []string{"src/a.js", "top.js"},
+			wantWithoutGitSemantics: []string{"src/a.js", "src/sub/b.js", "top.js"},
+			why:                     "src/sub stays excluded by *, so git never looks inside it for !*.js",
+		},
+		{
+			name:             "globstar-rule-with-trailing-slash",
+			files:            repoFiles(map[string]string{".gitignore": ruleLines("foo/**/")}, "q/foo", "foo/a", "foo/sub/b.js"),
+			want:             []string{".gitignore", "foo/a", "q/foo"},
+			currentIncorrect: true, // foo/*/** also matches the file foo/a, like a rule ending in a slash matches files
+			why:              "the trailing slash makes foo/** match folders only, so folders inside foo are excluded and the file foo/a is kept",
+		},
+		{
+			name:                    "negation-without-slash",
+			files:                   repoFiles(map[string]string{".gitignore": ruleLines("*", "!src")}, "src/a.js", "top.js"),
+			want:                    nil,
+			wantWithoutGitSemantics: []string{"src/a.js"},
+			why:                     "!src re-includes the folder src, so the files inside it are still ignored by *",
+		},
+		{
+			name:  "rule-then-folder-negation",
+			files: repoFiles(map[string]string{".gitignore": ruleLines("foo", "!foo/")}, "foo/x", "other/foo/y", "bar"),
+			want:  []string{".gitignore", "bar", "foo/x", "other/foo/y"},
+			why:   "!foo/ re-includes the folder foo, so the files in it are no longer excluded by foo",
+		},
+		{
+			name:  "negation-of-folder-and-file",
+			files: repoFiles(map[string]string{".gitignore": ruleLines("build", "!build/", "!build/out.js")}, "build/out.js", "build/x.js"),
+			want:  []string{".gitignore", "build/out.js", "build/x.js"},
+			why:   "!build/ re-includes the folder, and the rule for build/out.js is the last one that names it",
+		},
+		{
+			name:  "star-then-folder-negation",
+			files: repoFiles(map[string]string{".gitignore": ruleLines("src/*", "!src/lib/")}, "src/a.js", "src/lib/b.js", "src/lib/c/d.js"),
+			want:  []string{".gitignore", "src/lib/b.js", "src/lib/c/d.js"},
+			why:   "!src/lib/ re-includes the folder lib, and its contents are not named by src/*",
+		},
+		{
+			name:                    "contents-negation-inside-excluded-folder",
+			files:                   repoFiles(map[string]string{".gitignore": ruleLines("foo/", "!foo/**")}, "foo/x", "foo/s/y"),
+			want:                    []string{".gitignore"},
+			wantWithoutGitSemantics: []string{".gitignore", "foo/s/y", "foo/x"},
+			why:                     "foo/ excludes the folder, so !foo/** cannot re-include anything inside it",
+		},
+		{
+			name:                    "negation-tracked-file",
+			files:                   repoFiles(map[string]string{".gitignore": ruleLines("*", "!src/")}, "src/a.js", "src/b.js"),
+			tracked:                 []string{"src/a.js"},
+			want:                    []string{"src/a.js"},
+			wantWithoutGitSemantics: []string{"src/a.js", "src/b.js"},
+			why:                     "a tracked file is kept, and the untracked sibling is not re-included by !src/",
+		},
+		{
+			name:                    "negation-in-dcignore",
+			gitDiffers:              true, // special .dcignore handling
+			files:                   repoFiles(map[string]string{".dcignore": ruleLines("*", "!src/")}, "src/a.js", "top.js"),
+			want:                    nil,
+			wantWithoutGitSemantics: []string{"src/a.js"},
+			why:                     "a .dcignore negation of a folder re-includes the folder only, the same as in .gitignore",
+		},
+
 		// Section 2: known gaps of today's implementation.
 		{
 			name:             "dir-only-rule-file-named-like-rule",
