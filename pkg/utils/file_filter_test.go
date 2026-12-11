@@ -80,10 +80,10 @@ func TestFileFilter_GetAllFiles(t *testing.T) {
 	})
 }
 
-func TestFileFilter_GitSemanticsIsOnByDefault(t *testing.T) {
-	t.Run("no config defaults to gitSemantics on", func(t *testing.T) {
+func TestFileFilter_GitSemanticsIsOffByDefault(t *testing.T) {
+	t.Run("no config defaults to gitSemantics off", func(t *testing.T) {
 		fw := NewFileFilter(t.TempDir(), &log.Logger)
-		assert.True(t, fw.gitSemantics())
+		assert.False(t, fw.gitSemantics())
 	})
 
 	t.Run("config with flag false disables gitSemantics", func(t *testing.T) {
@@ -104,11 +104,11 @@ func TestFileFilter_GitSemanticsIsOnByDefault(t *testing.T) {
 		assert.True(t, fw.gitSemantics())
 	})
 
-	t.Run("environment variable sets gitSemantics to false", func(t *testing.T) {
+	t.Run("environment variable sets gitSemantics to true", func(t *testing.T) {
 		config := configuration.NewWithOpts(configuration.WithAutomaticEnv())
-		t.Setenv("INTERNAL_SNYK_FILE_FILTER_GIT_SEMANTICS_ENABLED", "false")
+		t.Setenv("INTERNAL_SNYK_FILE_FILTER_GIT_SEMANTICS_ENABLED", "true")
 		fw := NewFileFilterFromConfig(t.TempDir(), &log.Logger, config)
-		assert.False(t, fw.gitSemantics())
+		assert.True(t, fw.gitSemantics())
 	})
 }
 

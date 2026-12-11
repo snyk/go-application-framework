@@ -2281,10 +2281,60 @@ func Test_CreateAppEngine_locallySetFeatureFlagIsNotEvaluatedRemotely(t *testing
 	requested := gateway.requestedFlags()
 	require.Contains(t, requested, "clientFileFilterGitignore_MetaCharFix",
 		"the batch must cover the registration group the overridden flag belongs to")
+	assert.Contains(t, requested, "clientFileFilter_LegacyBehaviour")
 	assert.NotContains(t, requested, "clientFileFilterGitignore_TrackedFilesRollout",
 		"the flag behind a locally set key must not be evaluated remotely")
 	assert.False(t, config.GetBool(pkg_utils.FF_GITIGNORE_RESPECT_TRACKED_FILES),
 		"the local value must win over the remote one")
+}
+
+func Test_CreateAppEngine_gitSemanticsFeatureFlag(t *testing.T) {
+	const (
+		orgId    = "0d2bc57c-1df9-4115-996f-4f19aa12912b"
+		flagName = "clientFileFilter_GitSemantics"
+	)
+
+	newEngineConfig := func(t *testing.T, apiURL string, setLocalFalse bool) configuration.Configuration {
+		t.Helper()
+		cfg := configuration.NewInMemory()
+		cfg.Set(configuration.API_URL, apiURL)
+		cfg.Set(configuration.ORGANIZATION, orgId)
+		if setLocalFalse {
+			cfg.Set(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS, false)
+		}
+		require.NoError(t, CreateAppEngineWithOptions(WithConfiguration(cfg)).Init())
+		return cfg
+	}
+
+	t.Run("gateway unavailable", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		t.Cleanup(srv.Close)
+		assert.False(t, newEngineConfig(t, srv.URL, false).GetBool(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS))
+	})
+
+	t.Run("flag absent", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/vnd.api+json")
+			_, err := w.Write([]byte(`{"data":{"attributes":{"evaluations":[]}}}`))
+			assert.NoError(t, err)
+		}))
+		t.Cleanup(srv.Close)
+		assert.False(t, newEngineConfig(t, srv.URL, false).GetBool(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS))
+	})
+
+	t.Run("backend enables git semantics", func(t *testing.T) {
+		srv, gw := newFlagGatewayServer(t)
+		assert.True(t, newEngineConfig(t, srv.URL, false).GetBool(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS))
+		assert.Contains(t, gw.requestedFlags(), flagName)
+	})
+
+	t.Run("local override wins without remote lookup", func(t *testing.T) {
+		srv, gw := newFlagGatewayServer(t)
+		assert.False(t, newEngineConfig(t, srv.URL, true).GetBool(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS))
+		assert.NotContains(t, gw.requestedFlags(), flagName)
+	})
 }
 
 func Test_defaultFuncOrganization_CachedClonesReResolveWithTheirOwnToken(t *testing.T) {

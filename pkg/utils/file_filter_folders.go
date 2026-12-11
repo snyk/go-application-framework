@@ -21,17 +21,19 @@ type excludedFolder struct {
 // that end before a "/", which is what the rules see when they match the path as a string, also for paths
 // that are not clean.
 type folderExclusions struct {
-	predicate  *exclusionPredicate
-	rootPrefix string
-	mu         sync.Mutex
-	folders    map[string]func() excludedFolder
+	predicate       *exclusionPredicate
+	rootPrefix      string
+	legacyBehaviour bool
+	mu              sync.Mutex
+	folders         map[string]func() excludedFolder
 }
 
 func (fw *FileFilter) newFolderExclusions(rules []string) *folderExclusions {
 	return &folderExclusions{
-		predicate:  fw.newExclusionPredicate(rules),
-		rootPrefix: folderRootPrefix(fw.path),
-		folders:    map[string]func() excludedFolder{},
+		predicate:       fw.newExclusionPredicate(rules),
+		rootPrefix:      folderRootPrefix(fw.path),
+		legacyBehaviour: fw.legacyBehaviour(),
+		folders:         map[string]func() excludedFolder{},
 	}
 }
 
@@ -88,7 +90,7 @@ func (e *folderExclusions) isExcluded(file string) bool {
 	if e.predicate.gitSemantics && inGitFolder(filepath.ToSlash(file)) {
 		return true
 	}
-	return e.excludedByFolder(file) || e.predicate.isExcluded(file) || isSymlink(file)
+	return e.excludedByFolder(file) || e.predicate.isExcluded(file) || (!e.legacyBehaviour && isSymlink(file))
 }
 
 // inGitFolder reports whether a path element of slashPath is .git.
@@ -116,7 +118,7 @@ func (e *folderExclusions) of(slashDir string) excludedFolder {
 				parent = e.of(parentDir)
 			}
 			state := e.predicate.folderState(slashDir, parent)
-			state.linked = parent.linked || isSymlink(filepath.FromSlash(slashDir))
+			state.linked = !e.legacyBehaviour && (parent.linked || isSymlink(filepath.FromSlash(slashDir)))
 			return state
 		})
 		e.folders[slashDir] = folder
