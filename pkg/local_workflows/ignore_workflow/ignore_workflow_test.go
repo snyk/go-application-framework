@@ -1923,3 +1923,74 @@ func Test_getOrgIgnoreApprovalEnabled_CacheDependentOnOrg(t *testing.T) {
 		false,
 	)
 }
+
+func Test_ignoreCreateWorkflowEntryPoint_codeRepoUrlSendsNoCredentials(t *testing.T) {
+	password, credentialedUrl := credentialedRepoUrl()
+	testCases := []struct {
+		name        string
+		flagUrl     string // --remote-repo-url, not set when empty
+		originUrl   string // first URL of the origin remote, no git repository when empty
+		promptedUrl string // answer to the repository URL prompt, no prompt expected when empty
+		interactive bool
+	}{
+		{name: "origin with credentials", originUrl: credentialedUrl},
+		{name: "--remote-repo-url with credentials", flagUrl: credentialedUrl, originUrl: testCleanRepoUrl},
+		{name: "prompted URL with credentials", promptedUrl: credentialedUrl, interactive: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			run := setupIgnoreCreateRun(t, tc.interactive, getOpenSourcePolicyResponse(t, policyApi.PolicyReviewApproved))
+			run.config.Set(FindingsIdKey, uuid.New().String())
+			if tc.flagUrl != "" {
+				run.config.Set(RemoteRepoUrlKey, tc.flagUrl)
+			}
+			inputDir := t.TempDir() // not a git repository
+			if tc.originUrl != "" {
+				inputDir = initRepoWithOrigin(t, tc.originUrl)
+			}
+			run.config.Set(configuration.INPUT_DIRECTORY, inputDir)
+			if tc.promptedUrl != "" {
+				run.userInterface.EXPECT().Input(remoteRepoUrlDescription).Return(tc.promptedUrl, nil).Times(1)
+			}
+
+			_, err := ignoreCreateWorkflowEntryPoint(run.invocationCtx, nil)
+			require.NoError(t, err)
+
+			require.Len(t, run.requestBodies, 1)
+			assert.NotContains(t, run.requestBodies[0], password)
+			var payload policyApi.CreatePolicyPayload
+			require.NoError(t, json.Unmarshal([]byte(run.requestBodies[0]), &payload))
+			require.NotNil(t, payload.Data.Meta)
+			assert.Equal(t, testCleanRepoUrl, (*payload.Data.Meta)["repo_url"])
+		})
+	}
+}
+
+func Test_stripSchemeUrlCredentials(t *testing.T) {
+	password, credentialedUrl := credentialedRepoUrl()
+	tokenOnlyUrl := (&url.URL{Scheme: "https", User: url.User(password), Host: "github.com", Path: "/org/repo.git"}).String()
+	testCases := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{name: "user and password", input: credentialedUrl, expected: testCleanRepoUrl},
+		{name: "token as user", input: tokenOnlyUrl, expected: testCleanRepoUrl},
+		{name: "SCP-style is unchanged", input: "git@github.com:org/repo.git", expected: "git@github.com:org/repo.git"},
+		{name: "no credentials is unchanged", input: testCleanRepoUrl, expected: testCleanRepoUrl},
+		{name: "empty is unchanged", input: "", expected: ""},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, stripSchemeUrlCredentials(tc.input))
+		})
+	}
+}
+
+func credentialedRepoUrl() (password string, repoUrl string) {
+	password = "test-" + strconv.Itoa(12345)
+	repoUrl = (&url.URL{Scheme: "https", User: url.UserPassword("user", password), Host: "github.com", Path: "/org/repo.git"}).String()
+	return password, repoUrl
+}
