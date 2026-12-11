@@ -98,6 +98,14 @@ func remoteRepoUrlDefaultFunc(existingValue interface{}, config configuration.Co
 	return repoUrl, nil
 }
 
+func stripSchemeUrlCredentials(repoUrl string) string {
+	// Gated on "://" so SCP-style remotes (git@host:org/repo.git) keep their user, which NormalizeGitURL needs to recognize them.
+	if strings.Contains(repoUrl, "://") {
+		return git.StripGitCredentials(repoUrl)
+	}
+	return repoUrl
+}
+
 func defaultFuncWithValidator(existingValue interface{}, isFlagSet bool, validatorFunc func(string) error) (interface{}, error) {
 	if isFlagSet {
 		value, ok := existingValue.(string)
