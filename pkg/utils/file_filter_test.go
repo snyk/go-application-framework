@@ -1512,8 +1512,9 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 	}
 }
 
-// TestParseIgnoreRuleToGlobs_legacyBehavior locks in the pre-fix (enableMetacharacterFix=false)
-// behavior byte-for-byte. To be removed in future releases.
+// TestParseIgnoreRuleToGlobs_legacyBehavior pins the enableMetacharacterFix=false output with git semantics on.
+// The git semantics off output for both metacharacter settings is pinned by TestParseIgnoreRuleToGlobs_WithoutGitSemantics,
+// which also covers rule forms such as `*$`. To be removed in future releases.
 func TestParseIgnoreRuleToGlobs_legacyBehavior(t *testing.T) {
 	testCases := []struct {
 		name          string
@@ -1607,9 +1608,32 @@ func TestParseIgnoreRuleToGlobs_WithoutGitSemantics(t *testing.T) {
 				{"**", []string{"/base/**"}},
 				{"/**", []string{"/base/**"}},
 				{"!foo/**", []string{"!/base/**/foo/**"}},
+				{"doc/frotz", []string{"/base/**/doc/frotz/**", "/base/**/doc/frotz"}},
+				{"/doc/frotz", []string{"/base/doc/frotz/**", "/base/doc/frotz"}},
+				{"a/**/b.txt", []string{"/base/**/a/**/b.txt/**", "/base/**/a/**/b.txt"}},
+				{"**/a/b", []string{"/base/**/a/b/**", "/base/**/a/b"}},
+				{"foo", []string{"/base/**/foo/**", "/base/**/foo"}},
+				{"!foo", []string{"!/base/**/foo/**", "!/base/**/foo"}},
+				{"foo/", []string{"/base/**/foo/**"}},
+				{"a/b/", []string{"/base/**/a/b/**"}},
+				{"!foo/", []string{"!/base/**/foo/**"}},
+				{"!*/", []string{"!/base/**/*/**"}},
+				{"foo/ ", []string{"/base/**/foo/ /**", "/base/**/foo/ "}},
+				{`trail\ `, []string{`/base/**/trail\ /**`, `/base/**/trail\ `}},
+				{"src/*", []string{"/base/**/src/*/**", "/base/**/src/*"}},
+				{"/foo/", []string{"/base/foo/**"}},
+				{"**/foo/", []string{"/base/**/foo/**"}},
+				{"**/foo", []string{"/base/**/foo/**", "/base/**/foo"}},
+				{"!/foo/", []string{"!/base/foo/**"}},
+				{"*", []string{"/base/**/*/**", "/base/**/*"}},
+				{"*.log", []string{"/base/**/*.log/**", "/base/**/*.log"}},
+				{"*$", []string{`/base/**/*\$/**`, `/base/**/*\$`}},
 			}
 			for _, tc := range cases {
-				t.Run(tc.rule, func(t *testing.T) {
+				t.Run(fmt.Sprintf("%q", tc.rule), func(t *testing.T) {
+					if runtime.GOOS == "windows" && !enableMetacharacterFix && strings.Contains(tc.rule, `\`) {
+						t.Skip("the legacy parser joins with filepath.Join, which reads a backslash as a path separator on Windows")
+					}
 					globs := parseIgnoreRuleToGlobs(tc.rule, baseDir, []string{}, enableMetacharacterFix, false)
 					assert.ElementsMatch(t, tc.expected, globs,
 						"Rule: %q, Expected: %v, Got: %v", tc.rule, tc.expected, globs)
@@ -1617,6 +1641,53 @@ func TestParseIgnoreRuleToGlobs_WithoutGitSemantics(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The same three rules in .snyk, .dcignore and .gitignore, with FF_FILE_FILTER_GIT_SEMANTICS off.
+// Each rule file contributes its own copy of the translated globs.
+var withoutGitSemanticsRules = []string{"doc/frotz", "!src", "foo/"}
+
+func withoutGitSemanticsGlobs(base string) []string {
+	return []string{
+		base + "/**/doc/frotz/**",
+		base + "/**/doc/frotz",
+		"!" + base + "/**/src/**",
+		"!" + base + "/**/src",
+		base + "/**/foo/**",
+	}
+}
+
+func TestFileFilter_GetRules_WithoutGitSemanticsTranslatesRuleFiles(t *testing.T) {
+	root := t.TempDir()
+	createFileInPath(t, filepath.Join(root, ".snyk"), []byte("version: v1.25.1\nexclude:\n  global:\n    - doc/frotz\n    - \"!src\"\n    - foo/\n"))
+	createFileInPath(t, filepath.Join(root, ".dcignore"), []byte(strings.Join(withoutGitSemanticsRules, "\n")+"\n"))
+
+	fileFilter := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: false})))
+	globs, err := fileFilter.GetRules([]string{".snyk", ".dcignore"})
+	require.NoError(t, err)
+
+	perFile := withoutGitSemanticsGlobs(filepath.ToSlash(root))
+	expected := append([]string{"**/.git/**"}, perFile...)
+	expected = append(expected, perFile...)
+	assert.ElementsMatch(t, expected, globs)
+}
+
+func TestFileFilter_GetRules_WithoutGitSemanticsTranslatesGitignoreWithTrackedFiles(t *testing.T) {
+	root := t.TempDir()
+	createFileInPath(t, filepath.Join(root, ".gitignore"), []byte(strings.Join(withoutGitSemanticsRules, "\n")+"\n"))
+
+	fileFilter := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{
+		FF_FILE_FILTER_GIT_SEMANTICS:       false,
+		FF_GITIGNORE_RESPECT_TRACKED_FILES: true,
+	})))
+	globs, err := fileFilter.GetRules([]string{".gitignore"})
+	require.NoError(t, err)
+
+	expected := []string{"**/.git/**"}
+	for _, glob := range withoutGitSemanticsGlobs(filepath.ToSlash(root)) {
+		expected = append(expected, gitIgnoreGlobPrefix+glob)
+	}
+	assert.ElementsMatch(t, expected, globs)
 }
 
 func TestParseIgnoreRuleToGlobs_TrailingWhitespaceLikeGit(t *testing.T) {
