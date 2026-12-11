@@ -508,19 +508,10 @@ func initConfiguration(engine workflow.Engine, config configuration.Configuratio
 	config.AddDefaultValue(configuration.FIPS_ENABLED, configuration.StandardDefaultValueFunction(fips140.Enabled()))
 
 	config_utils.AddFeatureFlagsToConfig(engine, map[string]string{
-		pkg_utils.FF_FILE_FILTER_METACHARACTER_FIX:     "clientFileFilterGitignore_MetaCharFix",
-		pkg_utils.FF_GITIGNORE_RESPECT_TRACKED_FILES:   "clientFileFilterGitignore_TrackedFilesRollout",
-		pkg_utils.FF_FILE_FILTER_LEGACY_BEHAVIOUR:      "clientFileFilter_LegacyBehaviour", //nolint:misspell // matches backend feature flag name
-		pkg_utils.FF_FILE_FILTER_DISABLE_GIT_SEMANTICS: "clientFileFilter_DisableGitSemantics",
-	})
-	if err := config.AddKeyDependency(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS, pkg_utils.FF_FILE_FILTER_DISABLE_GIT_SEMANTICS); err != nil {
-		logger.Print("Failed to add dependency for FF_FILE_FILTER_GIT_SEMANTICS:", err)
-	}
-	config.AddDefaultValue(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS, func(c configuration.Configuration, existingValue any) (any, error) {
-		if existingValue != nil {
-			return existingValue, nil
-		}
-		return !c.GetBool(pkg_utils.FF_FILE_FILTER_DISABLE_GIT_SEMANTICS), nil
+		pkg_utils.FF_FILE_FILTER_METACHARACTER_FIX:   "clientFileFilterGitignore_MetaCharFix",
+		pkg_utils.FF_GITIGNORE_RESPECT_TRACKED_FILES: "clientFileFilterGitignore_TrackedFilesRollout",
+		pkg_utils.FF_FILE_FILTER_LEGACY_BEHAVIOUR:    "clientFileFilter_LegacyBehaviour", //nolint:misspell // matches backend feature flag name
+		pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS:       "clientFileFilter_GitSemantics",
 	})
 }
 
