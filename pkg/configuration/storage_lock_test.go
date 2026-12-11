@@ -2,6 +2,7 @@ package configuration_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -105,4 +106,14 @@ func Test_JsonStorage_Lock_CreatesMissingConfigDirectory(t *testing.T) {
 
 	require.NoError(t, err)
 	require.NoError(t, storage.Unlock())
+}
+
+func Test_JsonStorage_Refresh_CreatesNoLockFile(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"key":"value"}`), 0o600))
+
+	require.NoError(t, configuration.NewJsonStorage(path).Refresh(configuration.NewWithOpts(), "key"))
+
+	assert.NoFileExists(t, path+".lock")
 }
