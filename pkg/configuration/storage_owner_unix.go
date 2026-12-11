@@ -17,10 +17,12 @@ func matchOwner(path string, info fs.FileInfo) {
 	}
 }
 
+var chownFile = os.Chown
+
 // setGroup gives the file at path the group gid. A negative gid keeps the group.
 func setGroup(path string, gid int) error {
 	if gid < 0 {
 		return nil
 	}
-	return os.Chown(path, -1, gid)
+	return chownFile(path, -1, gid)
 }

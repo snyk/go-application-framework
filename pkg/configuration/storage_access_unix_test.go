@@ -57,20 +57,43 @@ func Test_JsonStorage_FileMode_Refresh(t *testing.T) {
 }
 
 func Test_JsonStorage_Group(t *testing.T) {
-	gid := groupToSet(t)
-
 	t.Run("new file", func(t *testing.T) {
+		calls := recordChown(t)
 		path := filepath.Join(t.TempDir(), "config.json")
 
-		require.NoError(t, NewJsonStorage(path, withGroup(gid)).Set("key", "value"))
+		require.NoError(t, NewJsonStorage(path, withGroup(42)).Set("key", "value"))
 
-		assert.Equal(t, gid, groupOf(t, path))
+		require.Len(t, *calls, 1)
+		assert.Equal(t, -1, (*calls)[0].uid)
+		assert.Equal(t, 42, (*calls)[0].gid)
 	})
 
 	t.Run("written in place", func(t *testing.T) {
 		refuseRename(t)
+		calls := recordChown(t)
 		path := filepath.Join(t.TempDir(), "config.json")
 		require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+
+		require.NoError(t, NewJsonStorage(path, withGroup(42)).Set("key", "value"))
+
+		assert.Contains(t, *calls, chownCall{path: path, uid: -1, gid: 42})
+	})
+
+	t.Run("default does not change group", func(t *testing.T) {
+		calls := recordChown(t)
+		path := filepath.Join(t.TempDir(), "config.json")
+
+		require.NoError(t, NewJsonStorage(path).Set("key", "value"))
+
+		assert.Empty(t, *calls)
+	})
+
+	t.Run("real chown changes file group", func(t *testing.T) {
+		gid, ok := otherGroup(t)
+		if !ok {
+			t.Skip("the user belongs to no other group")
+		}
+		path := filepath.Join(t.TempDir(), "config.json")
 
 		require.NoError(t, NewJsonStorage(path, withGroup(gid)).Set("key", "value"))
 
@@ -108,6 +131,23 @@ func Test_JsonStorage_Group_NotAllowed(t *testing.T) {
 	})
 }
 
+type chownCall struct {
+	path string
+	uid  int
+	gid  int
+}
+
+func recordChown(t *testing.T) *[]chownCall {
+	t.Helper()
+	var calls []chownCall
+	chownFile = func(path string, uid, gid int) error {
+		calls = append(calls, chownCall{path: path, uid: uid, gid: gid})
+		return nil
+	}
+	t.Cleanup(func() { chownFile = os.Chown })
+	return &calls
+}
+
 func refuseRename(t *testing.T) {
 	t.Helper()
 	renameConfigFile = func(string, string) error { return errRefusedRename }
@@ -130,17 +170,17 @@ func groupOf(t *testing.T, path string) int {
 	return int(stat.Gid)
 }
 
-// groupToSet returns a group of the user, preferring one other than its primary group so that the change is visible.
-func groupToSet(t *testing.T) int {
+// otherGroup returns a group of the user other than its primary group.
+func otherGroup(t *testing.T) (int, bool) {
 	t.Helper()
 	groups, err := os.Getgroups()
 	require.NoError(t, err)
 	for _, gid := range groups {
 		if gid != os.Getgid() {
-			return gid
+			return gid, true
 		}
 	}
-	return os.Getgid()
+	return 0, false
 }
 
 // foreignGroup returns a group the user does not belong to.
