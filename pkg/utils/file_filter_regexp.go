@@ -80,3 +80,23 @@ func globRegexp(glob string) (expr string, negated bool) {
 	}
 	return "^(|.*/)" + expr, negated
 }
+
+// exactGlobPrefix marks a glob that matches only the path it names, not the paths below it. It goes inside
+// gitIgnoreGlobPrefix and outside a "!".
+const exactGlobPrefix = "#exact:"
+
+// cutGlobMark returns glob without its exact mark, and whether it had one.
+func cutGlobMark(glob string) (rest string, exact bool) {
+	return strings.CutPrefix(glob, exactGlobPrefix)
+}
+
+// exactExpr returns the expression of an exact glob: the tail that lets the glob match below the path is
+// replaced by the end of the path. An expression without such a tail is returned unchanged.
+func exactExpr(expr string) string {
+	for _, tail := range []string{"(|/.*)$", "(|.*)$"} {
+		if head, ok := strings.CutSuffix(expr, tail); ok {
+			return head + "$"
+		}
+	}
+	return expr
+}
