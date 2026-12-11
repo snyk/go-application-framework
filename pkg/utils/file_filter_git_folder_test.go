@@ -18,7 +18,7 @@ func TestGetAllFiles_DoesNotEnterGitFolders(t *testing.T) {
 	createFileInPath(t, filepath.Join(root, ".gitignore"), []byte{})
 	createFileInPath(t, filepath.Join(root, "a.git", "x.js"), []byte{})
 
-	fileFilter := NewFileFilter(root, &log.Logger)
+	fileFilter := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})))
 	filesCh := fileFilter.GetAllFiles()
 	got := drainFilteredFiles(t, filesCh)
 
@@ -45,8 +45,9 @@ func TestGetFilteredFiles_NeverReturnsGitFolderFiles(t *testing.T) {
 	}
 
 	globs := []string{"**/.git/**", "!**/.git/**", "!**/config", "!**/HEAD"}
+	gitSemanticsConfig := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
 
-	fileFilter := NewFileFilter(root, &log.Logger)
+	fileFilter := NewFileFilter(root, &log.Logger, gitSemanticsConfig)
 	got := drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), globs))
 
 	expected := []string{
@@ -74,7 +75,7 @@ func TestGetFilteredFiles_NeverReturnsGitFolderFiles(t *testing.T) {
 
 		for _, tt := range tests {
 			t.Run(tt.input, func(t *testing.T) {
-				fileFilter := NewFileFilter(root, &log.Logger)
+				fileFilter := NewFileFilter(root, &log.Logger, gitSemanticsConfig)
 				got := drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel([]string{tt.input}), globs))
 				if tt.kept {
 					assert.Len(t, got, 1)
@@ -92,7 +93,7 @@ func TestGetFilteredFiles_NeverReturnsGitFolderFilesWithAllowlistRules(t *testin
 	createFileInPath(t, filepath.Join(root, "keep.txt"), []byte{})
 	createFileInPath(t, filepath.Join(root, ".git", "keep.txt"), []byte{})
 
-	fileFilter := NewFileFilter(root, &log.Logger)
+	fileFilter := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})))
 	rules, err := fileFilter.GetRules([]string{".gitignore"})
 	require.NoError(t, err)
 
