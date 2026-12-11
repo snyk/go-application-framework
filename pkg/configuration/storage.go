@@ -124,6 +124,16 @@ func withExactNumbers() JsonOption {
 	return func(s *JsonStorage) { s.exactNumbers = true }
 }
 
+// withFileMode sets the mode Set gives the file and Refresh keeps it within. It is 0600 by default.
+func withFileMode(mode fs.FileMode) JsonOption {
+	return func(s *JsonStorage) { s.fileMode = mode.Perm() }
+}
+
+// withGroup makes Set give the file the group gid. It has no effect on Windows.
+func withGroup(gid int) JsonOption {
+	return func(s *JsonStorage) { s.group = gid }
+}
+
 // fileMutexes holds one mutex per absolute, cleaned file path. Set reads and rewrites the whole file, so the writes of all
 // storages of one path are serialized in this process. A symbolic link to the same file, and other processes, need the
 // file lock. The map keeps one entry per path used, which is negligible for a command line tool.
@@ -161,6 +171,10 @@ type JsonStorage struct {
 	blankFileAsEmpty bool
 	// exactNumbers keeps the text of the numbers of the file when a key is written.
 	exactNumbers bool
+	// fileMode is the mode Set gives the file and Refresh keeps it within.
+	fileMode fs.FileMode
+	// group is the group ID Set gives the file, or -1 to keep the group.
+	group int
 
 	fileInterProcessLock *flock.Flock
 	// fileInProcessLock is a semaphore rather than a sync.Mutex so Lock can give up when ctx is done.
@@ -178,6 +192,8 @@ func WithConfiguration(c Configuration) JsonOption {
 func NewJsonStorage(path string, options ...JsonOption) *JsonStorage {
 	storage := &JsonStorage{
 		path:                 path,
+		fileMode:             fileperms.FILEPERM_600,
+		group:                -1,
 		fileInterProcessLock: flock.New(path + ".lock"),
 		fileInProcessLock:    semaphore.NewWeighted(1),
 	}
@@ -252,7 +268,7 @@ func (s *JsonStorage) Set(key string, value any) error {
 	if err != nil {
 		return err
 	}
-	return writeConfigFile(s.path, configJson)
+	return writeConfigFile(s.path, configJson, s.fileMode, s.group)
 }
 
 // decodeConfig decodes a configuration file. With exact numbers, a number keeps its text, and data after the top-level
@@ -275,13 +291,13 @@ func decodeConfig(data []byte, config *map[string]any, exactNumbers bool) error 
 	return nil
 }
 
-// ensureFilePermissions removes non-owner permissions without failing reads if repair fails.
+// ensureFilePermissions removes permissions outside the file mode without failing reads if repair fails.
 func (s *JsonStorage) ensureFilePermissions() {
 	info, err := os.Stat(s.path)
 	if err != nil {
 		return
 	}
-	if mode := info.Mode().Perm() & fileperms.FILEPERM_600; mode != info.Mode().Perm() {
+	if mode := info.Mode().Perm() & s.fileMode; mode != info.Mode().Perm() {
 		_ = os.Chmod(s.path, mode) //nolint:errcheck // Permission repair is best effort when reading.
 	}
 }
@@ -291,7 +307,8 @@ var renameConfigFile = os.Rename
 // writeConfigFile replaces the file in one step, so a crash or a full disk never leaves it truncated.
 // An existing regular file that may not be replaced, such as a bind-mounted file, one in a read-only
 // directory or one another process holds open on Windows, is written in place instead; see canFallBack.
-func writeConfigFile(path string, contents []byte) error {
+// The file is written while only its owner can read it, and gets its group and mode afterwards.
+func writeConfigFile(path string, contents []byte, mode fs.FileMode, gid int) error {
 	path, err := resolveConfigPath(path)
 	if err != nil {
 		return err
@@ -301,7 +318,7 @@ func writeConfigFile(path string, contents []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
 		if canOverwrite && canFallBack(err) {
-			return overwriteConfigFile(path, contents)
+			return overwriteConfigFile(path, contents, mode, gid)
 		}
 		return err
 	}
@@ -321,10 +338,21 @@ func writeConfigFile(path string, contents []byte) error {
 	if canOverwrite {
 		matchOwner(tmp.Name(), existing)
 	}
+	if err = applyAccess(tmp.Name(), mode, gid); err != nil {
+		return err
+	}
 	if err = renameConfigFile(tmp.Name(), path); err != nil && canOverwrite && canFallBack(err) {
-		return overwriteConfigFile(path, contents)
+		return overwriteConfigFile(path, contents, mode, gid)
 	}
 	return err
+}
+
+// applyAccess gives the file at path the group gid, unless it is negative, and then the mode.
+func applyAccess(path string, mode fs.FileMode, gid int) error {
+	if err := setGroup(path, gid); err != nil {
+		return err
+	}
+	return os.Chmod(path, mode)
 }
 
 // maxSymlinkHops is a generous bound; the OS applies its own limit when Set reads the file first.
@@ -372,17 +400,23 @@ func physicalPath(path string) (string, error) {
 	return filepath.Join(parent, name), nil
 }
 
-func overwriteConfigFile(path string, contents []byte) error {
+func overwriteConfigFile(path string, contents []byte, mode fs.FileMode, gid int) error {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, fileperms.FILEPERM_600)
 	if err != nil {
 		return err
 	}
-	// Restrict existing files before truncating or writing credentials.
+	// Restrict existing files, and set their group, before truncating or writing credentials.
 	if err = file.Chmod(fileperms.FILEPERM_600); err == nil {
+		err = setGroup(path, gid)
+	}
+	if err == nil {
 		err = file.Truncate(0)
 	}
 	if err == nil {
 		_, err = file.Write(contents)
+	}
+	if err == nil {
+		err = file.Chmod(mode)
 	}
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
