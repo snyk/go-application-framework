@@ -99,6 +99,7 @@ func remoteRepoUrlDefaultFunc(existingValue interface{}, config configuration.Co
 }
 
 func stripSchemeUrlCredentials(repoUrl string) string {
+	// Gated on "://" so SCP-style remotes (git@host:org/repo.git) keep their user, which NormalizeGitURL needs to recognize them.
 	if strings.Contains(repoUrl, "://") {
 		return git.StripGitCredentials(repoUrl)
 	}
