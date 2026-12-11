@@ -1329,7 +1329,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "/foo/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/foo"},
+			expectedGlobs: []string{"#folder:/tmp/test/foo"},
 		},
 		{
 			name:          "non-root directory pattern",
@@ -1343,7 +1343,14 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "foo/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/**/foo"},
+			expectedGlobs: []string{"#folder:/tmp/test/**/foo"},
+		},
+		{
+			name:          "folder-only rule with a trailing space",
+			rule:          "foo/ ",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#folder:/tmp/test/**/foo"},
 		},
 		{
 			name:          "rule climbing above base matches nothing, as in git",
@@ -1432,7 +1439,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "!src/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "!/tmp/test/**/src"},
+			expectedGlobs: []string{"#folder:!/tmp/test/**/src"},
 		},
 		{
 			name:          "star inside a folder names only one level",
@@ -1467,14 +1474,14 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "foo/**/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"#exact:/tmp/test/foo/*/**"},
+			expectedGlobs: []string{"#folder:/tmp/test/foo/*/**"},
 		},
 		{
 			name:          "!foo/**/ with trailing slash re-includes like !foo/**",
 			rule:          "!foo/**/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"#exact:!/tmp/test/foo/*/**"},
+			expectedGlobs: []string{"#folder:!/tmp/test/foo/*/**"},
 		},
 		{
 			name:          "doc/frotz with an inner slash anchors to its rule file folder",
@@ -1502,7 +1509,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "doc/frotz/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"#exact:/tmp/test/doc/frotz"},
+			expectedGlobs: []string{"#folder:/tmp/test/doc/frotz"},
 		},
 		{
 			name:          "rule without an inner slash floats to any depth",
@@ -1523,7 +1530,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "foo/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"#exact:/tmp/test/**/foo"},
+			expectedGlobs: []string{"#folder:/tmp/test/**/foo"},
 		},
 		{
 			name:          "rule with a dot-dot segment matches nothing, as in git",

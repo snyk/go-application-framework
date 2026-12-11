@@ -129,6 +129,9 @@ func TestScopedMatcher_MatchesReferenceForGeneratedGlobs(t *testing.T) {
 				if exact {
 					glob = exactGlobPrefix + glob
 				}
+				if strings.HasPrefix(glob, exactGlobPrefix) && r.IntN(2) == 0 {
+					glob = folderGlobPrefix + strings.TrimPrefix(glob, exactGlobPrefix)
+				}
 				globs = append(globs, glob)
 			}
 		}
@@ -144,8 +147,9 @@ func TestScopedMatcher_MatchesReferenceForGeneratedGlobs(t *testing.T) {
 				parts = append(parts, strings.Trim(pick(names), "/*?[]!"))
 			}
 			path := strings.Join(parts, "/")
-			want := reference(path)
+			want := reference(path, false)
 			require.Equal(t, want, actual.MatchesPath(path), "path %q, globs %q", path, globs)
+			require.Equal(t, reference(path, true), actual.MatchesFolder(path), "folder %q, globs %q", path, globs)
 			if want {
 				matched++
 			}
@@ -183,7 +187,7 @@ func TestScopedMatcher_MatchesEdgeGlobs(t *testing.T) {
 			scoped := newScopedMatcher(globs)
 			reference := referenceMatcher(globs)
 			for _, path := range referencePaths {
-				assert.Equal(t, reference(path), scoped.MatchesPath(path), "path %q, globs %q", path, globs)
+				assert.Equal(t, reference(path, false), scoped.MatchesPath(path), "path %q, globs %q", path, globs)
 			}
 		}
 	}
@@ -240,7 +244,7 @@ func TestScopedMatcher_MatchesGoGitignoreGolden(t *testing.T) {
 		for _, path := range golden.Paths {
 			want := slices.Contains(tc.Ignored, path)
 			assert.Equal(t, want, scoped.MatchesPath(path), "scoped matcher, path %q, globs %q", path, tc.Globs)
-			assert.Equal(t, want, reference(path), "reference matcher, path %q, globs %q", path, tc.Globs)
+			assert.Equal(t, want, reference(path, false), "reference matcher, path %q, globs %q", path, tc.Globs)
 		}
 	}
 }
@@ -326,6 +330,50 @@ func TestScopedMatcher_MatchesExactGlobsOnlyTheNamedPath(t *testing.T) {
 			}
 			for _, path := range tc.kept {
 				assert.False(t, matcher.MatchesPath(path), "path %q should be kept", path)
+			}
+		})
+	}
+}
+
+func TestScopedMatcher_MatchesFolderOnlyGlobsForFoldersOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		globs         []string
+		fileKept      []string
+		folderKept    []string
+		folderIgnored []string
+	}{
+		{
+			name:          "unanchored name",
+			globs:         []string{"#folder:foo"},
+			folderIgnored: []string{"foo", "a/foo"},
+			folderKept:    []string{"foo/a", "foobar"},
+			fileKept:      []string{"foo", "a/foo"},
+		},
+		{
+			name:          "negated folder re-includes the folder",
+			globs:         []string{"#folder:/repo/**", "#folder:!/repo/a"},
+			folderIgnored: []string{"/repo/b"},
+			folderKept:    []string{"/repo/a"},
+			fileKept:      []string{"/repo/a/x", "/repo/b/x"},
+		},
+		{
+			name:       "gitignore prefix outside the mark makes a comment",
+			globs:      []string{"#gitignore:#folder:foo"},
+			folderKept: []string{"foo", "a/foo"},
+			fileKept:   []string{"foo", "a/foo"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			matcher := newScopedMatcher(tc.globs)
+			for _, path := range tc.folderIgnored {
+				assert.True(t, matcher.MatchesFolder(path), "folder %q should be ignored", path)
+			}
+			for _, path := range tc.folderKept {
+				assert.False(t, matcher.MatchesFolder(path), "folder %q should be kept", path)
+			}
+			for _, path := range tc.fileKept {
+				assert.False(t, matcher.MatchesPath(path), "file %q should be kept", path)
 			}
 		})
 	}

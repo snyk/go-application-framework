@@ -7,7 +7,7 @@ import (
 
 // ruleMarkPrefixes lists the private marks GetRules keeps out of its output. Add a new mark here and
 // splitRuleMark strips it and restore puts it back.
-var ruleMarkPrefixes = []string{exactGlobPrefix}
+var ruleMarkPrefixes = []string{exactGlobPrefix, folderGlobPrefix}
 
 // ruleMarkStore keeps the marks of the globs GetRules returned, so that GetFilteredFiles can apply them to
 // the same globs. Marks are keyed by glob string, so call order and duplicates do not matter. The map only grows
@@ -50,6 +50,8 @@ func (s *ruleMarkStore) restore(globs []string) []string {
 }
 
 // splitRuleMark returns glob without its mark and the mark it had. An outer gitignore prefix stays on the plain glob.
+// A folder-only glob gets a trailing "/", which a plain gitignore matcher reads as folders only. An exact glob never
+// ends in "/" (see exactRuleGlobs), so the "/" keeps the two twins of one rule apart.
 func splitRuleMark(glob string) (plain, mark string) {
 	outer, inner := "", glob
 	if rest, ok := strings.CutPrefix(glob, gitIgnoreGlobPrefix); ok {
@@ -57,13 +59,17 @@ func splitRuleMark(glob string) (plain, mark string) {
 	}
 	for _, prefix := range ruleMarkPrefixes {
 		if rest, ok := strings.CutPrefix(inner, prefix); ok {
+			if prefix == folderGlobPrefix {
+				rest += "/"
+			}
 			return outer + rest, prefix
 		}
 	}
 	return glob, ""
 }
 
-// withRuleMark is the inverse of splitRuleMark: the mark goes inside an outer gitignore prefix.
+// withRuleMark is the inverse of splitRuleMark: the mark goes inside an outer gitignore prefix. A folder-only
+// glob loses the trailing "/" that splitRuleMark added.
 func withRuleMark(plain, mark string) string {
 	if mark == "" {
 		return plain
@@ -71,6 +77,13 @@ func withRuleMark(plain, mark string) string {
 	outer, inner := "", plain
 	if rest, ok := strings.CutPrefix(plain, gitIgnoreGlobPrefix); ok {
 		outer, inner = gitIgnoreGlobPrefix, rest
+	}
+	if mark == folderGlobPrefix {
+		trimmed, ok := strings.CutSuffix(inner, "/")
+		if !ok {
+			return plain
+		}
+		inner = trimmed
 	}
 	return outer + mark + inner
 }
