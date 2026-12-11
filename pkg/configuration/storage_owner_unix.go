@@ -16,3 +16,11 @@ func matchOwner(path string, info fs.FileInfo) {
 		_ = os.Chown(path, int(stat.Uid), int(stat.Gid)) //nolint:errcheck // Keeping the owner is best effort.
 	}
 }
+
+// setGroup gives the file at path the group gid. A negative gid keeps the group.
+func setGroup(path string, gid int) error {
+	if gid < 0 {
+		return nil
+	}
+	return os.Chown(path, -1, gid)
+}
