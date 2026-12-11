@@ -2,6 +2,7 @@ package configuration
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -49,6 +50,15 @@ type Configuration interface {
 	Set(key string, value interface{})
 	Get(key string) interface{}
 	Unset(key string)
+	// SetWithError writes value to the storage under its lock, then sets it in memory. Unlike Set, it writes the
+	// storage even for a key not marked by PersistInStorage, returns storage errors, leaves memory unchanged on
+	// failure and returns ErrNoStorage without a storage.
+	// It must not be called while holding the storage lock, which is not re-entrant.
+	SetWithError(ctx context.Context, key string, value interface{}) error
+	// UnsetWithError deletes key and its alternative keys from the storage under its lock, then from memory.
+	// Unlike Unset, it does not mark the keys for PersistInStorage, returns storage errors, leaves memory
+	// unchanged on failure and returns ErrNoStorage without a storage. It must not be called while holding the storage lock, which is not re-entrant.
+	UnsetWithError(ctx context.Context, key string) error
 	IsSet(key string) bool
 	GetString(key string) string
 	GetStringWithError(key string) (string, error)
@@ -805,6 +815,47 @@ func (ev *extendedViper) Unset(key string) {
 		ev.PersistInStorage(otherKey)
 		ev.Set(otherKey, keyDeleted)
 	}
+}
+
+// SetWithError implements Configuration.SetWithError.
+//
+// TEMPORARY: IT WRITES THE STORAGE WHATEVER PersistInStorage SAYS. FOLLOW PersistInStorage LIKE Set ONCE NO
+// CALLER HIDES A STORED VALUE WITH A MEMORY-ONLY Set.
+func (ev *extendedViper) SetWithError(ctx context.Context, key string, value interface{}) error {
+	return ev.persistThenApply(ctx, []string{key}, value)
+}
+
+// UnsetWithError implements Configuration.UnsetWithError.
+//
+// TEMPORARY: IT WRITES THE STORAGE WHATEVER PersistInStorage SAYS AND DOES NOT MARK THE KEYS PERSISTED. FOLLOW
+// PersistInStorage LIKE Unset ONCE NO CALLER HIDES A STORED VALUE WITH A MEMORY-ONLY Set.
+func (ev *extendedViper) UnsetWithError(ctx context.Context, key string) error {
+	return ev.persistThenApply(ctx, append([]string{key}, ev.GetAlternativeKeys(key)...), keyDeleted)
+}
+
+func (ev *extendedViper) persistThenApply(ctx context.Context, keys []string, value interface{}) error {
+	storage := ev.GetStorage()
+	if !hasStorage(storage) {
+		return ErrNoStorage
+	}
+	if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
+		return fmt.Errorf("failed locking the configuration storage: %w", err)
+	}
+	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
+
+	for _, key := range keys {
+		if err := storage.Set(key, value); err != nil {
+			return err
+		}
+	}
+
+	ev.mutex.Lock()
+	defer ev.mutex.Unlock()
+	for _, key := range keys {
+		ev.viper.Set(key, value)
+		ev.clearCache(key)
+	}
+	return nil
 }
 
 // Get returns a configuration value.
