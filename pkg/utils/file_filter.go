@@ -26,9 +26,10 @@ import (
 )
 
 const (
-	FF_FILE_FILTER_METACHARACTER_FIX   string = "internal_snyk_file_filter_metacharacter_fix_enabled"   // FF_FILE_FILTER_METACHARACTER_FIX (boolean) enables the fix for ignore rules and paths containing regex metacharacters
-	FF_GITIGNORE_RESPECT_TRACKED_FILES string = "internal_snyk_gitignore_respect_tracked_files_enabled" // FF_GITIGNORE_RESPECT_TRACKED_FILES (boolean) enables tracked-file-aware .gitignore filtering (CLI-1411)
-	FF_FILE_FILTER_GIT_SEMANTICS       string = "internal_snyk_file_filter_git_semantics_enabled"       // FF_FILE_FILTER_GIT_SEMANTICS (boolean, on unless set to false) makes the file filter skip .git folders and keeps negations from re-including files inside excluded folders, as git does
+	FF_FILE_FILTER_METACHARACTER_FIX     string = "internal_snyk_file_filter_metacharacter_fix_enabled"     // FF_FILE_FILTER_METACHARACTER_FIX (boolean) enables the fix for ignore rules and paths containing regex metacharacters
+	FF_GITIGNORE_RESPECT_TRACKED_FILES   string = "internal_snyk_gitignore_respect_tracked_files_enabled"   // FF_GITIGNORE_RESPECT_TRACKED_FILES (boolean) enables tracked-file-aware .gitignore filtering (CLI-1411)
+	FF_FILE_FILTER_GIT_SEMANTICS         string = "internal_snyk_file_filter_git_semantics_enabled"         // FF_FILE_FILTER_GIT_SEMANTICS (boolean, on unless set to false) makes the file filter skip .git folders and keeps negations from re-including files inside excluded folders, as git does
+	FF_FILE_FILTER_DISABLE_GIT_SEMANTICS string = "internal_snyk_file_filter_disable_git_semantics_enabled" // FF_FILE_FILTER_DISABLE_GIT_SEMANTICS (boolean) disables git semantics when FF_FILE_FILTER_GIT_SEMANTICS is not explicitly set
 	//nolint:misspell // matches backend feature flag name
 	// FF_FILE_FILTER_LEGACY_BEHAVIOUR restores the file filter's pre-CLI-1792 symlink handling (symlinks returned and not filtered).
 	FF_FILE_FILTER_LEGACY_BEHAVIOUR string = "internal_snyk_file_filter_legacy_behaviour_enabled" //nolint:misspell // matches backend feature flag name
@@ -179,18 +180,18 @@ func (fw *FileFilter) metricVariant() string {
 	return variant
 }
 
-// gitSemantics reports FF_FILE_FILTER_GIT_SEMANTICS, which is on unless the configuration sets it. A configuration
-// that skipped the default functions, like the one NewFileFilter creates, has no value and does not read environment
-// variables, so there the flag can only be turned off by setting the key explicitly.
+// gitSemantics reports FF_FILE_FILTER_GIT_SEMANTICS, which is on unless the configuration sets it to false
+// or sets FF_FILE_FILTER_DISABLE_GIT_SEMANTICS to true. A configuration that skipped the default functions,
+// like the one NewFileFilter creates, has no value and does not read environment variables, so there the flag
+// can only be turned off by setting a key explicitly.
 func (fw *FileFilter) gitSemantics() bool {
-	v := fw.config.Get(FF_FILE_FILTER_GIT_SEMANTICS)
-	if v == nil {
-		return true
+	if v := fw.config.Get(FF_FILE_FILTER_GIT_SEMANTICS); v != nil {
+		if b, ok := v.(bool); ok {
+			return b
+		}
+		return fw.config.GetBool(FF_FILE_FILTER_GIT_SEMANTICS)
 	}
-	if b, ok := v.(bool); ok {
-		return b
-	}
-	return fw.config.GetBool(FF_FILE_FILTER_GIT_SEMANTICS)
+	return !fw.config.GetBool(FF_FILE_FILTER_DISABLE_GIT_SEMANTICS)
 }
 
 func (fw *FileFilter) legacyBehaviour() bool {
