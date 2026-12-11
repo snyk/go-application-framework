@@ -845,7 +845,7 @@ func (ev *extendedViper) persistThenApply(ctx context.Context, keys []string, va
 
 	for _, key := range keys {
 		if err := storage.Set(key, value); err != nil {
-			return fmt.Errorf("failed writing %s to the configuration storage: %w", key, err)
+			return err
 		}
 	}
 

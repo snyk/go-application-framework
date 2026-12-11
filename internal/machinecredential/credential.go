@@ -167,10 +167,6 @@ func SecretTerms(config configuration.Configuration) []string {
 // config so that its in-memory value matches the file. A missing file is usable and holds no credential.
 func CheckStorage(ctx context.Context, config configuration.Configuration) error {
 	if err := configuration.CheckStorage(ctx, config); err != nil {
-		// configuration.CheckStorage does not wrap a lock deadline, so the deadline is read from ctx.
-		if ctxErr := ctx.Err(); errors.Is(ctxErr, context.DeadlineExceeded) && config.GetStorage() != nil {
-			return fmt.Errorf("the configuration storage is busy: %v", ctxErr) //nolint:errorlint // a host maps a wrapped context.DeadlineExceeded to its own exit code
-		}
 		return err
 	}
 	storage := config.GetStorage()

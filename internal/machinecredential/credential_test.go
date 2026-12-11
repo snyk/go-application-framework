@@ -182,7 +182,7 @@ func TestCheckStorage_ReportsAnUnwritableStorage(t *testing.T) {
 	require.ErrorIs(t, err, writeErr)
 }
 
-func TestCheckStorage_ReportsABusyStorageAtTheDeadlineWithoutWrappingIt(t *testing.T) {
+func TestCheckStorage_ReportsALockHeldPastTheDeadlineWithoutWrappingIt(t *testing.T) {
 	config := fileBackedConfig(t)()
 	holder := configuration.NewJsonStorage(configFilePath(t))
 	require.NoError(t, holder.Lock(t.Context(), time.Millisecond))
@@ -192,7 +192,7 @@ func TestCheckStorage_ReportsABusyStorageAtTheDeadlineWithoutWrappingIt(t *testi
 
 	err := machinecredential.CheckStorage(ctx, config)
 
-	assert.EqualError(t, err, "the configuration storage is busy: context deadline exceeded")
+	assert.EqualError(t, err, "the configuration storage cannot be locked: context deadline exceeded")
 	assert.NotErrorIs(t, err, context.DeadlineExceeded, "a host maps a wrapped context.DeadlineExceeded to its own exit code")
 }
 
@@ -453,4 +453,16 @@ func isolateConfigHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+}
+
+func TestSaveAndClear_ReportAFailedWriteWithTheirOwnMessage(t *testing.T) {
+	storage := mocks.NewMockStorage(gomock.NewController(t))
+	config := configuration.NewWithOpts()
+	config.SetStorage(storage)
+	storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil).Times(2)
+	storage.EXPECT().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, gomock.Any()).Return(errors.New("disk full")).Times(2)
+	storage.EXPECT().Unlock().Return(nil).Times(2)
+
+	assert.EqualError(t, machinecredential.Save(t.Context(), config, newCredential(t)), "failed storing machine credential: disk full")
+	assert.EqualError(t, machinecredential.Clear(t.Context(), config), "failed removing the machine credential: disk full")
 }
