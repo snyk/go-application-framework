@@ -17,6 +17,7 @@ func Init(engine workflow.Engine) error {
 		InitWhoAmIWorkflow,
 		InitAuth,
 		InitMachineEnrollWorkflow,
+		InitAuthEnrollOIDCWorkflow,
 		InitReportAnalyticsWorkflow,
 		InitConfigWorkflow,
 		InitDataTransformationWorkflow,

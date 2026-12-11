@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/user"
 	"regexp"
 	"slices"
@@ -33,6 +34,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/oidctoken"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
@@ -207,6 +209,14 @@ func secretsFromConfig(config configuration.Configuration) []string {
 	}
 	if fleetKey := config.GetString(machinecredential.CONFIG_KEY_FLEET_KEY); len(fleetKey) >= minDeviceTokenTermLength {
 		secrets = append(secrets, fleetKey)
+	}
+	if token := config.GetString(machinecredential.CONFIG_KEY_OIDC_TOKEN); len(token) >= minDeviceTokenTermLength {
+		secrets = append(secrets, token)
+	}
+	for _, name := range append([]string{"SNYK_OIDC_TOKEN"}, oidctoken.EnvironmentVariables...) {
+		if value := os.Getenv(name); len(value) >= minDeviceTokenTermLength {
+			secrets = append(secrets, value)
+		}
 	}
 	secrets = append(secrets, machinecredential.SecretTerms(config)...)
 	if token, err := auth.GetOAuthToken(config); err == nil && token != nil {

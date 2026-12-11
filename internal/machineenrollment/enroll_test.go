@@ -522,3 +522,97 @@ func TestEnrollReportsAnUnknownOutcomeWhenTheSocketWriteFails(t *testing.T) {
 
 	require.ErrorIs(t, err, machineenrollment.ErrOutcomeUnknown)
 }
+
+func TestEnrollmentURL(t *testing.T) {
+	assert.Equal(t, "https://api.example.com/hidden/machines/enrollments", machineenrollment.EnrollmentURL("https://api.example.com"))
+}
+
+func TestEnrollWithOIDC(t *testing.T) {
+	srv := fakeapi.NewServer(t)
+	oidcToken := fakeapi.OIDCToken(srv.EnrollmentURL(), map[string]any{"sub": "repo:example/app"})
+
+	e, err := machineenrollment.EnrollWithOIDC(context.Background(), http.DefaultClient, srv.URL, "  "+oidcToken+"\n", time.Now())
+	require.NoError(t, err)
+
+	assert.NotEmpty(t, e.ClientID)
+	assert.NotEmpty(t, e.MachineID)
+	require.NotNil(t, e.Key)
+	assert.True(t, e.Key.PublicKey.Equal(srv.ClientKey(e.ClientID)), "the client is bound to the returned key")
+	require.Len(t, srv.OIDCClaims(), 1)
+	assert.Equal(t, "repo:example/app", srv.OIDCClaims()[0]["sub"])
+}
+
+func TestEnrollWithOIDCRequestShape(t *testing.T) {
+	var got map[string]any
+	var query string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		assert.Equal(t, "/hidden/machines/enrollments", r.URL.Path)
+		assert.Equal(t, "application/vnd.api+json", r.Header.Get("Content-Type"))
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	defer ts.Close()
+
+	_, err := machineenrollment.EnrollWithOIDC(context.Background(), ts.Client(), ts.URL, "header.claims.signature", time.Now())
+
+	require.Error(t, err)
+	assert.Equal(t, "version=2024-10-15", query)
+	data, _ := got["data"].(map[string]any) //nolint:errcheck // asserted below
+	assert.Equal(t, "machine_enrollment", data["type"])
+	attributes, _ := data["attributes"].(map[string]any) //nolint:errcheck // asserted below
+	assert.Len(t, attributes, 3, "no other attribute is sent")
+	assert.Equal(t, "oidc", attributes["method"])
+	assert.Equal(t, "header.claims.signature", attributes["authorization"])
+	assertion, _ := attributes["assertion"].(string) //nolint:errcheck // an empty assertion fails the decoding
+	_, claims := fakeapi.DecodeJWT(t, assertion)
+	assert.Equal(t, ts.URL+"/hidden/machines/enrollments", claims["aud"], "the assertion is addressed to the enrollment URL")
+}
+
+func TestEnrollWithOIDCRejectsAnEmptyToken(t *testing.T) {
+	_, err := machineenrollment.EnrollWithOIDC(context.Background(), http.DefaultClient, "https://api.example.com", " \n", time.Now())
+	assert.ErrorIs(t, err, machineenrollment.ErrEmptyOIDCToken)
+}
+
+func TestEnrollWithOIDCErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status   int
+		code     string
+		sentinel error
+	}{
+		"token rejected":       {status: http.StatusUnauthorized},
+		"no policy matches":    {status: http.StatusForbidden, code: machineenrollment.CodeOIDCNotTrusted, sentinel: machineenrollment.ErrOIDCNotTrusted},
+		"machine deprovisoned": {status: http.StatusForbidden, code: machineenrollment.CodeMachineDeprovisioned, sentinel: machineenrollment.ErrMachineDeprovisioned},
+		"key already enrolled": {status: http.StatusConflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := fakeapi.NewServer(t)
+			srv.FailOIDC(tc.status, tc.code)
+
+			_, err := machineenrollment.EnrollWithOIDC(context.Background(), http.DefaultClient, srv.URL, fakeapi.OIDCToken(srv.EnrollmentURL(), nil), time.Now())
+
+			var enrollmentErr *machineenrollment.EnrollmentError
+			require.ErrorAs(t, err, &enrollmentErr)
+			assert.Equal(t, tc.status, enrollmentErr.Status)
+			assert.Equal(t, tc.code, enrollmentErr.Code)
+			if tc.sentinel != nil {
+				assert.ErrorIs(t, err, tc.sentinel)
+			}
+		})
+	}
+}
+
+func TestEnrollWithOIDCWrongAudienceIsRejected(t *testing.T) {
+	srv := fakeapi.NewServer(t)
+
+	_, err := machineenrollment.EnrollWithOIDC(context.Background(), http.DefaultClient, srv.URL, fakeapi.OIDCToken("https://other.example.com", nil), time.Now())
+
+	var enrollmentErr *machineenrollment.EnrollmentError
+	require.ErrorAs(t, err, &enrollmentErr)
+	assert.Equal(t, http.StatusUnauthorized, enrollmentErr.Status)
+}
+
+func TestOIDCNotTrustedErrorSaysWhatToDo(t *testing.T) {
+	err := &machineenrollment.EnrollmentError{Status: http.StatusForbidden, Code: machineenrollment.CodeOIDCNotTrusted}
+	assert.Contains(t, err.Error(), "trust policy")
+}
