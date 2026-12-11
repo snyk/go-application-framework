@@ -27,7 +27,7 @@ func WithClientAssertionProvider(clientID string, p ClientAssertionProvider) OAu
 	}
 }
 
-// WithMachineIdentity configures the authenticator to authenticate as the enrolled machine identity.
-func WithMachineIdentity(identity machinecredential.Identity) OAuth2AuthenticatorOption {
+// WithClientIdentity authenticates as identity.ClientID with client assertions signed by identity.Signer.
+func WithClientIdentity(identity machinecredential.Identity) OAuth2AuthenticatorOption {
 	return WithClientAssertionProvider(identity.ClientID, identity.Signer)
 }

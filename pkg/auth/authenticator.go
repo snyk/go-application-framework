@@ -84,7 +84,7 @@ func newOAuth2AuthenticatorForStoredCredential(config configuration.Configuratio
 	identity, err := machinecredential.LoadIdentity(config)
 	switch {
 	case err == nil:
-		opts = append(opts, WithMachineIdentity(identity))
+		opts = append(opts, WithClientIdentity(identity))
 	case !errors.Is(err, machinecredential.ErrNotEnrolled):
 		return nil, &machinecredential.AuthenticationError{Err: fmt.Errorf("machine authentication failed, the stored machine credential cannot be used: %w", err)}
 	}
