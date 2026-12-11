@@ -107,7 +107,7 @@ func TestScopedMatcher_MatchesExpectedPaths(t *testing.T) {
 
 func TestScopedMatcher_MatchesReferenceForGeneratedGlobs(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
-	names := []string{"a", "b", "ab", "bin", "foo", "x.txt", "a(b)", "a+b", "c d", "*.txt", "?", "[ab]", "**", "a/b", "foo/**", "foo/*/**", "**/foo", "a|b", "a/{0}b", "a#$~", "a\nb"}
+	names := []string{"a", "b", "ab", "bin", "foo", "x.txt", "a(b)", "a+b", "c d", "*.txt", "?", "[ab]", "**", "a/b", "foo/**", "foo/*/**", "doc/frotz", "a/**/b.txt", "**/foo", "a|b", "a/{0}b", "a#$~", "a\nb"}
 	bases := []string{".", "/repo", "/repo/a", "repo/a", " a", "a ", "/r(x)", "/r+x", "//srv/share"}
 	pick := func(s []string) string { return s[r.IntN(len(s))] }
 
