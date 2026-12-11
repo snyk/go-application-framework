@@ -482,21 +482,32 @@ func scrub(p []byte, scrubDict ScrubbingDict, jsonAware bool) []byte {
 // in both cases it's a slice of a larger bare token, and no amount of quoting keeps that valid, so
 // the occurrence is left alone rather than corrupting the token.
 //
-// Exported for reuse by pkg/analytics's SanitizeStaticValues, which has the same corruption risk.
+// Exported for reuse by callers that redact static terms from JSON; pkg/analytics restricts this to
+// string contents via RedactStaticTermInStrings.
 func RedactStaticTerm(s, term, replacement string) string {
 	return redactTerm(s, term, replacement, false)
 }
 
+// RedactStaticTermInStrings is RedactStaticTerm limited to the text of JSON strings: an occurrence
+// outside a quoted string, such as a bare number, true, false or null, is left untouched instead of
+// being replaced, so the replacement never changes a value's JSON type. Occurrences inside strings are
+// replaced exactly as RedactStaticTerm replaces them. Like RedactStaticTerm, it treats bare positions
+// as JSON only when s is valid JSON, so callers should check that first.
+func RedactStaticTermInStrings(s, term, replacement string) string {
+	return redact(s, term, replacement, false, true, true)
+}
+
 func redactTerm(s, term, replacement string, wholeWord bool) string {
-	return redact(s, term, replacement, wholeWord, true)
+	return redact(s, term, replacement, wholeWord, true, false)
 }
 
 func redactWholeWord(s, term, replacement string) string {
-	return redact(s, term, replacement, true, false)
+	return redact(s, term, replacement, true, false, false)
 }
 
-// redact optionally enforces whole-word matching and JSON-safe replacements.
-func redact(s, term, replacement string, wholeWord, jsonAware bool) string {
+// redact optionally enforces whole-word matching and JSON-safe replacements. When stringsOnly is set
+// (only with jsonAware), occurrences outside a quoted JSON string are left untouched.
+func redact(s, term, replacement string, wholeWord, jsonAware, stringsOnly bool) string {
 	if term == "" {
 		return s
 	}
@@ -529,6 +540,8 @@ func redact(s, term, replacement string, wholeWord, jsonAware bool) string {
 		quoted := qs.inQuotes
 		builder.WriteString(s[end:start])
 		switch {
+		case !quoted && stringsOnly:
+			builder.WriteString(s[start:matchEnd])
 		case !quoted && isFusedToAdjacentBareTokenChar(s, start, matchEnd):
 			builder.WriteString(s[start:matchEnd])
 		case !quoted && isBareJSONValueSpan(s, start, matchEnd):

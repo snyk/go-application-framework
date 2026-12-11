@@ -537,6 +537,44 @@ func Test_InstrumentationCollector(t *testing.T) {
 	})
 }
 
+// Test_GetV2InstrumentationObject_KeepsBareJSONScalarsWhenUsernameMatches is the v2 public-path
+// acceptance check: an extension scalar (number or bool) equal to the current user's
+// name or home segment must keep its JSON type, while the same text inside a string is still redacted.
+func Test_GetV2InstrumentationObject_KeepsBareJSONScalarsWhenUsernameMatches(t *testing.T) {
+	orig := currentUser
+	t.Cleanup(func() { currentUser = orig })
+
+	t.Run("numeric username", func(t *testing.T) {
+		currentUser = func() (*user.User, error) {
+			return &user.User{Username: "2", HomeDir: "/home/2"}, nil
+		}
+		ic := setupBaseCollector(t)
+		ic.AddExtension("exitcode", 2)
+		ic.AddExtension("d", []int{2, 3})
+		ic.AddExtension("note", "exit 2")
+
+		actual, err := GetV2InstrumentationObject(ic)
+		require.NoError(t, err)
+		ext := *actual.Data.Attributes.Interaction.Extension
+		assert.Equal(t, float64(2), ext["exitcode"])
+		assert.Equal(t, []any{float64(2), float64(3)}, ext["d"])
+		assert.Equal(t, "exit ***", ext["note"])
+	})
+
+	t.Run("boolean username", func(t *testing.T) {
+		currentUser = func() (*user.User, error) {
+			return &user.User{Username: "true", HomeDir: "/home/true"}, nil
+		}
+		ic := setupBaseCollector(t)
+		ic.AddExtension("c", true)
+
+		actual, err := GetV2InstrumentationObject(ic)
+		require.NoError(t, err)
+		ext := *actual.Data.Attributes.Interaction.Extension
+		assert.Equal(t, true, ext["c"])
+	})
+}
+
 func setupBaseCollector(t *testing.T) InstrumentationCollector {
 	t.Helper()
 
