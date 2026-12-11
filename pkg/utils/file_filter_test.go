@@ -110,6 +110,12 @@ func TestFileFilter_GitSemanticsIsOnByDefault(t *testing.T) {
 		fw := NewFileFilterFromConfig(t.TempDir(), &log.Logger, config)
 		assert.False(t, fw.gitSemantics())
 	})
+
+	t.Run("disable flag turns gitSemantics off unless explicitly overridden", func(t *testing.T) {
+		dir := t.TempDir()
+		assert.False(t, NewFileFilterFromConfig(dir, &log.Logger, newTestConfig(map[string]bool{FF_FILE_FILTER_DISABLE_GIT_SEMANTICS: true})).gitSemantics())
+		assert.True(t, NewFileFilterFromConfig(dir, &log.Logger, newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true, FF_FILE_FILTER_DISABLE_GIT_SEMANTICS: true})).gitSemantics())
+	})
 }
 
 func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
