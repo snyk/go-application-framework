@@ -54,9 +54,9 @@ func (*EmptyStorage) Unlock() error {
 
 const (
 	// Nothing is stored under storageCheckKey, so deleting it rewrites the file unchanged.
-	storageCheckKey        = "storage-check"
-	storageCheckTimeout    = 10 * time.Second
-	storageCheckRetryDelay = 100 * time.Millisecond
+	storageCheckKey       = "storage-check"
+	storageCheckTimeout   = 10 * time.Second
+	storageLockRetryDelay = 100 * time.Millisecond
 )
 
 var (
@@ -73,7 +73,7 @@ var (
 // context.DeadlineExceeded.
 func CheckStorage(ctx context.Context, config Configuration) error {
 	storage := config.GetStorage()
-	if _, empty := storage.(*EmptyStorage); storage == nil || empty {
+	if !hasStorage(storage) {
 		if ev, ok := config.(*extendedViper); ok && storage == nil && ev.loadErr != nil {
 			return ev.loadErr
 		}
@@ -83,10 +83,15 @@ func CheckStorage(ctx context.Context, config Configuration) error {
 	return lockAndWrite(ctx, storage)
 }
 
+func hasStorage(storage Storage) bool {
+	_, empty := storage.(*EmptyStorage)
+	return storage != nil && !empty
+}
+
 func lockAndWrite(ctx context.Context, storage Storage) error {
 	ctx, cancel := context.WithTimeout(ctx, storageCheckTimeout)
 	defer cancel()
-	if err := storage.Lock(ctx, storageCheckRetryDelay); err != nil {
+	if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
 		const msg = "the configuration storage cannot be locked"
 		switch {
 		case errors.Is(err, context.Canceled):

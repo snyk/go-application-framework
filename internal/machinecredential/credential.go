@@ -11,13 +11,15 @@ import (
 	"fmt"
 	"io/fs"
 	"strings"
-	"time"
 
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
 // CONFIG_KEY_MACHINE_IDENTITY_STORAGE holds the JSON encoded credential of the enrolled machine.
+//
+// TEMPORARY: THE KEY IS NOT PERSISTED, BECAUSE THE LOGIN HIDES THE CREDENTIAL WITH A MEMORY-ONLY Set TO "".
+// PERSIST IT, AND DELETE THIS NOTE, ONCE THE LOGIN STOPS DOING SO.
 const CONFIG_KEY_MACHINE_IDENTITY_STORAGE = "INTERNAL_MACHINE_IDENTITY_STORAGE"
 
 // CONFIG_KEY_DEVICE_TOKEN is the configuration key of the single-use device token that machine.enroll
@@ -32,8 +34,6 @@ const CONFIG_KEY_FLEET_KEY = "fleet-key"
 // minSecretTermLength is the shortest value redacted from logs; anything shorter would also redact
 // unrelated text.
 const minSecretTermLength = 16
-
-const storageLockRetryDelay = 100 * time.Millisecond
 
 // ErrNotEnrolled is returned by Load when no credential is stored.
 var ErrNotEnrolled = errors.New("this machine is not enrolled")
@@ -60,30 +60,19 @@ type storedCredential struct {
 	PrivateKeyPEM string `json:"private_key_pem"`
 }
 
-// Save persists credential as a single configuration value. It writes through the storage
-// directly, because Configuration.Set drops storage errors, and only then updates the in-memory view.
+// Save persists credential as a single configuration value, then updates the in-memory view.
 func Save(ctx context.Context, config configuration.Configuration, credential Credential) error {
 	value, err := encode(credential)
 	if err != nil {
 		return err
 	}
-
-	storage := config.GetStorage()
-	if storage == nil {
+	err = config.SetWithError(ctx, CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
+	switch {
+	case errors.Is(err, configuration.ErrNoStorage):
 		return errNoStorage
-	}
-	// The lock only excludes other lock holders (token refresh, Save); other persisted writes take
-	// an in-process mutex only.
-	if err = storage.Lock(ctx, storageLockRetryDelay); err != nil {
-		return fmt.Errorf("failed locking the configuration storage: %w", err)
-	}
-	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
-
-	if err = storage.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value); err != nil {
+	case err != nil:
 		return fmt.Errorf("failed storing machine credential: %w", err)
 	}
-	// The key is deliberately not marked persisted: Set would then write the storage again, unlocked.
-	config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
 	return nil
 }
 
@@ -177,23 +166,16 @@ func SecretTerms(config configuration.Configuration) []string {
 // CheckStorage returns the error of configuration.CheckStorage, then loads the stored credential into
 // config so that its in-memory value matches the file. A missing file is usable and holds no credential.
 func CheckStorage(ctx context.Context, config configuration.Configuration) error {
-	// Before taking the lock: configuration.CheckStorage locks the storage too, and Lock is not re-entrant.
 	if err := configuration.CheckStorage(ctx, config); err != nil {
+		// configuration.CheckStorage does not wrap a lock deadline, so the deadline is read from ctx.
+		if ctxErr := ctx.Err(); errors.Is(ctxErr, context.DeadlineExceeded) && config.GetStorage() != nil {
+			return fmt.Errorf("the configuration storage is busy: %v", ctxErr) //nolint:errorlint // a host maps a wrapped context.DeadlineExceeded to its own exit code
+		}
 		return err
 	}
 	storage := config.GetStorage()
-	if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
-		switch {
-		case errors.Is(err, context.Canceled):
-			return fmt.Errorf("the configuration storage cannot be locked: %w", err)
-		case errors.Is(err, context.DeadlineExceeded):
-			return fmt.Errorf("the configuration storage is busy: %v", err) //nolint:errorlint // a host maps a wrapped context.DeadlineExceeded to its own exit code
-		default:
-			return fmt.Errorf("the configuration storage cannot be locked or written: %w", err)
-		}
-	}
-	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
 
+	// No lock for the read: writes replace the file by renaming, so a read never sees a partial file.
 	// Refreshing into a scratch configuration tells a stored credential apart from one only held in memory.
 	stored := configuration.NewWithOpts()
 	if err := storage.Refresh(stored, CONFIG_KEY_MACHINE_IDENTITY_STORAGE); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -205,20 +187,15 @@ func CheckStorage(ctx context.Context, config configuration.Configuration) error
 	return nil
 }
 
-// Clear removes the stored credential. Like Save it writes through the storage under its lock, so a
-// failure is returned; the in-memory view is only cleared once the stored value is gone.
+// Clear removes the stored credential. A failure is returned, and the in-memory view is only cleared once
+// the stored value is gone. Without storage only the in-memory view is cleared.
 func Clear(ctx context.Context, config configuration.Configuration) error {
-	if storage := config.GetStorage(); storage != nil {
-		if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
-			return fmt.Errorf("failed locking the configuration storage: %w", err)
-		}
-		defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
-
-		// An empty struct is the deletion marker JsonStorage.Set understands (see Configuration.Unset).
-		if err := storage.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, struct{}{}); err != nil {
-			return fmt.Errorf("failed removing the machine credential: %w", err)
-		}
+	err := config.UnsetWithError(ctx, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	switch {
+	case errors.Is(err, configuration.ErrNoStorage):
+		config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "")
+	case err != nil:
+		return fmt.Errorf("failed removing the machine credential: %w", err)
 	}
-	config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "")
 	return nil
 }
