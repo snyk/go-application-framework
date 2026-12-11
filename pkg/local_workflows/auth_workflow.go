@@ -432,7 +432,7 @@ func mintToken(httpClient *http.Client, apiURL string, credential machinecredent
 	identity := credential.Identity()
 	authenticator := auth.NewOAuth2AuthenticatorWithOpts(mintConfig,
 		auth.WithHttpClient(httpClient),
-		auth.WithClientAssertionProvider(identity.ClientID, identity.Signer))
+		auth.WithMachineIdentity(identity))
 	if err := authenticator.Authenticate(); err != nil {
 		return "", fmt.Errorf("failed authenticating as client %s, so nothing was stored: %w", identity.ClientID, err)
 	}

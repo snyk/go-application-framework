@@ -1,6 +1,10 @@
 package auth
 
-import "context"
+import (
+	"context"
+
+	"github.com/snyk/go-application-framework/internal/machinecredential"
+)
 
 // ClientAssertionProvider supplies a private_key_jwt-style client assertion (RFC 7523) for the
 // OAuth2 client_credentials grant, decoupling the authenticator from any specific key-management or
@@ -21,4 +25,9 @@ func WithClientAssertionProvider(clientID string, p ClientAssertionProvider) OAu
 		authenticator.grantType = ClientCredentialsGrant
 		authenticator.tokenRefresherFunc = authenticator.refreshTokenClientAssertion
 	}
+}
+
+// WithMachineIdentity configures the authenticator to authenticate as the enrolled machine identity.
+func WithMachineIdentity(identity machinecredential.Identity) OAuth2AuthenticatorOption {
+	return WithClientAssertionProvider(identity.ClientID, identity.Signer)
 }
