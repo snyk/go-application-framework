@@ -16,6 +16,7 @@ import (
 
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
+	"github.com/snyk/go-application-framework/internal/machineid/identity"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/local_workflows/config_utils"
@@ -85,7 +86,7 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 				return machineenrollment.ReadFleetKeyFile(fleetKeyFile)
 			}
 		}
-		enrollment, err = enrollWithFleetKey(ctx, invocationCtx.GetRuntimeInfo(), httpClient, apiURL, readFleetKey)
+		enrollment, err = enrollWithFleetKey(ctx, invocationCtx.GetEnhancedLogger(), invocationCtx.GetRuntimeInfo(), httpClient, apiURL, readFleetKey)
 	}
 	if err != nil {
 		return nil, err
@@ -208,26 +209,63 @@ func replacedCredentialLogger(invocationCtx workflow.InvocationContext, config c
 
 // enrollWithFleetKey calls readFleetKey only once the machine's identifiers are known, so a machine
 // without them fails the same way whichever flag holds the key.
-func enrollWithFleetKey(ctx context.Context, runtimeInfo runtimeinfo.RuntimeInfo, httpClient *http.Client, apiURL string, readFleetKey func() (*ecdsa.PrivateKey, error)) (machineenrollment.Enrollment, error) {
-	if runtimeInfo == nil {
-		return machineenrollment.Enrollment{}, errors.New("failed finding the identifiers of this machine: the application provides no runtime information")
-	}
-	machine, err := runtimeInfo.GetMachineID()
-	// Only the serial number is sent for now, for the initial rollout. Later this will either send the
-	// derived machine id or the whole runtimeinfo.Machine and let the backend decide.
-	// A usable machine can come with an error; see runtimeinfo.RuntimeInfo.
-	if err != nil && (machine.SerialNumber == "" || errors.Is(err, runtimeinfo.ErrNoMachineID)) {
+func enrollWithFleetKey(ctx context.Context, logger *zerolog.Logger, runtimeInfo runtimeinfo.RuntimeInfo, httpClient *http.Client, apiURL string, readFleetKey func() (*ecdsa.PrivateKey, error)) (machineenrollment.Enrollment, error) {
+	identifiers, err := fleetKeyIdentifiers(logger, runtimeInfo)
+	if err != nil {
 		return machineenrollment.Enrollment{}, fmt.Errorf("failed finding the identifiers of this machine: %w", err)
-	}
-	if machine.SerialNumber == "" {
-		return machineenrollment.Enrollment{}, errors.New("failed finding the identifiers of this machine: no serial number is known")
 	}
 	fleetKey, err := readFleetKey()
 	if err != nil {
 		return machineenrollment.Enrollment{}, err
 	}
-	identifiers := []machineenrollment.Identifier{{Type: machineenrollment.IdentifierTypeSerialNumber, Value: machine.SerialNumber}}
 	return machineenrollment.EnrollWithFleetKey(ctx, httpClient, apiURL, fleetKey, identifiers, time.Now())
+}
+
+// entraDeviceID reads the machine's Microsoft Entra device ID. Tests replace it, so that the join state
+// of the machine running them doesn't change what they send.
+var entraDeviceID = identity.EntraDeviceID
+
+// fleetKeyIdentifiers returns every identifier of the machine that is known: its serial number and its
+// Microsoft Entra device ID. The machine was registered with one of them, and the enrollment service
+// finds it by any. Without either, it returns why each is unknown. A failure to read one of them is
+// logged when the other names the machine.
+func fleetKeyIdentifiers(logger *zerolog.Logger, runtimeInfo runtimeinfo.RuntimeInfo) ([]machineenrollment.Identifier, error) {
+	serial, serialErr := serialNumber(runtimeInfo)
+	entraID, entraErr := entraDeviceID()
+
+	var identifiers []machineenrollment.Identifier
+	if serial != "" {
+		identifiers = append(identifiers, machineenrollment.Identifier{Type: machineenrollment.IdentifierTypeSerialNumber, Value: serial})
+	}
+	if entraID != "" {
+		identifiers = append(identifiers, machineenrollment.Identifier{Type: machineenrollment.IdentifierTypeEntraDeviceID, Value: entraID})
+	}
+	if len(identifiers) == 0 {
+		return nil, errors.Join(serialErr, entraErr)
+	}
+	if serial == "" {
+		logger.Debug().Err(serialErr).Msg("enrolling with the Microsoft Entra device ID alone, as the serial number is unknown")
+	}
+	if entraErr != nil {
+		logger.Debug().Err(entraErr).Msg("enrolling without the Microsoft Entra device ID, which could not be read")
+	}
+	return identifiers, nil
+}
+
+// serialNumber returns the machine's serial number from the application's runtime information, or the
+// error saying why it is unknown. A usable machine can come with an error; see runtimeinfo.RuntimeInfo.
+func serialNumber(runtimeInfo runtimeinfo.RuntimeInfo) (string, error) {
+	if runtimeInfo == nil {
+		return "", errors.New("the application provides no runtime information")
+	}
+	machine, err := runtimeInfo.GetMachineID()
+	if err != nil && (machine.SerialNumber == "" || errors.Is(err, runtimeinfo.ErrNoMachineID)) {
+		return "", err
+	}
+	if machine.SerialNumber == "" {
+		return "", errors.New("no serial number is known")
+	}
+	return machine.SerialNumber, nil
 }
 
 // warnIfReadableByOthers logs when other users of this system can read the fleet key. It does not
