@@ -369,10 +369,12 @@ func SanitizeUsername(rawUserName string, userHomeDir string, replacementValue s
 }
 
 // SanitizeStaticValues replaces every occurrence of each valuesToSanitize entry in content with
-// replacementValue. Replacement is JSON-aware (see logging.RedactStaticTerm) only when content is
-// itself valid JSON: the bare-value quoting that keeps a redacted JSON payload parseable would
-// otherwise inject stray quotes into a plain-text snippet -- something an exported function has to
-// tolerate, since it can't assume every caller passes valid JSON.
+// replacementValue. When content is valid JSON, only occurrences inside JSON strings are replaced
+// (see logging.RedactStaticTermInStrings): bare numbers, bools and null keep their type and value.
+// Otherwise the content is treated as plain text and every occurrence is replaced -- something an
+// exported function has to tolerate, since it can't assume every caller passes valid JSON.
+// Consequence: a bare number or bool equal to a username or home-directory term is kept, so it is
+// not redacted even when it coincides with the user's identity.
 func SanitizeStaticValues(valuesToSanitize []string, replacementValue string, content []byte) ([]byte, error) {
 	contentStr := string(content)
 	jsonAware := json.Valid(content)
@@ -382,7 +384,7 @@ func SanitizeStaticValues(valuesToSanitize []string, replacementValue string, co
 			continue // strings.ReplaceAll inserts replacementValue between every rune for an empty old string
 		}
 		if jsonAware {
-			contentStr = logging.RedactStaticTerm(contentStr, valueToReplace, replacementValue)
+			contentStr = logging.RedactStaticTermInStrings(contentStr, valueToReplace, replacementValue)
 		} else {
 			contentStr = strings.ReplaceAll(contentStr, valueToReplace, replacementValue)
 		}

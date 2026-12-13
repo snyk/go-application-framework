@@ -1640,3 +1640,26 @@ func TestAuthSchemeRules_RedactOnlyCredentialShapedValues(t *testing.T) {
 		})
 	}
 }
+
+// TestRedactStaticTermInStrings pins RedactStaticTermInStrings: occurrences inside a JSON string are
+// replaced as RedactStaticTerm replaces them, while bare JSON values and structure stay untouched.
+func TestRedactStaticTermInStrings(t *testing.T) {
+	tests := []struct {
+		name     string
+		term     string
+		input    string
+		expected string
+	}{
+		{name: "bare integer kept", term: "2", input: `{"exitcode":2,"d":[2,3]}`, expected: `{"exitcode":2,"d":[2,3]}`},
+		{name: "bare bool kept", term: "true", input: `{"c":true}`, expected: `{"c":true}`},
+		{name: "bare null kept", term: "null", input: `{"c":null}`, expected: `{"c":null}`},
+		{name: "top-level scalar kept", term: "2", input: `2`, expected: `2`},
+		{name: "term inside string replaced", term: "2", input: `{"a":"x2y","n":2}`, expected: `{"a":"x***y","n":2}`},
+		{name: "escaped quote keeps string open", term: "2", input: `{"a":"q\"2","n":2}`, expected: `{"a":"q\"***","n":2}`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.expected, RedactStaticTermInStrings(test.input, test.term, "***"))
+		})
+	}
+}

@@ -206,6 +206,11 @@ func scrubErrorUrls(errs []api.InteractionError, dict logging.ScrubbingDict) []a
 	return scrubbed
 }
 
+// currentUser supplies the user whose name and home directory are removed from extension payloads.
+// It is a variable so tests can substitute a user; production always uses user.Current. Tests that
+// replace it must not run in parallel and must restore it with t.Cleanup.
+var currentUser = user.Current
+
 // Since the `extension` attribute in the analytics payload is a value any
 // product line potentially can contribute to, we utilize the same sanitation logic
 // already in place for the legacy v1 analytics, to ensure the same level of PII protection.
@@ -242,7 +247,7 @@ func (ic *instrumentationCollectorImpl) sanitizeExtensionData(options *serialize
 		return result
 	}
 
-	u, err := user.Current()
+	u, err := currentUser()
 	if err != nil {
 		logger.Printf("failed to find user information while sanitizing extension payload, removing object from analytics payload as sanitzation was not possible: %v", err)
 		return result
