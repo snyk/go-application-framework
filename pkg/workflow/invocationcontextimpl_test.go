@@ -96,8 +96,10 @@ func TestInvocationContextImpl_GetFileFilter(t *testing.T) {
 	t.Run("reports filter metrics through the analytics of the invocation", func(t *testing.T) {
 		base, _ := setup(t)
 		invocationAnalytics := analytics.New()
+		config := configuration.NewWithOpts()
+		config.Set(utils.FF_FILE_FILTER_GIT_SEMANTICS, true)
 		ictx := &invocationContextImpl{
-			Configuration: configuration.NewWithOpts(),
+			Configuration: config,
 			logger:        &zerolog.Logger{},
 			Analytics:     invocationAnalytics,
 		}
@@ -114,7 +116,7 @@ func TestInvocationContextImpl_GetFileFilter(t *testing.T) {
 			"file-filter.var0.feature.includeTracked",
 			"file-filter.var0.feature.gitSemantics",
 		}, slices.Collect(maps.Keys(metrics)))
-		assert.Equal(t, false, metrics["file-filter.var0.feature.gitSemantics"],
-			"git semantics are off unless the configuration turns them on")
+		assert.Equal(t, true, metrics["file-filter.var0.feature.gitSemantics"],
+			"git semantics are on because the configuration sets them")
 	})
 }

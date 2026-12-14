@@ -205,7 +205,10 @@ func buildMetricKey(variant, key string) string {
 }
 
 // NewFileFilter creates a FileFilter rooted at path. Without WithConfig, FF_FILE_FILTER_METACHARACTER_FIX,
-// FF_GITIGNORE_RESPECT_TRACKED_FILES, and FF_FILE_FILTER_GIT_SEMANTICS default to disabled (legacy).
+// FF_GITIGNORE_RESPECT_TRACKED_FILES, FF_FILE_FILTER_GIT_SEMANTICS, and FF_FILE_FILTER_LEGACY_BEHAVIOUR default to
+// disabled (symlinks are skipped by default).
+//
+//nolint:misspell // matches backend feature flag name
 func NewFileFilter(path string, logger *zerolog.Logger, options ...FileFilterOption) *FileFilter {
 	filter := &FileFilter{
 		path:            path,
