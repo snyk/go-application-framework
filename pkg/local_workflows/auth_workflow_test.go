@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"testing"
 
@@ -311,7 +312,6 @@ func Test_AuthEntryPointDI_ClearsStoredTokensInLocalAndGlobalConfig(t *testing.T
 		for name, config := range map[string]configuration.Configuration{"local": localConfig, "global": globalConfig} {
 			assert.Empty(t, config.GetString(auth.CONFIG_KEY_OAUTH_TOKEN), "%s config oauth token", name)
 			assert.Empty(t, config.GetString(configuration.AUTHENTICATION_TOKEN), "%s config authentication token", name)
-			assert.Empty(t, config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), "%s config machine credential", name)
 		}
 	}
 
@@ -395,6 +395,8 @@ func Test_AuthEntryPointDI_ClearsStoredTokensInLocalAndGlobalConfig(t *testing.T
 			require.NoError(t, err)
 
 			assertCleared(t, localConfig, globalConfig)
+			assert.Empty(t, localConfig.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), "the login deletes the local machine credential")
+			assert.Empty(t, globalConfig.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), "the login deletes the global machine credential")
 			if tc.assertPost != nil {
 				tc.assertPost(t, localConfig, globalConfig)
 			}
@@ -538,6 +540,8 @@ func newEnrolledAuthEnv(t *testing.T, authType string) *enrolledAuthEnv {
 		require.NoError(t, machinecredential.Save(t.Context(), config, machinecredential.Credential{ClientID: "client-1", Key: key}))
 	}
 	env.localConfig.Set(AuthTypeParameter, authType)
+	// the app's default, under which the enrolled machine is the active credential
+	env.localConfig.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
 	if authType == auth.AUTH_TYPE_PAT {
 		env.localConfig.Set(ConfigurationNewAuthenticationToken, "snyk_uat.12345678.abcdefg-hijklmnop.qrstuvwxyz-123456")
 	}
@@ -578,8 +582,10 @@ func Test_AuthEntryPointDI_FailedPATValidationKeepsTheMachineCredential(t *testi
 	validationErr := errors.New("invalid pat")
 	env.engine.EXPECT().InvokeWithConfig(workflow.NewWorkflowIdentifier("whoami"), gomock.Any()).
 		DoAndReturn(func(_ workflow.Identifier, validationConfig configuration.Configuration) ([]workflow.Data, error) {
-			_, loadErr := machinecredential.Load(validationConfig)
-			assert.ErrorIs(t, loadErr, machinecredential.ErrNotEnrolled, "the PAT is validated without the machine credential")
+			req, reqErr := http.NewRequest(http.MethodGet, "http://localhost/rest/self", http.NoBody)
+			require.NoError(t, reqErr)
+			require.NoError(t, auth.CreateAuthenticator(validationConfig, http.DefaultClient).AddAuthenticationHeader(req))
+			assert.Equal(t, "token snyk_uat.12345678.abcdefg-hijklmnop.qrstuvwxyz-123456", req.Header.Get("Authorization"), "the PAT is checked with the PAT, not the machine token")
 			return nil, validationErr
 		})
 

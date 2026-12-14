@@ -161,26 +161,28 @@ func storeEnrollment(ctx context.Context, timeout time.Duration, config configur
 	return nil
 }
 
-// forgetUserToken removes the token a person logged in with from the storage and from both in-memory
-// views, so the enrolled machine authenticates as itself from now on. Like machinecredential.Clear it
-// writes through the storage under its lock. Authenticators constructed before this keep their token
-// object until they refresh it.
+// legacyTokenKey is the stored form of configuration.AUTHENTICATION_TOKEN. Only the CLI registers it as an
+// alternative key, so it is removed on its own.
+const legacyTokenKey = "api"
+
+// forgetUserToken removes every login stored by `snyk auth` from the storage and from both in-memory
+// views, so the enrolled machine authenticates as itself from now on. Authenticators constructed before
+// this keep their token object until they refresh it.
 func forgetUserToken(ctx context.Context, timeout time.Duration, logger *zerolog.Logger, config, engineConfig configuration.Configuration) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
-	storage := config.GetStorage()
-	if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
-		return fmt.Errorf("failed locking the configuration storage: %w", err)
+	for _, c := range []configuration.Configuration{config, engineConfig} {
+		for _, key := range []string{auth.CONFIG_KEY_OAUTH_TOKEN, configuration.AUTHENTICATION_TOKEN, legacyTokenKey} {
+			err := c.UnsetWithError(ctx, key)
+			switch {
+			case errors.Is(err, configuration.ErrNoStorage):
+				c.Unset(key)
+			case err != nil:
+				return err
+			}
+		}
 	}
-	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
-
-	// The key is usually persisted, so these Sets may write an empty value; the deletion must come last.
-	config.Set(auth.CONFIG_KEY_OAUTH_TOKEN, "")
-	engineConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, "")
-	if err := storage.Set(auth.CONFIG_KEY_OAUTH_TOKEN, struct{}{}); err != nil {
-		return err
-	}
-	logger.Debug().Msg("removed the user token stored by `snyk auth`, if there was one")
+	logger.Debug().Msg("removed the user tokens stored by `snyk auth`, if there were any")
 	return nil
 }
 

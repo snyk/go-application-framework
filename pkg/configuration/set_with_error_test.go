@@ -36,6 +36,7 @@ func readStoredValues(t *testing.T, path string) map[string]any {
 
 func Test_SetWithError_WritesTheFileAndMemory(t *testing.T) {
 	config, path := fileBackedConfig(t)
+	config.PersistInStorage("some-key")
 
 	require.NoError(t, config.SetWithError(t.Context(), "some-key", "some-value"))
 
@@ -46,6 +47,9 @@ func Test_SetWithError_WritesTheFileAndMemory(t *testing.T) {
 func Test_UnsetWithError_DeletesTheKeyAndItsAlternativesFromTheFileAndMemory(t *testing.T) {
 	config, path := fileBackedConfig(t)
 	config.AddAlternativeKeys("some-key", []string{"old-key"})
+	for _, key := range []string{"some-key", "old-key", "other-key"} {
+		config.PersistInStorage(key)
+	}
 	require.NoError(t, config.SetWithError(t.Context(), "some-key", "a"))
 	require.NoError(t, config.SetWithError(t.Context(), "old-key", "b"))
 	require.NoError(t, config.SetWithError(t.Context(), "other-key", "c"))
@@ -60,6 +64,7 @@ func Test_UnsetWithError_DeletesTheKeyAndItsAlternativesFromTheFileAndMemory(t *
 func Test_WithErrorMethods_WithoutStorageReturnErrNoStorageAndKeepMemory(t *testing.T) {
 	config := configuration.NewWithOpts()
 	config.SetStorage(nil)
+	config.PersistInStorage("some-key")
 	config.Set("some-key", "before")
 
 	assert.ErrorIs(t, config.SetWithError(t.Context(), "some-key", "after"), configuration.ErrNoStorage)
@@ -70,6 +75,7 @@ func Test_WithErrorMethods_WithoutStorageReturnErrNoStorageAndKeepMemory(t *test
 
 func Test_WithErrorMethods_WhileAnotherStorageHoldsTheLockReturnAnErrorAndKeepMemory(t *testing.T) {
 	config, path := fileBackedConfig(t)
+	config.PersistInStorage("some-key")
 	require.NoError(t, config.SetWithError(t.Context(), "some-key", "before"))
 	holder := configuration.NewJsonStorage(path)
 	require.NoError(t, holder.Lock(t.Context(), time.Millisecond))
@@ -89,6 +95,7 @@ func Test_WithErrorMethods_ReturnAFailedWriteAndKeepMemory(t *testing.T) {
 	config := configuration.NewWithOpts()
 	config.SetStorage(storage)
 	config.Set("some-key", "before")
+	config.PersistInStorage("some-key")
 	writeErr := errors.New("disk full")
 	storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil).Times(2)
 	storage.EXPECT().Set("some-key", gomock.Any()).Return(writeErr).Times(2)
@@ -98,4 +105,24 @@ func Test_WithErrorMethods_ReturnAFailedWriteAndKeepMemory(t *testing.T) {
 	assert.ErrorIs(t, config.UnsetWithError(t.Context(), "some-key"), writeErr)
 
 	assert.Equal(t, "before", config.GetString("some-key"))
+}
+
+func Test_SetWithError_KeyNotPersistedSetsMemoryAndLeavesTheFileUnchanged(t *testing.T) {
+	config, path := fileBackedConfig(t)
+	config.PersistInStorage("stored-key")
+	require.NoError(t, config.SetWithError(t.Context(), "stored-key", "stored"))
+
+	require.NoError(t, config.SetWithError(t.Context(), "some-key", "some-value"))
+
+	assert.Equal(t, "some-value", config.GetString("some-key"))
+	assert.Equal(t, map[string]any{"stored-key": "stored"}, readStoredValues(t, path))
+}
+
+func Test_UnsetWithError_MarksTheKeyPersistedLikeUnset(t *testing.T) {
+	config, path := fileBackedConfig(t)
+
+	require.NoError(t, config.UnsetWithError(t.Context(), "some-key"))
+	require.NoError(t, config.SetWithError(t.Context(), "some-key", "some-value"))
+
+	assert.Equal(t, "some-value", readStoredValues(t, path)["some-key"])
 }

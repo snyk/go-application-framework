@@ -480,3 +480,14 @@ func TestCheckStorage_ReadsTheCredentialWhileHoldingTheLock(t *testing.T) {
 
 	require.NoError(t, machinecredential.CheckStorage(t.Context(), config))
 }
+
+func TestSave_ThroughACloneIsReadBackFromTheFile(t *testing.T) {
+	open := fileBackedConfig(t)
+	credential := newCredential(t)
+
+	require.NoError(t, machinecredential.Save(t.Context(), open().Clone(), credential))
+
+	loaded, err := machinecredential.Load(open())
+	require.NoError(t, err)
+	assert.Equal(t, credential.ClientID, loaded.ClientID)
+}
