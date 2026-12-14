@@ -259,12 +259,13 @@ func buildScenarios(t *testing.T) []scenario {
 			ruleLines("real-dir/some-file.txt", "!symlink-to-real-dir/some-file.txt"),
 			[]string{".gitignore"}),
 		{
-			name:              "symlinked-rule-file-not-read",
+			name:              "symlinked-rule-file-read",
+			gitDiffers:        true, // git does not read a .gitignore that is a symlink
 			files:             repoFiles(map[string]string{"shared/ignore": "dist/\n"}, "pkg/dist/big.js", "pkg/keep.js"),
 			links:             map[string]string{"pkg/.gitignore": "../shared/ignore"},
-			want:              []string{"pkg/dist/big.js", "pkg/keep.js", "shared/ignore"},
+			want:              []string{"pkg/keep.js", "shared/ignore"},
 			ignoreLinkEntries: true,
-			why:               "git does not read a rule file that is a symlink, so the rules it names exclude nothing",
+			why:               "a rule file that is a symlink is read, so the rules it names apply",
 		},
 		{
 			name:    "tracked-file-in-ignored-dir",
@@ -346,7 +347,7 @@ func buildScenarios(t *testing.T) []scenario {
 			gitDiffers: true, // special .dcignore and .snyk handling
 			why:        "a ! in a .snyk exclude list re-includes a folder that .gitignore excludes, which is how generated code that is not committed is scanned",
 		},
-		symlinkEntriesSkippedScenario(t),
+		symlinkEntriesListedScenario(t),
 		{
 			name: "never-include-git-dir-despite-negation",
 			// No git templates and the files ref format, so the .git folder content does not depend on the installed git.
@@ -460,23 +461,22 @@ func symlinkNeverFollowedScenario(variant string, gitignore string, want []strin
 	}
 }
 
-func symlinkEntriesSkippedScenario(t *testing.T) scenario {
+func symlinkEntriesListedScenario(t *testing.T) scenario {
 	t.Helper()
 
 	outside := newScenarioTempDir(t, "scenario-outside")
 	writeScenarioFile(t, filepath.Join(outside, "vuln.js"), "x")
 
 	return scenario{
-		name:       "symlink-entries-skipped",
-		gitDiffers: true,
-		files:      repoFiles(nil, "real.js", "real-dir/file.js"),
+		name:  "symlink-entries-listed",
+		files: repoFiles(nil, "real.js", "real-dir/file.js"),
 		links: map[string]string{
 			"linked_vuln.js": filepath.Join(outside, "vuln.js"),
 			"inside-link.js": "real.js",
 			"linked-dir":     "real-dir",
 		},
-		want: []string{"real-dir/file.js", "real.js"},
-		why:  "symlink entries are never listed: reading one would upload a file from outside the repo",
+		want: []string{"inside-link.js", "linked-dir", "linked_vuln.js", "real-dir/file.js", "real.js"},
+		why:  "a symlink is listed as an entry but not followed: files below a linked folder are not listed",
 	}
 }
 
