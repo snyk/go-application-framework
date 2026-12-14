@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"testing"
@@ -60,6 +61,14 @@ func sortSarif(sarifDoc *sarif.SarifDocument) {
 			return run.Results[i].Fingerprints.Identity < run.Results[j].Fingerprints.Identity
 		})
 	}
+}
+
+// automationDetailsTimestampRe matches the render-time timestamp in automation-details IDs. The SARIF and JSON files
+// are rendered separately, so a second boundary between the two renders changes it.
+var automationDetailsTimestampRe = regexp.MustCompile(`("id":\s*"Snyk/[^"]*/)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"`)
+
+func normalizeAutomationDetailsTimestamp(data []byte) []byte {
+	return automationDetailsTimestampRe.ReplaceAll(data, []byte(`${1}*"`))
 }
 
 func validateSarifData(t *testing.T, data []byte) {
@@ -674,7 +683,8 @@ func TestLocalFindingsHandling_renderFilesAndUI(t *testing.T) {
 	dataFromSarifFile, err := os.ReadFile(expectedSarifFile)
 	assert.NoError(t, err)
 	assert.NotEmpty(t, dataFromSarifFile)
-	assert.Equal(t, dataFromSarifFile, dataFromJsonFile)
+	require.Regexp(t, automationDetailsTimestampRe, string(dataFromSarifFile))
+	assert.Equal(t, normalizeAutomationDetailsTimestamp(dataFromSarifFile), normalizeAutomationDetailsTimestamp(dataFromJsonFile))
 
 	dataFromBuffer := byteBuffer.Bytes()
 	assert.NotEmpty(t, dataFromBuffer)

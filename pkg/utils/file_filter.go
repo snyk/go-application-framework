@@ -30,7 +30,7 @@ const (
 	FF_GITIGNORE_RESPECT_TRACKED_FILES string = "internal_snyk_gitignore_respect_tracked_files_enabled" // FF_GITIGNORE_RESPECT_TRACKED_FILES (boolean) enables tracked-file-aware .gitignore filtering (CLI-1411)
 	FF_FILE_FILTER_GIT_SEMANTICS       string = "internal_snyk_file_filter_git_semantics_enabled"       // FF_FILE_FILTER_GIT_SEMANTICS (boolean, off unless set to true) makes the file filter skip .git folders and keeps negations from re-including files inside excluded folders, as git does
 	//nolint:misspell // matches backend feature flag name
-	// FF_FILE_FILTER_LEGACY_BEHAVIOUR restores the file filter's pre-CLI-1792 symlink handling (symlinks returned and not filtered).
+	// FF_FILE_FILTER_LEGACY_BEHAVIOUR (boolean, off unless set to true) restores legacy symlink handling (symlinks returned as entries without descending and not filtered).
 	FF_FILE_FILTER_LEGACY_BEHAVIOUR string = "internal_snyk_file_filter_legacy_behaviour_enabled" //nolint:misspell // matches backend feature flag name
 )
 
@@ -181,11 +181,11 @@ func (fw *FileFilter) metricVariant() string {
 
 // gitSemantics reports FF_FILE_FILTER_GIT_SEMANTICS, which is off unless the configuration sets it to true.
 func (fw *FileFilter) gitSemantics() bool {
-	return fw.config != nil && fw.config.GetBool(FF_FILE_FILTER_GIT_SEMANTICS)
+	return fw.config.GetBool(FF_FILE_FILTER_GIT_SEMANTICS)
 }
 
 func (fw *FileFilter) legacyBehaviour() bool {
-	return fw.config != nil && fw.config.GetBool(FF_FILE_FILTER_LEGACY_BEHAVIOUR) //nolint:misspell // matches backend feature flag name
+	return fw.config.GetBool(FF_FILE_FILTER_LEGACY_BEHAVIOUR) //nolint:misspell // matches backend feature flag name
 }
 
 // Avoid computing metrics when no recorder is configured.
@@ -231,8 +231,7 @@ func buildMetricKey(variant, key string) string {
 }
 
 // NewFileFilter creates a FileFilter rooted at path. Without WithConfig, FF_FILE_FILTER_METACHARACTER_FIX,
-// FF_GITIGNORE_RESPECT_TRACKED_FILES, FF_FILE_FILTER_GIT_SEMANTICS, and FF_FILE_FILTER_LEGACY_BEHAVIOUR default to
-// disabled (symlinks are skipped by default).
+// FF_GITIGNORE_RESPECT_TRACKED_FILES, FF_FILE_FILTER_GIT_SEMANTICS, and FF_FILE_FILTER_LEGACY_BEHAVIOUR default to disabled.
 //
 //nolint:misspell // matches backend feature flag name
 func NewFileFilter(path string, logger *zerolog.Logger, options ...FileFilterOption) *FileFilter {
@@ -263,8 +262,7 @@ func NewFileFilterFromConfig(path string, logger *zerolog.Logger, config configu
 }
 
 // GetAllFiles traverses a given dir path and fetches all filesToFilter in the directory.
-// Symlinks are never followed or returned unless FF_FILE_FILTER_LEGACY_BEHAVIOUR is enabled, which restores
-// pre-CLI-1792 symlink handling (symlinks emitted as paths and never descended into).
+// Symlinks are never followed or returned unless FF_FILE_FILTER_LEGACY_BEHAVIOUR is enabled, in which case symlinks are emitted as paths without descending into them.
 // Skipped symlinks are logged and counted by WithMetrics.
 // With FF_FILE_FILTER_GIT_SEMANTICS, folders named .git are not entered.
 //
