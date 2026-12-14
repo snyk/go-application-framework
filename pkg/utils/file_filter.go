@@ -955,8 +955,8 @@ func gitSemanticsGlobstar(rule string) string {
 func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule string, escape func(string) string) []string {
 	const all = "**"
 	const slash = "/"
-	// Git compares "." and ".." literally, so such a rule matches nothing; joining would clean it.
-	if hasDotSegment(rule, filepath.Separator == '\\') {
+	// Git compares ".." literally, so such a rule matches nothing; joining would clean it and reach outside the folder.
+	if hasDotDotSegment(rule, filepath.Separator == '\\') {
 		return nil
 	}
 	anchored := strings.HasPrefix(rule, slash) || strings.HasPrefix(rule, all) || hasInnerSlash(rule)
@@ -997,16 +997,16 @@ func hasInnerSlash(rule string) bool {
 	return strings.Contains(strings.TrimSuffix(strings.TrimPrefix(rule, "/"), "/"), "/")
 }
 
-// hasDotSegment reports whether a path segment of the rule is exactly "." or "..". Git matches those names
-// literally, and joining would clean them. "a..b" and ".b" are ordinary names. A backslash separates segments
-// only when it is the path separator, so backslashSeparates is set on Windows.
-func hasDotSegment(rule string, backslashSeparates bool) bool {
+// hasDotDotSegment reports whether a path segment of the rule is exactly "..". Git matches that name literally,
+// and joining would clean it. "a..b" and ".b" are ordinary names. A backslash separates segments only when it
+// is the path separator, so backslashSeparates is set on Windows.
+func hasDotDotSegment(rule string, backslashSeparates bool) bool {
 	separators := func(r rune) bool { return r == '/' }
 	if backslashSeparates {
 		separators = func(r rune) bool { return r == '/' || r == '\\' }
 	}
 	return slices.ContainsFunc(strings.FieldsFunc(rule, separators), func(segment string) bool {
-		return segment == "." || segment == ".."
+		return segment == ".."
 	})
 }
 

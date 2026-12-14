@@ -194,13 +194,13 @@ func ruleParsingCases() []scenario {
 			wantWithoutGitSemantics: []string{".gitignore"},
 		},
 		{
-			name:                            "Dot-segment rule matches nothing",
-			why:                             "a rule with a dot segment matches nothing, as in git, so it must not exclude foo",
+			name:                            "Leading dot segment excludes the top-level folder",
+			why:                             "./foo is the same rule as foo in the rule folder, so it excludes foo and what is below it",
 			worksWithMetacharacterFixAsWell: true,
 			files:                           repoFiles(map[string]string{".gitignore": ruleLines("./foo")}, "foo/a.js", "src/a.js"),
-			want:                            []string{".gitignore", "foo/a.js", "src/a.js"},
-			// Known gap outside this change: without git semantics the legacy path still cleans "./foo" and excludes foo/a.js.
-			wantWithoutGitSemantics: []string{".gitignore", "src/a.js"},
+			want:                            []string{".gitignore", "src/a.js"},
+			// git ignores such a rule. Snyk keeps "./" paths working (decision 2026-12-10, option B).
+			gitDiffers: true,
 		},
 		{
 			name:                            "Anchoring in a nested rule file",

@@ -1622,39 +1622,39 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			expectedGlobs: []string{"#exact:/tmp/test/a..b/c"},
 		},
 		{
-			name:          "rule with a leading dot segment matches nothing, as in git",
+			name:          "leading dot segment is dropped, so ./foo names foo in the rule folder",
 			rule:          "./foo",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/foo"},
 		},
 		{
-			name:          "rule with a dot segment in the middle matches nothing, as in git",
+			name:          "dot segment in the middle is dropped",
 			rule:          "foo/./bar",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/foo/bar"},
 		},
 		{
-			name:          "anchored rule with a dot segment matches nothing, as in git",
+			name:          "anchored dot segment is dropped",
 			rule:          "/./baz",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/baz"},
 		},
 		{
-			name:          "rule ending in a dot segment matches nothing, as in git",
+			name:          "trailing dot segment is dropped",
 			rule:          "foo/.",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/foo"},
 		},
 		{
-			name:          "rule that is only a dot matches nothing, as in git",
+			name:          "rule that is only a dot keeps the glob it had before dot segments were dropped",
 			rule:          ".",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/**"},
 		},
 		{
 			name:          "dot-prefixed name is an ordinary name",
@@ -1792,24 +1792,24 @@ func TestParseIgnoreRuleToGlobs_legacyBehavior(t *testing.T) {
 	}
 }
 
-// TestHasDotSegment pins which rules name a "." or ".." segment. Git matches those names literally, and joining
-// would clean them. A backslash separates segments only when it is the path separator (Windows), so the same
+// TestHasDotDotSegment pins which rules name a ".." segment. Git matches that name literally, and joining
+// would clean it. A backslash separates segments only when it is the path separator (Windows), so the same
 // rule is an ordinary name elsewhere.
-func TestHasDotSegment(t *testing.T) {
+func TestHasDotDotSegment(t *testing.T) {
 	testCases := []struct {
 		name               string
 		rule               string
 		backslashSeparates bool
 		expected           bool
 	}{
-		{name: "empty rule has no dot segment", rule: "", backslashSeparates: false, expected: false},
+		{name: "empty rule has no dot-dot segment", rule: "", backslashSeparates: false, expected: false},
 		{name: "dot-dot after a slash", rule: "../x", backslashSeparates: false, expected: true},
 		{name: "dot-dot in the middle", rule: "a/../b", backslashSeparates: false, expected: true},
-		{name: "dot alone", rule: ".", backslashSeparates: false, expected: true},
-		{name: "dot at the start", rule: "./foo", backslashSeparates: false, expected: true},
-		{name: "dot in the middle", rule: "foo/./bar", backslashSeparates: false, expected: true},
-		{name: "dot at the end", rule: "foo/.", backslashSeparates: false, expected: true},
-		{name: "dot before a trailing slash", rule: "foo/./", backslashSeparates: false, expected: true},
+		{name: "dot alone is not a dot-dot segment", rule: ".", backslashSeparates: false, expected: false},
+		{name: "dot at the start is not a dot-dot segment", rule: "./foo", backslashSeparates: false, expected: false},
+		{name: "dot in the middle is not a dot-dot segment", rule: "foo/./bar", backslashSeparates: false, expected: false},
+		{name: "dot at the end is not a dot-dot segment", rule: "foo/.", backslashSeparates: false, expected: false},
+		{name: "dot before a trailing slash is not a dot-dot segment", rule: "foo/./", backslashSeparates: false, expected: false},
 		{name: "dots inside a segment", rule: "a..b/c", backslashSeparates: false, expected: false},
 		{name: "dot-prefixed segment", rule: "a/.b", backslashSeparates: false, expected: false},
 		{name: "dot-suffixed segment", rule: "foo./bar", backslashSeparates: false, expected: false},
@@ -1818,14 +1818,14 @@ func TestHasDotSegment(t *testing.T) {
 		{name: "leading dot-dot after a backslash", rule: `/..\x`, backslashSeparates: true, expected: true},
 		{name: "dot-dot segments after backslashes", rule: `foo/..\..\x`, backslashSeparates: true, expected: true},
 		{name: "dot-dot first with backslash", rule: `..\x`, backslashSeparates: true, expected: true},
-		{name: "backslash dot segment", rule: `a\.\b`, backslashSeparates: true, expected: true},
+		{name: "backslash dot is not a dot-dot segment", rule: `a\.\b`, backslashSeparates: true, expected: false},
 		{name: "dot-prefixed segment after a backslash", rule: `a\.b`, backslashSeparates: true, expected: false},
 		{name: "dots inside a segment after a backslash", rule: `a..b\c`, backslashSeparates: true, expected: false},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expected, hasDotSegment(tc.rule, tc.backslashSeparates), "Rule: %q, backslashSeparates: %v", tc.rule, tc.backslashSeparates)
+			assert.Equal(t, tc.expected, hasDotDotSegment(tc.rule, tc.backslashSeparates), "Rule: %q, backslashSeparates: %v", tc.rule, tc.backslashSeparates)
 		})
 	}
 }
