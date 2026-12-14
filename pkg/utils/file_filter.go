@@ -27,7 +27,7 @@ import (
 const (
 	FF_FILE_FILTER_METACHARACTER_FIX   string = "internal_snyk_file_filter_metacharacter_fix_enabled"   // FF_FILE_FILTER_METACHARACTER_FIX (boolean) enables the fix for ignore rules and paths containing regex metacharacters
 	FF_GITIGNORE_RESPECT_TRACKED_FILES string = "internal_snyk_gitignore_respect_tracked_files_enabled" // FF_GITIGNORE_RESPECT_TRACKED_FILES (boolean) enables tracked-file-aware .gitignore filtering (CLI-1411)
-	FF_FILE_FILTER_GIT_SEMANTICS       string = "internal_snyk_file_filter_git_semantics_enabled"       // FF_FILE_FILTER_GIT_SEMANTICS (boolean, off unless set to true) makes the file filter skip .git folders and keeps negations from re-including files inside excluded folders, as git does
+	FF_FILE_FILTER_GIT_SEMANTICS       string = "internal_snyk_file_filter_git_semantics_enabled"       // FF_FILE_FILTER_GIT_SEMANTICS (boolean, off unless set to true) makes the file filter skip .git folders, keeps negations from re-including files inside excluded folders, and makes every glob match only the path it names (a glob ending in / only folders), as git does
 )
 
 // by default, all rules are valid
@@ -297,7 +297,8 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 // With FF_FILE_FILTER_GIT_SEMANTICS, which is off unless the configuration sets it to true, a file inside an excluded
 // folder below the FileFilter's path is filtered out even if a later negation matches it, as in git, and paths with a
 // .git element are filtered out whatever the rules say. Globs from GetRules can be given to any FileFilter whose git
-// semantics setting is the same as the one that produced them.
+// semantics setting is the same as the one that produced them. Under the flag each glob matches only the path it
+// names, unless it ends in /, which matches only folders.
 func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan string {
 	var filteredFilesCh = make(chan string)
 
@@ -402,7 +403,6 @@ type trackedFiles struct {
 type ruleMatcher struct {
 	rules     *scopedMatcher
 	negations *scopedMatcher // nil when no rule is negated
-	exact     bool           // git semantics: every glob matches only the path it names
 }
 
 // matchEveryPath compiles to "^(|.*/)|(|/.*)$" and matches every path; "*" misses some paths with newlines.
@@ -426,20 +426,15 @@ func compileRuleMatcher(globs []string, gitSemantics bool) ruleMatcher {
 		negations = newScopedMatcher(append([]string{matchEveryPath}, negated...), gitSemantics)
 	}
 
-	exact := slices.ContainsFunc(globs, func(glob string) bool { return exactGlob(glob, gitSemantics) })
-	return ruleMatcher{rules: rules, negations: negations, exact: exact}
+	return ruleMatcher{rules: rules, negations: negations}
 }
 
 // potentiallyReincluded reports whether file, inside an excluded folder, may be re-included by a negation rule.
-// Only needed when FF_FILE_FILTER_GIT_SEMANTICS is false; otherwise nothing can re-include it.
+// Only called when FF_FILE_FILTER_GIT_SEMANTICS is off; with it on, nothing re-includes such a file.
 //
 // go-gitignore compiled patterns always end in "(|/.*)$" or "/(|.*)$", so a non-negated pattern that
 // matches a folder also matches every path below it, and only a negation can re-include the file.
-// With git semantics the globs are exact and do not match below a folder, so the full match decides.
 func (m ruleMatcher) potentiallyReincluded(file string) bool {
-	if m.exact {
-		return true
-	}
 	if strings.ContainsRune(file, '\n') {
 		// "." in the compiled patterns does not match a newline, so we can't confidently say nothing re-includes it.
 		// Leave it to the full matcher.
