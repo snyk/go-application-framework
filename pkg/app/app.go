@@ -180,15 +180,22 @@ func defaultFuncTenantId(engine workflow.Engine, config configuration.Configurat
 }
 
 func lookupTenantId(engine workflow.Engine, c configuration.Configuration, apiClientFactory func(url string, client *http.Client) api.ApiClient) (string, error) {
-	_, err := machinecredential.LoadIdentity(c)
-	if err != nil && !errors.Is(err, machinecredential.ErrNotEnrolled) {
-		return "", err
+	_, loadErr := machinecredential.LoadIdentity(c)
+	if loadErr != nil && !errors.Is(loadErr, machinecredential.ErrNotEnrolled) {
+		return "", loadErr
 	}
+	// a machine with a registered source is enrolled too, even without a stored credential; a broken
+	// registration is reported, not treated as no registration
+	_, registered, registeredOK := machinecredential.Registered[auth.MachineClientAssertionSource](c)
+	if registered && !registeredOK {
+		return "", machinecredential.ErrRegistrationMisconfigured
+	}
+	enrolled := loadErr == nil || registered
 	client := workflow.CreateNetworkAccessFromEngine(engine, c).GetHttpClient()
 	apiClient := apiClientFactory(c.GetString(configuration.API_URL), client)
 
 	// only a machine can read its own record, and requests go out as the machine only when the OAuth flow is on
-	if err == nil && c.GetBool(configuration.FF_OAUTH_AUTH_FLOW_ENABLED) {
+	if enrolled && c.GetBool(configuration.FF_OAUTH_AUTH_FLOW_ENABLED) {
 		return apiClient.GetMachineTenantId(context.Background())
 	}
 

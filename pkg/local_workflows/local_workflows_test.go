@@ -27,3 +27,14 @@ func Test_Init_RegistersInstallAndUninstallWorkflows(t *testing.T) {
 	assert.Equal(t, []string{"install"}, instrumentation.DetermineCategory([]string{"snyk", "install"}, engine))
 	assert.Equal(t, []string{"uninstall"}, instrumentation.DetermineCategory([]string{"snyk", "uninstall"}, engine))
 }
+
+// The signing service is opt-in: a host registers signingservice.Init itself. The default Init of this package must
+// not register signing-service start, so every host that wants the daemon makes that choice explicitly.
+func Test_Init_DoesNotRegisterTheSigningService(t *testing.T) {
+	engine := workflow.NewWorkFlowEngine(configuration.NewWithOpts())
+	require.NoError(t, localworkflows.Init(engine))
+	require.NoError(t, engine.Init())
+
+	_, ok := engine.GetWorkflow(workflow.NewWorkflowIdentifier("signing-service.start"))
+	assert.False(t, ok, "localworkflows.Init must not register the signing service")
+}
