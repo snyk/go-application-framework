@@ -84,7 +84,7 @@ func TestFileFilter_ExcludedDirectoriesAreNotFiltered(t *testing.T) {
 }
 
 // TestFileFilter_ReIncludeBelowExcludedFolder expects git's behavior with FF_FILE_FILTER_GIT_SEMANTICS
-// (on by default), except in the "foo/ with a trailing space" case, and the previous behavior without it.
+// (when enabled), except in the "foo/ with a trailing space" case, and the previous behavior without it.
 func TestFileFilter_ReIncludeBelowExcludedFolder(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -171,10 +171,9 @@ func TestFileFilter_ReIncludeBelowExcludedFolder(t *testing.T) {
 						createFileInPath(t, filepath.Join(root, filepath.FromSlash(p)), []byte(content))
 					}
 
-					flags := map[string]bool{FF_FILE_FILTER_METACHARACTER_FIX: metachar}
+					flags := map[string]bool{FF_FILE_FILTER_METACHARACTER_FIX: metachar, FF_FILE_FILTER_GIT_SEMANTICS: gitSemantics}
 					want := tc.wantGit
 					if !gitSemantics {
-						flags[FF_FILE_FILTER_GIT_SEMANTICS] = false
 						want = tc.wantMain
 					}
 					fileFilter := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(flags)))
