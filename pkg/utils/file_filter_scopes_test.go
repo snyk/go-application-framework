@@ -2,6 +2,7 @@ package utils
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"regexp"
@@ -85,7 +86,7 @@ func TestScopedMatcher_MatchesExpectedPaths(t *testing.T) {
 		"/repo/(x":              false, // "(" without ")" does not compile, so the glob is dropped
 		"main.go":               false,
 	}
-	actual := newScopedMatcher(globs)
+	actual := newScopedMatcher(globs, false)
 	globOf := func(glob string) *scopedGlob { return &actual.globs[slices.Index(globs, glob)] }
 	assert.Equal(t, []string{"repo/a", ".java"}, globOf("/repo/a/**/*.java").required) // "/**/" compiles to "(/|/.+/)"
 	assert.Nil(t, globOf("/repo/(x").regexp(), "\"(\" without \")\" does not compile, so the glob is dropped")
@@ -113,7 +114,6 @@ func TestScopedMatcher_MatchesReferenceForGeneratedGlobs(t *testing.T) {
 
 	matched := 0
 	for i := range 2000 {
-		exact := r.IntN(2) == 0 // runs the same globs through the exact path
 		var globs []string
 		for range 1 + r.IntN(6) {
 			rule := pick(names)
@@ -125,16 +125,10 @@ func TestScopedMatcher_MatchesReferenceForGeneratedGlobs(t *testing.T) {
 			case 2:
 				rule = "!" + rule
 			}
-			for _, glob := range parseIgnoreRuleToGlobs(rule, pick(bases), defaultInvalidRules, i%2 == 0, i/2%2 == 0) {
-				if exact {
-					glob = exactGlobPrefix + glob
-				}
-				globs = append(globs, glob)
-			}
+			globs = append(globs, parseIgnoreRuleToGlobs(rule, pick(bases), defaultInvalidRules, i%2 == 0, i/2%2 == 0)...)
 		}
 
-		reference := referenceMatcher(globs)
-		actual := newScopedMatcher(globs)
+		var paths []string
 		for range 20 {
 			var parts []string
 			if base := pick(bases); base != "." {
@@ -143,11 +137,18 @@ func TestScopedMatcher_MatchesReferenceForGeneratedGlobs(t *testing.T) {
 			for range 1 + r.IntN(4) {
 				parts = append(parts, strings.Trim(pick(names), "/*?[]!"))
 			}
-			path := strings.Join(parts, "/")
-			want := reference(path)
-			require.Equal(t, want, actual.MatchesPath(path), "path %q, globs %q", path, globs)
-			if want {
-				matched++
+			paths = append(paths, strings.Join(parts, "/"))
+		}
+
+		for _, gitSemantics := range []bool{false, true} {
+			reference := referenceMatcher(globs, gitSemantics)
+			actual := newScopedMatcher(globs, gitSemantics)
+			for _, path := range paths {
+				want := reference(path)
+				require.Equal(t, want, actual.MatchesPath(path), "git semantics %v, path %q, globs %q", gitSemantics, path, globs)
+				if want {
+					matched++
+				}
 			}
 		}
 	}
@@ -166,7 +167,7 @@ func TestScopedMatcher_MatchesEdgeGlobs(t *testing.T) {
 		{globs: []string{"/a/**", "! /a/b", "!!a", "\\#b"}, ignored: []string{"#b", "/a/#b"}},
 		{globs: []string{"a\uFFFDb", "/r/a\uFFFDb/x"}, ignored: []string{"a\xffb", "/r/a\xffb/x"}}, // regexps match U+FFFD on invalid UTF-8 bytes
 	} {
-		actual := newScopedMatcher(tc.globs)
+		actual := newScopedMatcher(tc.globs, false)
 		for _, path := range tc.ignored {
 			require.Contains(t, paths, path)
 		}
@@ -177,13 +178,15 @@ func TestScopedMatcher_MatchesEdgeGlobs(t *testing.T) {
 
 	// Compared with the reference only: the hand-written table above does not list these paths.
 	referencePaths := append(slices.Clone(paths), "/a/", "b", "/a/b/c")
-	exactGlobs := []string{"#exact:/a/**", "#exact:!", "#exact:#b", "#exact:", "#exact:/a/**/", "#exact:!/a/b", "#exact:\\#b", "#exact:a�b", "#exact:[ab]"}
-	for _, glob := range exactGlobs {
-		for _, globs := range [][]string{{glob}, {"/a/**", glob}} {
-			scoped := newScopedMatcher(globs)
-			reference := referenceMatcher(globs)
-			for _, path := range referencePaths {
-				assert.Equal(t, reference(path), scoped.MatchesPath(path), "path %q, globs %q", path, globs)
+	edgeGlobs := []string{"/a/**", "!", "#b", "", "/a/**/", "!/a/b", "\\#b", "a�b", "[ab]"}
+	for _, gitSemantics := range []bool{false, true} {
+		for _, glob := range edgeGlobs {
+			for _, globs := range [][]string{{glob}, {"/a/**", glob}} {
+				scoped := newScopedMatcher(globs, gitSemantics)
+				reference := referenceMatcher(globs, gitSemantics)
+				for _, path := range referencePaths {
+					assert.Equal(t, reference(path), scoped.MatchesPath(path), "git semantics %v, path %q, globs %q", gitSemantics, path, globs)
+				}
 			}
 		}
 	}
@@ -235,8 +238,8 @@ func TestScopedMatcher_MatchesGoGitignoreGolden(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &golden))
 
 	for _, tc := range golden.Cases {
-		scoped := newScopedMatcher(tc.Globs)
-		reference := referenceMatcher(tc.Globs)
+		scoped := newScopedMatcher(tc.Globs, false)
+		reference := referenceMatcher(tc.Globs, false)
 		for _, path := range golden.Paths {
 			want := slices.Contains(tc.Ignored, path)
 			assert.Equal(t, want, scoped.MatchesPath(path), "scoped matcher, path %q, globs %q", path, tc.Globs)
@@ -281,50 +284,121 @@ func TestLazyRegexp_CompilesOnceForConcurrentCallers(t *testing.T) {
 	}
 }
 
-func TestScopedMatcher_MatchesExactGlobsOnlyTheNamedPath(t *testing.T) {
+func TestScopedMatcher_GitSemanticsMatchesOnlyTheNamedPath(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		globs   []string
-		ignored []string
-		kept    []string
+		name         string
+		gitSemantics bool
+		globs        []string
+		ignored      []string
+		kept         []string
 	}{
 		{
-			name:    "unanchored name",
-			globs:   []string{"#exact:foo"},
-			ignored: []string{"foo", "a/foo"},
-			kept:    []string{"foo/a", "a/foo/b", "foobar"},
+			name:         "unanchored name, git semantics on",
+			gitSemantics: true,
+			globs:        []string{"foo"},
+			ignored:      []string{"foo", "a/foo"},
+			kept:         []string{"foo/a", "a/foo/b", "foobar"},
 		},
 		{
-			name:    "anchored name",
-			globs:   []string{"#exact:/repo/a/b"},
-			ignored: []string{"/repo/a/b"},
-			kept:    []string{"/repo/a/b/c", "/repo/a/bc", "/other/repo/a/b"},
+			name:         "anchored name, git semantics on",
+			gitSemantics: true,
+			globs:        []string{"/repo/a/b"},
+			ignored:      []string{"/repo/a/b"},
+			kept:         []string{"/repo/a/b/c", "/repo/a/bc", "/other/repo/a/b"},
 		},
 		{
-			name:    "contents glob also names the folder itself",
-			globs:   []string{"#exact:/repo/a/**"},
-			ignored: []string{"/repo/a", "/repo/a/x", "/repo/a/x/y"},
-			kept:    []string{"/repo/ab/x", "/repo/b/a/x"},
+			name:         "globstar name, git semantics on",
+			gitSemantics: true,
+			globs:        []string{"/repo/**/foo"},
+			ignored:      []string{"/repo/foo", "/repo/a/foo"},
+			kept:         []string{"/repo/a/foo/x", "/repo/foobar"},
 		},
 		{
-			name:    "negation re-includes only the path it names",
-			globs:   []string{"#exact:/repo/a/**", "#exact:!/repo/a/keep"},
-			ignored: []string{"/repo/a/x", "/repo/a/keep/x"},
-			kept:    []string{"/repo/a/keep"},
+			name:         "contents glob also names the folder itself, git semantics on",
+			gitSemantics: true,
+			globs:        []string{"/repo/a/**"},
+			ignored:      []string{"/repo/a", "/repo/a/x", "/repo/a/x/y"},
+			kept:         []string{"/repo/ab/x", "/repo/b/a/x"},
 		},
 		{
-			name:    "gitignore prefix outside the mark makes a comment",
-			globs:   []string{"#gitignore:#exact:foo"},
-			ignored: nil,
-			kept:    []string{"foo", "a/foo"},
+			name:         "negation re-includes only the path it names, git semantics on",
+			gitSemantics: true,
+			globs:        []string{"/repo/a/**", "!/repo/a/keep"},
+			ignored:      []string{"/repo/a/x", "/repo/a/keep/x"},
+			kept:         []string{"/repo/a/keep"},
+		},
+		{
+			name:         "folder-only glob keeps matching below the folder, git semantics on",
+			gitSemantics: true,
+			globs:        []string{"/repo/**/dist/"},
+			ignored:      []string{"/repo/dist/b.js", "/repo/sub/dist/x.js"},
+			kept:         []string{"/repo/dist"},
+		},
+		{
+			name:         "folder-only glob keeps matching below the folder, git semantics off",
+			gitSemantics: false,
+			globs:        []string{"/repo/**/dist/"},
+			ignored:      []string{"/repo/dist/b.js", "/repo/sub/dist/x.js"},
+			kept:         []string{"/repo/dist"},
+		},
+		{
+			name:         "name glob for contrast, git semantics on",
+			gitSemantics: true,
+			globs:        []string{"/repo/**/dist"},
+			ignored:      []string{"/repo/dist", "/repo/sub/dist"},
+			kept:         []string{"/repo/dist/b.js"},
+		},
+		{
+			name:         "name glob for contrast, git semantics off",
+			gitSemantics: false,
+			globs:        []string{"/repo/**/dist"},
+			ignored:      []string{"/repo/dist", "/repo/dist/b.js", "/repo/sub/dist/x.js"},
+			kept:         []string{"/repo/distx"},
+		},
+		{
+			name:         "exact and folder-only globs in one list, git semantics on",
+			gitSemantics: true,
+			globs:        []string{"/repo/a/b", "/repo/**/dist/"},
+			ignored:      []string{"/repo/a/b", "/repo/dist/b.js"},
+			kept:         []string{"/repo/a/b/c", "/repo/dist"},
+		},
+		{
+			name:         "unanchored name matches below it, git semantics off",
+			gitSemantics: false,
+			globs:        []string{"foo"},
+			ignored:      []string{"foo", "a/foo", "foo/a", "a/foo/b"},
+			kept:         []string{"foobar"},
+		},
+		{
+			name:         "globstar name matches below it, git semantics off",
+			gitSemantics: false,
+			globs:        []string{"/repo/**/foo"},
+			ignored:      []string{"/repo/foo", "/repo/a/foo", "/repo/a/foo/x"},
+			kept:         []string{"/repo/a/foobar"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			matcher := newScopedMatcher(tc.globs)
+			matcher := newScopedMatcher(tc.globs, tc.gitSemantics)
+			reference := referenceMatcher(tc.globs, tc.gitSemantics)
 			for _, path := range tc.ignored {
 				assert.True(t, matcher.MatchesPath(path), "path %q should be ignored", path)
+				assert.True(t, reference(path), "reference: path %q should be ignored", path)
 			}
 			for _, path := range tc.kept {
+				assert.False(t, matcher.MatchesPath(path), "path %q should be kept", path)
+				assert.False(t, reference(path), "reference: path %q should be kept", path)
+			}
+		})
+	}
+}
+
+// A glob starting with "#exact:" is a gitignore comment whatever the flag is.
+func TestScopedMatcher_ExactPrefixIsAComment(t *testing.T) {
+	for _, gitSemantics := range []bool{false, true} {
+		t.Run(fmt.Sprintf("git semantics %v", gitSemantics), func(t *testing.T) {
+			globs := []string{"#exact:foo", "#exact:/repo/a/**"}
+			matcher := newScopedMatcher(globs, gitSemantics)
+			for _, path := range []string{"foo", "a/foo", "/repo/a/x", "#exact:foo"} {
 				assert.False(t, matcher.MatchesPath(path), "path %q should be kept", path)
 			}
 		})

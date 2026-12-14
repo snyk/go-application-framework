@@ -44,7 +44,6 @@ type FileFilter struct {
 	dotSnykSections []DotSnykExcludeSectionName
 	config          configuration.Configuration
 	metrics         *metrics.Accumulator
-	marks           ruleMarkStore // marks GetRules keeps out of its output, see ruleMarkStore
 }
 
 // DotSnykExcludeSectionName is the name of an `exclude` section in a .snyk
@@ -261,8 +260,8 @@ func (fw *FileFilter) GetAllFiles() chan string {
 
 // GetRules builds a list of glob patterns that can be used to filter filesToFilter.
 // The globs are gitignore patterns (with FF_GITIGNORE_RESPECT_TRACKED_FILES on, each also keeps its "#gitignore:"
-// prefix). Pass them to GetFilteredFiles of the same FileFilter, which keeps the exact-match details of each rule
-// privately. Globs given to another FileFilter, or from a cached or serialized list, match as plain patterns.
+// prefix). Give them to any FileFilter whose git semantics setting is the same as the one that produced them:
+// with git semantics on, each glob matches only the path it names, which the matcher reads from the setting.
 func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 	variant := fw.metricVariant()
 	start := time.Now()
@@ -291,14 +290,14 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 
 	rules := append(fw.defaultRules, globs...)
 
-	return fw.marks.stripAndRecord(rules), nil
+	return rules, nil
 }
 
 // GetFilteredFiles returns a filtered channel of filepaths from a given channel of filespaths and glob patterns to filter on.
 // With FF_FILE_FILTER_GIT_SEMANTICS, which is off unless the configuration sets it to true, a file inside an excluded
 // folder below the FileFilter's path is filtered out even if a later negation matches it, as in git, and paths with a
-// .git element are filtered out whatever the rules say. Globs that came from this FileFilter's GetRules get the
-// private exact-match details back; a glob with a private mark that GetRules did not return matches nothing.
+// .git element are filtered out whatever the rules say. Globs from GetRules can be given to any FileFilter whose git
+// semantics setting is the same as the one that produced them.
 func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan string {
 	var filteredFilesCh = make(chan string)
 
@@ -307,7 +306,7 @@ func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan
 
 		// Building the predicate is part of the run: with FF_GITIGNORE_RESPECT_TRACKED_FILES it
 		// opens the repository and reads the git index, so it is timed alongside the filtering.
-		folders := fw.newFolderExclusions(fw.marks.restore(globs))
+		folders := fw.newFolderExclusions(globs)
 
 		var matching sync.WaitGroup
 		defer close(filteredFilesCh)
@@ -403,7 +402,7 @@ type trackedFiles struct {
 type ruleMatcher struct {
 	rules     *scopedMatcher
 	negations *scopedMatcher // nil when no rule is negated
-	marked    bool           // a glob has an exact mark, see exactGlobPrefix
+	exact     bool           // git semantics: every glob matches only the path it names
 }
 
 // matchEveryPath compiles to "^(|.*/)|(|/.*)$" and matches every path; "*" misses some paths with newlines.
@@ -412,25 +411,23 @@ const matchEveryPath = "|"
 // compileRuleMatcher returns a ruleMatcher containing rules - all globs compiled; and negations - the "!" globs
 // compiled plus matchEveryPath, so that negations.MatchesPath(f) is false iff a "!" glob matches f. negations is
 // nil if there are no "!" globs. Negated globs are detected as go-gitignore does.
-func compileRuleMatcher(globs []string) ruleMatcher {
-	rules := newScopedMatcher(globs)
+func compileRuleMatcher(globs []string, gitSemantics bool) ruleMatcher {
+	rules := newScopedMatcher(globs, gitSemantics)
 
 	var negated []string
-	marked := false
 	for _, glob := range globs {
-		unmarked, exact := cutGlobMark(glob)
-		marked = marked || exact
-		if _, isNegated := globPattern(unmarked); isNegated {
+		if _, isNegated := globPattern(glob); isNegated {
 			negated = append(negated, glob)
 		}
 	}
 
 	var negations *scopedMatcher
 	if len(negated) > 0 {
-		negations = newScopedMatcher(append([]string{matchEveryPath}, negated...))
+		negations = newScopedMatcher(append([]string{matchEveryPath}, negated...), gitSemantics)
 	}
 
-	return ruleMatcher{rules: rules, negations: negations, marked: marked}
+	exact := slices.ContainsFunc(globs, func(glob string) bool { return exactGlob(glob, gitSemantics) })
+	return ruleMatcher{rules: rules, negations: negations, exact: exact}
 }
 
 // potentiallyReincluded reports whether file, inside an excluded folder, may be re-included by a negation rule.
@@ -438,9 +435,9 @@ func compileRuleMatcher(globs []string) ruleMatcher {
 //
 // go-gitignore compiled patterns always end in "(|/.*)$" or "/(|.*)$", so a non-negated pattern that
 // matches a folder also matches every path below it, and only a negation can re-include the file.
-// An exact glob does not match below the folder it names, so with any mark the full match decides.
+// With git semantics the globs are exact and do not match below a folder, so the full match decides.
 func (m ruleMatcher) potentiallyReincluded(file string) bool {
-	if m.marked {
+	if m.exact {
 		return true
 	}
 	if strings.ContainsRune(file, '\n') {
@@ -468,7 +465,7 @@ type exclusionPredicate struct {
 func (fw *FileFilter) newExclusionPredicate(globs []string) *exclusionPredicate {
 	gitSemantics := fw.gitSemantics()
 	if !fw.config.GetBool(FF_GITIGNORE_RESPECT_TRACKED_FILES) {
-		return &exclusionPredicate{all: compileRuleMatcher(globs), gitSemantics: gitSemantics}
+		return &exclusionPredicate{all: compileRuleMatcher(globs, gitSemantics), gitSemantics: gitSemantics}
 	}
 
 	allGlobs := make([]string, 0, len(globs))
@@ -482,7 +479,7 @@ func (fw *FileFilter) newExclusionPredicate(globs []string) *exclusionPredicate 
 		allGlobs = append(allGlobs, glob)
 	}
 
-	p := &exclusionPredicate{all: compileRuleMatcher(allGlobs), gitSemantics: gitSemantics}
+	p := &exclusionPredicate{all: compileRuleMatcher(allGlobs, gitSemantics), gitSemantics: gitSemantics}
 
 	if !hasGitignoreGlobs {
 		return p
@@ -493,7 +490,7 @@ func (fw *FileFilter) newExclusionPredicate(globs []string) *exclusionPredicate 
 		return p
 	}
 
-	p.other = compileRuleMatcher(globs)
+	p.other = compileRuleMatcher(globs, gitSemantics)
 	p.tracked = tracked
 	return p
 }
@@ -947,8 +944,7 @@ func gitSemanticsGlobstar(rule string) string {
 }
 
 // exactRuleGlobs returns the one glob of a rule with git semantics on. The glob names only the path the rule
-// names (see exactGlobPrefix): under baseDir if the rule starts with "/" or "**" or has a slash inside, else under
-// any folder below it.
+// names: under baseDir if the rule starts with "/" or "**" or has a slash inside, else under any folder below it.
 // Metacharacter fix: the caller escapes baseDir and passes escapeIgnoreRuleMetaChars as escape.
 // Legacy: baseDir and rule are raw, escape is identity, and join escapes the joined path, so no
 // escaping sees a backslash-separated path (filepath.Join on Windows).
@@ -971,9 +967,9 @@ func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule str
 		rule = trimmed + "[ ]"
 	}
 	if anchored {
-		return []string{exactGlobPrefix + prefix + rootedGlob(join(baseDir, rule))}
+		return []string{prefix + rootedGlob(join(baseDir, rule))}
 	}
-	return []string{exactGlobPrefix + prefix + rootedGlob(join(baseDir, all, rule))}
+	return []string{prefix + rootedGlob(join(baseDir, all, rule))}
 }
 
 // rootedGlob adds a leading "/" to a relative glob. Without it, a relative baseDir such as "." matches at any depth.
