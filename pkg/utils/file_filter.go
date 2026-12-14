@@ -403,7 +403,7 @@ type trackedFiles struct {
 type ruleMatcher struct {
 	rules     *scopedMatcher
 	negations *scopedMatcher // nil when no rule is negated
-	marked    bool           // a glob has an exact mark, see exactGlobPrefix
+	exact     bool           // git semantics: every glob matches only the path it names
 }
 
 // matchEveryPath compiles to "^(|.*/)|(|/.*)$" and matches every path; "*" misses some paths with newlines.
@@ -412,25 +412,23 @@ const matchEveryPath = "|"
 // compileRuleMatcher returns a ruleMatcher containing rules - all globs compiled; and negations - the "!" globs
 // compiled plus matchEveryPath, so that negations.MatchesPath(f) is false iff a "!" glob matches f. negations is
 // nil if there are no "!" globs. Negated globs are detected as go-gitignore does.
-func compileRuleMatcher(globs []string) ruleMatcher {
-	rules := newScopedMatcher(globs)
+func compileRuleMatcher(globs []string, gitSemantics bool) ruleMatcher {
+	rules := newScopedMatcher(globs, gitSemantics)
 
 	var negated []string
-	marked := false
 	for _, glob := range globs {
-		unmarked, exact := cutGlobMark(glob)
-		marked = marked || exact
-		if _, isNegated := globPattern(unmarked); isNegated {
+		if _, isNegated := globPattern(glob); isNegated {
 			negated = append(negated, glob)
 		}
 	}
 
 	var negations *scopedMatcher
 	if len(negated) > 0 {
-		negations = newScopedMatcher(append([]string{matchEveryPath}, negated...))
+		negations = newScopedMatcher(append([]string{matchEveryPath}, negated...), gitSemantics)
 	}
 
-	return ruleMatcher{rules: rules, negations: negations, marked: marked}
+	exact := slices.ContainsFunc(globs, func(glob string) bool { return exactGlob(glob, gitSemantics) })
+	return ruleMatcher{rules: rules, negations: negations, exact: exact}
 }
 
 // potentiallyReincluded reports whether file, inside an excluded folder, may be re-included by a negation rule.
@@ -438,9 +436,9 @@ func compileRuleMatcher(globs []string) ruleMatcher {
 //
 // go-gitignore compiled patterns always end in "(|/.*)$" or "/(|.*)$", so a non-negated pattern that
 // matches a folder also matches every path below it, and only a negation can re-include the file.
-// An exact glob does not match below the folder it names, so with any mark the full match decides.
+// With git semantics the globs are exact and do not match below a folder, so the full match decides.
 func (m ruleMatcher) potentiallyReincluded(file string) bool {
-	if m.marked {
+	if m.exact {
 		return true
 	}
 	if strings.ContainsRune(file, '\n') {
@@ -468,7 +466,7 @@ type exclusionPredicate struct {
 func (fw *FileFilter) newExclusionPredicate(globs []string) *exclusionPredicate {
 	gitSemantics := fw.gitSemantics()
 	if !fw.config.GetBool(FF_GITIGNORE_RESPECT_TRACKED_FILES) {
-		return &exclusionPredicate{all: compileRuleMatcher(globs), gitSemantics: gitSemantics}
+		return &exclusionPredicate{all: compileRuleMatcher(globs, gitSemantics), gitSemantics: gitSemantics}
 	}
 
 	allGlobs := make([]string, 0, len(globs))
@@ -482,7 +480,7 @@ func (fw *FileFilter) newExclusionPredicate(globs []string) *exclusionPredicate 
 		allGlobs = append(allGlobs, glob)
 	}
 
-	p := &exclusionPredicate{all: compileRuleMatcher(allGlobs), gitSemantics: gitSemantics}
+	p := &exclusionPredicate{all: compileRuleMatcher(allGlobs, gitSemantics), gitSemantics: gitSemantics}
 
 	if !hasGitignoreGlobs {
 		return p
@@ -493,7 +491,7 @@ func (fw *FileFilter) newExclusionPredicate(globs []string) *exclusionPredicate 
 		return p
 	}
 
-	p.other = compileRuleMatcher(globs)
+	p.other = compileRuleMatcher(globs, gitSemantics)
 	p.tracked = tracked
 	return p
 }
@@ -965,9 +963,9 @@ func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule str
 		rule = trimmed + "[ ]"
 	}
 	if anchored {
-		return []string{exactGlobPrefix + prefix + rootedGlob(join(baseDir, rule))}
+		return []string{prefix + rootedGlob(join(baseDir, rule))}
 	}
-	return []string{exactGlobPrefix + prefix + rootedGlob(join(baseDir, all, rule))}
+	return []string{prefix + rootedGlob(join(baseDir, all, rule))}
 }
 
 // rootedGlob adds a leading "/" to a relative glob. Without it, a relative baseDir such as "." matches at any depth.

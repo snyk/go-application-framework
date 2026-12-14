@@ -42,20 +42,20 @@ type scopedGlob struct {
 // glob that has one in its first folder gets no scope and is checked against every path.
 const literalPrefixTerminators = `*?[\+()}$^` + "\uFFFD"
 
-func newScopedMatcher(globs []string) *scopedMatcher {
+// newScopedMatcher compiles globs. With gitSemantics every glob matches only the path it names (see exactExpr).
+func newScopedMatcher(globs []string, gitSemantics bool) *scopedMatcher {
 	m := &scopedMatcher{globs: make([]scopedGlob, len(globs))}
 
 	indexOfScope := map[string]int{}
 	for i, glob := range globs {
-		rest, exact := cutGlobMark(glob)
-		expr, negated := globRegexp(rest)
+		expr, negated := globRegexp(glob)
 		required := requiredLiterals(expr)
-		if exact {
+		if exactGlob(glob, gitSemantics) {
 			expr = exactExpr(expr)
 		}
 		m.globs[i] = scopedGlob{regexp: lazyRegexp(expr), required: required, negated: negated, scopeIndex: -1}
 
-		scope := scopeOfGlob(rest)
+		scope := scopeOfGlob(glob)
 		if scope == "" {
 			continue
 		}
@@ -79,6 +79,13 @@ func globPattern(glob string) (pattern string, negated bool) {
 	}
 	// go-gitignore trims leading spaces before looking for "!", although git keeps them.
 	return strings.CutPrefix(strings.Trim(pattern, " "), "!")
+}
+
+// exactGlob reports whether glob matches only the path it names. With git semantics that is every glob except one
+// ending in "/": a folder-only glob keeps matching the paths below the folder, as it did before git semantics.
+func exactGlob(glob string, gitSemantics bool) bool {
+	pattern, _ := globPattern(glob)
+	return gitSemantics && !strings.HasSuffix(pattern, "/")
 }
 
 // scopeOfGlob mirrors how go-gitignore turns a line into a regular expression. It returns the literal

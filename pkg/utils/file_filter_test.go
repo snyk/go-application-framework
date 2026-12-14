@@ -1362,7 +1362,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "*$",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/**/*\\$"},
+			expectedGlobs: []string{"/tmp/test/**/*\\$"},
 		},
 		{
 			name:          "single slash has no effect",
@@ -1383,35 +1383,35 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "/*",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/*"},
+			expectedGlobs: []string{"/tmp/test/*"},
 		},
 		{
 			name:          "root directory pattern",
 			rule:          "/foo",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/foo"},
+			expectedGlobs: []string{"/tmp/test/foo"},
 		},
 		{
 			name:          "root directory with trailing slash",
 			rule:          "/foo/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/foo"},
+			expectedGlobs: []string{"/tmp/test/foo"},
 		},
 		{
 			name:          "non-root directory pattern",
 			rule:          "foo",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/**/foo"},
+			expectedGlobs: []string{"/tmp/test/**/foo"},
 		},
 		{
 			name:          "non-root directory with trailing slash",
 			rule:          "foo/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/**/foo"},
+			expectedGlobs: []string{"/tmp/test/**/foo"},
 		},
 		{
 			// A rule with enough "../" climbs above baseDir once filepath.Join cleans it, so the
@@ -1421,14 +1421,14 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "../../../../../../foo",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/foo"},
+			expectedGlobs: []string{"/foo"},
 		},
 		{
 			name:          "base path with metacharacters uses native separator",
 			rule:          "node_modules",
 			baseDir:       filepath.Join(os.TempDir(), "OneDrive - Foobar (Team1)", "project"),
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + path.Join(filepath.ToSlash(os.TempDir()), "OneDrive - Foobar \\(Team1\\)", "project") + "/**/node_modules"},
+			expectedGlobs: []string{path.Join(filepath.ToSlash(os.TempDir()), "OneDrive - Foobar \\(Team1\\)", "project") + "/**/node_modules"},
 		},
 		{
 			// UNC paths (\\server\share) are Windows-only. filepath.Join preserves the \\
@@ -1438,28 +1438,28 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			baseDir:        filepath.Join("\\\\server", "share", "OneDrive - Foobar (Team1)", "project"),
 			invalidRules:   []string{},
 			skipNonWindows: true,
-			expectedGlobs:  []string{exactGlobPrefix + "//server/" + path.Join("share", "OneDrive - Foobar \\(Team1\\)", "project", "**", "node_modules")},
+			expectedGlobs:  []string{"//server/" + path.Join("share", "OneDrive - Foobar \\(Team1\\)", "project", "**", "node_modules")},
 		},
 		{
 			name:          "Windows drive letter path",
 			rule:          "node_modules",
 			baseDir:       filepath.Join("C:", string(filepath.Separator), "Users", "someone", "project"),
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "C:/Users/someone/project/**/node_modules"},
+			expectedGlobs: []string{"C:/Users/someone/project/**/node_modules"},
 		},
 		{
 			name:          "Windows drive letter path with metacharacters",
 			rule:          "node_modules",
 			baseDir:       filepath.Join("C:", string(filepath.Separator), "Users", "someone", "OneDrive - Foobar (Team1)", "project"),
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "C:/Users/someone/OneDrive - Foobar \\(Team1\\)/project/**/node_modules"},
+			expectedGlobs: []string{"C:/Users/someone/OneDrive - Foobar \\(Team1\\)/project/**/node_modules"},
 		},
 		{
 			name:          "base path with trailing slash",
 			rule:          "node_modules",
 			baseDir:       filepath.Join(os.TempDir(), "test") + string(filepath.Separator),
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + path.Join(filepath.ToSlash(os.TempDir()), "test") + "/**/node_modules"},
+			expectedGlobs: []string{path.Join(filepath.ToSlash(os.TempDir()), "test") + "/**/node_modules"},
 		},
 		{
 			// Root Local Device path (NT namespace, \??\C:\...). On Windows filepath.ToSlash turns it into
@@ -1470,7 +1470,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			baseDir:        filepath.Join("\\??", "C:", string(filepath.Separator), "Users", "someone", "project"),
 			invalidRules:   []string{},
 			skipNonWindows: true,
-			expectedGlobs:  []string{exactGlobPrefix + "/??/C:/Users/someone/project/**/node_modules"},
+			expectedGlobs:  []string{"/??/C:/Users/someone/project/**/node_modules"},
 		},
 		{
 			// Extended-length path (\\?\C:\...). Windows-only because filepath.Join keeps the
@@ -1482,98 +1482,98 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			baseDir:        filepath.Join("\\\\?", "C:", string(filepath.Separator), "Users", "someone", "project"),
 			invalidRules:   []string{},
 			skipNonWindows: true,
-			expectedGlobs:  []string{exactGlobPrefix + "//?/C:/Users/someone/project/**/node_modules"},
+			expectedGlobs:  []string{"//?/C:/Users/someone/project/**/node_modules"},
 		},
 		{
 			name:          "foo/** excludes contents, not foo itself",
 			rule:          "foo/**",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"/tmp/test/**/foo/*/**"},
 		},
 		{
 			name:          "/foo/** anchored contents, not foo itself",
 			rule:          "/foo/**",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/foo/*/**"},
+			expectedGlobs: []string{"/tmp/test/foo/*/**"},
 		},
 		{
 			name:          "negated folder names only that folder",
 			rule:          "!src/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "!/tmp/test/**/src"},
+			expectedGlobs: []string{"!/tmp/test/**/src"},
 		},
 		{
 			name:          "star inside a folder names only one level",
 			rule:          "src/*",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/**/src/*"},
+			expectedGlobs: []string{"/tmp/test/**/src/*"},
 		},
 		{
 			name:          "**/foo/** floating contents, not foo itself",
 			rule:          "**/foo/**",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"/tmp/test/**/foo/*/**"},
 		},
 		{
 			name:          "** excludes everything except root",
 			rule:          "**",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/*/**"},
+			expectedGlobs: []string{"/tmp/test/*/**"},
 		},
 		{
 			name:          "!foo/** re-includes contents via negation",
 			rule:          "!foo/**",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "!/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"!/tmp/test/**/foo/*/**"},
 		},
 		{
 			name:          "foo/**/ with trailing slash matches like foo/**",
 			rule:          "foo/**/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"/tmp/test/**/foo/*/**"},
 		},
 		{
 			name:          "!foo/**/ with trailing slash re-includes like !foo/**",
 			rule:          "!foo/**/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "!/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"!/tmp/test/**/foo/*/**"},
 		},
 		{
 			name:          "anchored rule under relative root is rooted",
 			rule:          "/doc",
 			baseDir:       ".",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/doc"},
+			expectedGlobs: []string{"/doc"},
 		},
 		{
 			name:          "unanchored rule under relative root keeps its any-depth globstar",
 			rule:          "frotz",
 			baseDir:       ".",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "**/frotz"},
+			expectedGlobs: []string{"**/frotz"},
 		},
 		{
 			name:          "anchored rule under relative nested folder is rooted",
 			rule:          "/frotz",
 			baseDir:       "sub",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/sub/frotz"},
+			expectedGlobs: []string{"/sub/frotz"},
 		},
 		{
 			name:          "unanchored rule under relative nested folder is rooted",
 			rule:          "frotz",
 			baseDir:       "sub",
 			invalidRules:  []string{},
-			expectedGlobs: []string{exactGlobPrefix + "/sub/**/frotz"},
+			expectedGlobs: []string{"/sub/**/frotz"},
 		},
 	}
 
@@ -1605,7 +1605,7 @@ func TestParseIgnoreRuleToGlobs_legacyBehavior(t *testing.T) {
 			name:          "only dollar sign is escaped",
 			rule:          "*$",
 			baseDir:       "/tmp/test",
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/**/*\\$"},
+			expectedGlobs: []string{"/tmp/test/**/*\\$"},
 		},
 		{
 			// Parentheses are regex metacharacters that the legacy path does not escape, so a
@@ -1613,43 +1613,43 @@ func TestParseIgnoreRuleToGlobs_legacyBehavior(t *testing.T) {
 			name:          "parentheses are not escaped",
 			rule:          "node_modules",
 			baseDir:       "/tmp/OneDrive - Foobar (Team1)/project",
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/OneDrive - Foobar (Team1)/project/**/node_modules"},
+			expectedGlobs: []string{"/tmp/OneDrive - Foobar (Team1)/project/**/node_modules"},
 		},
 		{
 			name:          "root directory pattern",
 			rule:          "/foo",
 			baseDir:       "/tmp/test",
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/foo"},
+			expectedGlobs: []string{"/tmp/test/foo"},
 		},
 		{
 			name:          "foo/** excludes contents, not foo itself",
 			rule:          "foo/**",
 			baseDir:       "/tmp/test",
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"/tmp/test/**/foo/*/**"},
 		},
 		{
 			name:          "/foo/** anchored contents, not foo itself",
 			rule:          "/foo/**",
 			baseDir:       "/tmp/test",
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/foo/*/**"},
+			expectedGlobs: []string{"/tmp/test/foo/*/**"},
 		},
 		{
 			name:          "**/foo/** floating contents, not foo itself",
 			rule:          "**/foo/**",
 			baseDir:       "/tmp/test",
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"/tmp/test/**/foo/*/**"},
 		},
 		{
 			name:          "** excludes everything except root",
 			rule:          "**",
 			baseDir:       "/tmp/test",
-			expectedGlobs: []string{exactGlobPrefix + "/tmp/test/*/**"},
+			expectedGlobs: []string{"/tmp/test/*/**"},
 		},
 		{
 			name:          "!foo/** re-includes contents via negation",
 			rule:          "!foo/**",
 			baseDir:       "/tmp/test",
-			expectedGlobs: []string{exactGlobPrefix + "!/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"!/tmp/test/**/foo/*/**"},
 		},
 	}
 
@@ -1685,25 +1685,25 @@ func TestExactRuleGlobs_legacyEscapesAfterJoin(t *testing.T) {
 			name:     "unanchored dollar in rule is escaped once",
 			rule:     "*$",
 			baseDir:  "/tmp/a$b",
-			expected: exactGlobPrefix + `/tmp/a\$b/**/*\$`,
+			expected: `/tmp/a\$b/**/*\$`,
 		},
 		{
 			name:     "anchored dollar in rule is escaped once",
 			rule:     "/*$",
 			baseDir:  "/tmp/a$b",
-			expected: exactGlobPrefix + `/tmp/a\$b/*\$`,
+			expected: `/tmp/a\$b/*\$`,
 		},
 		{
 			name:     "UNC admin share keeps its escape",
 			rule:     "node_modules",
 			baseDir:  `//server/C$/work`,
-			expected: exactGlobPrefix + `//server/C\$/work/**/node_modules`,
+			expected: `//server/C\$/work/**/node_modules`,
 		},
 		{
 			name:     "escaped trailing space becomes a character class",
 			rule:     `foo\ `,
 			baseDir:  "/tmp/a$b",
-			expected: exactGlobPrefix + `/tmp/a\$b/**/foo[ ]`,
+			expected: `/tmp/a\$b/**/foo[ ]`,
 		},
 	}
 
@@ -1828,7 +1828,7 @@ func TestParseIgnoreRuleToGlobs_TrailingWhitespaceLikeGit(t *testing.T) {
 	t.Run("an escaped trailing space is written as a character class", func(t *testing.T) {
 		for _, enableMetacharacterFix := range []bool{false, true} {
 			globs := parseIgnoreRuleToGlobs(`trail\  `, "/base", []string{}, enableMetacharacterFix, true)
-			assert.Equal(t, []string{exactGlobPrefix + "/base/**/trail[ ]"}, globs, "metacharacter fix %v", enableMetacharacterFix)
+			assert.Equal(t, []string{"/base/**/trail[ ]"}, globs, "metacharacter fix %v", enableMetacharacterFix)
 		}
 	})
 
@@ -2824,4 +2824,44 @@ func TestFileFilter_Metrics(t *testing.T) {
 		assert.Contains(t, metacharFix.ints, metricFilterInputFileCount)
 		assert.NotContains(t, metacharFix.ints, metricRulesBuildDurationMs)
 	})
+}
+
+// A glob ending in "/" names a folder, and keeps matching the files below it with git semantics on too.
+// The expected kept files are the ones the flag-off matcher keeps for each glob.
+func TestGetFilteredFiles_FolderOnlyGlobsKeepTheSameFilesWithGitSemantics(t *testing.T) {
+	root := t.TempDir()
+	for _, p := range []string{"foo", "a/foo/c.js", "dist/b.js", "sub/dist/x.js", "keep.js", "node_modules/a.js", "sub/node_modules/b.js"} {
+		createFileInPath(t, filepath.Join(root, p), []byte("x"))
+	}
+	rootGlob := filepath.ToSlash(root)
+	for _, test := range []struct {
+		glob string
+		kept []string
+	}{
+		{glob: rootGlob + "/**/dist/", kept: []string{"a/foo/c.js", "foo", "keep.js", "node_modules/a.js", "sub/node_modules/b.js"}},
+		{glob: "dist/", kept: []string{"a/foo/c.js", "foo", "keep.js", "node_modules/a.js", "sub/node_modules/b.js"}},
+		{glob: "node_modules/", kept: []string{"a/foo/c.js", "dist/b.js", "foo", "keep.js", "sub/dist/x.js"}},
+		{glob: rootGlob + "/**/foo/", kept: []string{"dist/b.js", "foo", "keep.js", "node_modules/a.js", "sub/dist/x.js", "sub/node_modules/b.js"}},
+	} {
+		for _, metacharFix := range []bool{false, true} {
+			for _, gitSemantics := range []bool{false, true} {
+				name := fmt.Sprintf("glob=%s metachar=%v git=%v", strings.ReplaceAll(test.glob, rootGlob, "<root>"), metacharFix, gitSemantics)
+				t.Run(name, func(t *testing.T) {
+					logger := log.Logger
+					ff := NewFileFilter(root, &logger, WithConfig(newTestConfig(map[string]bool{
+						FF_FILE_FILTER_METACHARACTER_FIX: metacharFix,
+						FF_FILE_FILTER_GIT_SEMANTICS:     gitSemantics,
+					})))
+					var kept []string
+					for f := range ff.GetFilteredFiles(ff.GetAllFiles(), []string{test.glob}) {
+						rel, err := filepath.Rel(root, f)
+						require.NoError(t, err)
+						kept = append(kept, filepath.ToSlash(rel))
+					}
+					slices.Sort(kept)
+					assert.Equal(t, test.kept, kept)
+				})
+			}
+		}
+	}
 }

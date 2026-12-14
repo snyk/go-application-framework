@@ -7,7 +7,7 @@ import (
 
 // ruleMarkPrefixes lists the private marks GetRules keeps out of its output. Add a new mark here and
 // splitRuleMark strips it and restore puts it back.
-var ruleMarkPrefixes = []string{exactGlobPrefix}
+var ruleMarkPrefixes []string
 
 // ruleMarkStore keeps the marks of the globs GetRules returned, so that GetFilteredFiles can apply them to
 // the same globs. Marks are keyed by glob string, so call order and duplicates do not matter. The map only grows
