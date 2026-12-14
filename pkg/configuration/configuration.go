@@ -118,7 +118,8 @@ type extendedViper struct {
 	// pinnedFile is the file given to WithPinnedFile. When it is set, configFiles are not used.
 	pinnedFile string
 	// pinRejected is true when pinnedFile cannot name a configuration file, see validatePinnedFile.
-	pinRejected bool
+	pinRejected       bool
+	pinnedFileOptions []JsonOption
 	// loadErr is the error of loadFiles, kept for CheckStorage: why the configuration has no storage although it asked
 	// for one. It wraps ErrPinnedFileUnusable or ErrNoHomeDirectory, or is nil.
 	loadErr error
@@ -287,6 +288,30 @@ func WithPinnedFile(path string) Opts {
 	}
 }
 
+// WithPinnedFileMode sets the permissions for writes to a pinned file (default 0600).
+// JsonStorage.Refresh removes permissions outside mode. This option has no effect without WithPinnedFile.
+func WithPinnedFileMode(mode fs.FileMode) Opts {
+	return func(c Configuration) {
+		ev, ok := c.(*extendedViper)
+		if !ok {
+			panic("configuration must be used with WithPinnedFileMode()")
+		}
+		ev.pinnedFileOptions = append(ev.pinnedFileOptions, withFileMode(mode))
+	}
+}
+
+// WithPinnedFileGroup sets the group on writes to a pinned file on Unix.
+// By default the group is unchanged. This option has no effect without WithPinnedFile.
+func WithPinnedFileGroup(gid int) Opts {
+	return func(c Configuration) {
+		ev, ok := c.(*extendedViper)
+		if !ok {
+			panic("configuration must be used with WithPinnedFileGroup()")
+		}
+		ev.pinnedFileOptions = append(ev.pinnedFileOptions, withGroup(gid))
+	}
+}
+
 // PinnedFile returns the cleaned path that WithPinnedFile pinned config to. It returns empty when config is not pinned or
 // WithPinnedFile rejected the path, see validatePinnedFile. It reports the path even when the file could not be read, so
 // a default that sits next to the file, such as the profile directory, does not depend on the contents of the file.
@@ -431,7 +456,8 @@ func (ev *extendedViper) pinFile() error {
 	}
 
 	path := filepath.Clean(ev.pinnedFile)
-	ev.storage = NewJsonStorage(path, WithConfiguration(ev), withBlankFileAsEmpty(), withExactNumbers())
+	options := append([]JsonOption{WithConfiguration(ev), withBlankFileAsEmpty(), withExactNumbers()}, ev.pinnedFileOptions...)
+	ev.storage = NewJsonStorage(path, options...)
 	ev.configType = jsonFile
 	ev.viper.SetConfigFile(path)
 	ev.viper.SetConfigType(configFileType)
