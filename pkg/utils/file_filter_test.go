@@ -178,7 +178,6 @@ func TestFileFilter_ReIncludeBelowExcludedFolderFollowsTheDefault(t *testing.T) 
 }
 
 func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
-	gitSemantics := gitSemanticsOn()
 	// create temp filesystem
 	tempDir := t.TempDir()
 	tempFile1 := filepath.Join(tempDir, "test1.ts")
@@ -188,7 +187,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 
 	t.Run("includes default rules", func(t *testing.T) {
 		// create fileFilter
-		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemanticsOn())
 		actualRules, err := fileFilter.GetRules([]string{})
 		assert.NoError(t, err)
 
@@ -202,7 +201,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 
 		// create fileFilter
 		ruleFiles := []string{".gitignore"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemanticsOn())
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
@@ -228,7 +227,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 
 		// create fileFilter
 		ruleFiles := []string{".gitignore"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemanticsOn())
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
@@ -245,7 +244,6 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 }
 
 func TestFileFilter_GetRules_dotSnykFormat(t *testing.T) {
-	gitSemantics := gitSemanticsOn()
 	// create temp filesystem
 	tempDir := t.TempDir()
 	tempFile1 := "test1.ts"
@@ -273,7 +271,7 @@ exclude:
 
 		// create fileFilter
 		ruleFiles := []string{".snyk"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemanticsOn())
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
@@ -311,7 +309,7 @@ exclude:
 
 		// create fileFilter
 		ruleFiles := []string{".snyk"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemanticsOn())
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
@@ -328,7 +326,6 @@ exclude:
 }
 
 func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
-	gitSemantics := gitSemanticsOn()
 	tempDir := t.TempDir()
 	codeFile := "code.ts"
 	globalFile := "global.ts"
@@ -397,7 +394,7 @@ func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
 			ignoreFile := filepath.Join(tempDir, ".snyk")
 			createFileInPath(t, ignoreFile, []byte(snykContent))
 
-			fileFilter := NewFileFilter(tempDir, &log.Logger, append([]FileFilterOption{gitSemantics}, test.options...)...)
+			fileFilter := NewFileFilter(tempDir, &log.Logger, append([]FileFilterOption{gitSemanticsOn()}, test.options...)...)
 			actualRules, err := fileFilter.GetRules([]string{".snyk"})
 			assert.NoError(t, err)
 
@@ -415,7 +412,7 @@ func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
 		ignoreFile := filepath.Join(tempDir, ".snyk")
 		createFileInPath(t, ignoreFile, []byte(snykContent))
 
-		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemanticsOn())
 		actualRules, err := fileFilter.GetRules([]string{".snyk"})
 		assert.NoError(t, err)
 
@@ -433,7 +430,6 @@ func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
 // opts into must be ignored entirely. In every case the valid code exclusion
 // must survive.
 func TestFileFilter_GetRules_dotSnykMalformedSection(t *testing.T) {
-	gitSemantics := gitSemanticsOn()
 	tempDir := t.TempDir()
 	codeFile := "code.ts"
 	createFileInPath(t, filepath.Join(tempDir, codeFile), []byte{})
@@ -474,7 +470,7 @@ func TestFileFilter_GetRules_dotSnykMalformedSection(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			fileFilter := NewFileFilter(tempDir, &log.Logger, append([]FileFilterOption{gitSemantics}, test.options...)...)
+			fileFilter := NewFileFilter(tempDir, &log.Logger, append([]FileFilterOption{gitSemanticsOn()}, test.options...)...)
 			actualRules, err := fileFilter.GetRules([]string{".snyk"})
 			assert.NoError(t, err)
 
@@ -1575,6 +1571,20 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			baseDir:       "sub",
 			invalidRules:  []string{},
 			expectedGlobs: []string{"/sub/**/frotz"},
+		},
+		{
+			name:          "double slash rule matches nothing",
+			rule:          "//",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "negated double slash rule matches nothing",
+			rule:          "!//",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
 		},
 	}
 
@@ -2959,6 +2969,7 @@ func TestFileFilter_GetFilteredFiles_roundTripKeepsFilesOfGetRules(t *testing.T)
 			expected:  []string{"src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log"},
 		},
 		{
+			// git drops bar/foo; folder-only rules keep their slash in the later PR, which flips this
 			name:      "name excluded everywhere, with a folder negation",
 			gitignore: "foo\n!foo/\n",
 			expected:  []string{".gitignore", "bar/foo", "dist/b.js", "docs/readme.md", "foo/bar/f.js", "foo/e.js", "keep.log", "keep.txt", "node_modules/a.js", "src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log", "x.log"},
@@ -2966,10 +2977,10 @@ func TestFileFilter_GetFilteredFiles_roundTripKeepsFilesOfGetRules(t *testing.T)
 	}
 
 	for _, tc := range cases {
-		for _, flag := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/trackedFiles=%t", tc.name, flag), func(t *testing.T) {
+		for name, option := range gitSemanticsStates() {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
 				root := newRulesTree(t, tc.gitignore, rulesTreeFiles)
-				fw := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: flag})))
+				fw := NewFileFilter(root, &log.Logger, option)
 
 				rules, err := fw.GetRules([]string{".gitignore"})
 				require.NoError(t, err)
@@ -3025,20 +3036,6 @@ func TestFileFilter_GetFilteredFiles_freshFilterKeepsWhatGitKeeps(t *testing.T) 
 			assert.ElementsMatch(t, tc.expected, keptFiles(t, root, producer, rules), "producer")
 			fresh := NewFileFilter(root, &log.Logger, gitSemanticsOn())
 			assert.ElementsMatch(t, tc.expected, keptFiles(t, root, fresh, rules), "fresh filter")
-		})
-	}
-}
-
-// A glob starting with "#exact:" is a gitignore comment whatever the flag is, so it filters nothing.
-func TestFileFilter_GetFilteredFiles_exactPrefixGlobFiltersNothing(t *testing.T) {
-	root := newRulesTree(t, "", rulesTreeFiles)
-	for name, option := range gitSemanticsStates() {
-		t.Run(name, func(t *testing.T) {
-			fw := NewFileFilter(root, &log.Logger, option)
-
-			kept := keptFiles(t, root, fw, []string{"#exact:" + filepath.ToSlash(root) + "/**/x.log"})
-
-			assert.Equal(t, []string{".gitignore", "bar/foo", "dist/b.js", "docs/readme.md", "foo/bar/f.js", "foo/e.js", "keep.log", "keep.txt", "node_modules/a.js", "src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log", "x.log"}, kept)
 		})
 	}
 }

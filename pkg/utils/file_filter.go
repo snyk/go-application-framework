@@ -948,7 +948,7 @@ func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule str
 	const slash = "/"
 	anchored := strings.HasPrefix(rule, slash) || strings.HasPrefix(rule, all)
 	rule = gitSemanticsGlobstar(strings.TrimSuffix(rule, slash))
-	if rule == "" || rule == slash {
+	if rule == slash {
 		return nil
 	}
 	rule = escape(rule)
