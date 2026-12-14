@@ -116,10 +116,11 @@ type extendedViper struct {
 	defaultCache        *cache.Cache
 
 	// pinnedFile is the file given to WithPinnedFile. When it is set, configFiles are not used.
-	pinnedFile string
+	pinnedFile      string
+	pinnedFileMode  *fs.FileMode
+	pinnedFileGroup *int
 	// pinRejected is true when pinnedFile cannot name a configuration file, see validatePinnedFile.
-	pinRejected       bool
-	pinnedFileOptions []JsonOption
+	pinRejected bool
 	// loadErr is the error of loadFiles, kept for CheckStorage: why the configuration has no storage although it asked
 	// for one. It wraps ErrPinnedFileUnusable or ErrNoHomeDirectory, or is nil.
 	loadErr error
@@ -296,7 +297,7 @@ func WithPinnedFileMode(mode fs.FileMode) Opts {
 		if !ok {
 			panic("configuration must be used with WithPinnedFileMode()")
 		}
-		ev.pinnedFileOptions = append(ev.pinnedFileOptions, withFileMode(mode))
+		ev.pinnedFileMode = &mode
 	}
 }
 
@@ -308,7 +309,7 @@ func WithPinnedFileGroup(gid int) Opts {
 		if !ok {
 			panic("configuration must be used with WithPinnedFileGroup()")
 		}
-		ev.pinnedFileOptions = append(ev.pinnedFileOptions, withGroup(gid))
+		ev.pinnedFileGroup = &gid
 	}
 }
 
@@ -456,7 +457,13 @@ func (ev *extendedViper) pinFile() error {
 	}
 
 	path := filepath.Clean(ev.pinnedFile)
-	options := append([]JsonOption{WithConfiguration(ev), withBlankFileAsEmpty(), withExactNumbers()}, ev.pinnedFileOptions...)
+	options := []JsonOption{WithConfiguration(ev), withBlankFileAsEmpty(), withExactNumbers()}
+	if ev.pinnedFileMode != nil {
+		options = append(options, withFileMode(*ev.pinnedFileMode))
+	}
+	if ev.pinnedFileGroup != nil {
+		options = append(options, withGroup(*ev.pinnedFileGroup))
+	}
 	ev.storage = NewJsonStorage(path, options...)
 	ev.configType = jsonFile
 	ev.viper.SetConfigFile(path)
