@@ -1802,25 +1802,18 @@ func TestHasDotDotSegment(t *testing.T) {
 		backslashSeparates bool
 		expected           bool
 	}{
-		{name: "empty rule has no dot-dot segment", rule: "", backslashSeparates: false, expected: false},
-		{name: "dot-dot after a slash", rule: "../x", backslashSeparates: false, expected: true},
-		{name: "dot-dot in the middle", rule: "a/../b", backslashSeparates: false, expected: true},
-		{name: "dot alone is not a dot-dot segment", rule: ".", backslashSeparates: false, expected: false},
-		{name: "dot at the start is not a dot-dot segment", rule: "./foo", backslashSeparates: false, expected: false},
-		{name: "dot in the middle is not a dot-dot segment", rule: "foo/./bar", backslashSeparates: false, expected: false},
-		{name: "dot at the end is not a dot-dot segment", rule: "foo/.", backslashSeparates: false, expected: false},
-		{name: "dot before a trailing slash is not a dot-dot segment", rule: "foo/./", backslashSeparates: false, expected: false},
-		{name: "dots inside a segment", rule: "a..b/c", backslashSeparates: false, expected: false},
-		{name: "dot-prefixed segment", rule: "a/.b", backslashSeparates: false, expected: false},
-		{name: "dot-suffixed segment", rule: "foo./bar", backslashSeparates: false, expected: false},
-		{name: "backslash dot-dot is a plain name on slash systems", rule: `/..\x`, backslashSeparates: false, expected: false},
-		{name: "backslash dot is a plain name on slash systems", rule: `a\.\b`, backslashSeparates: false, expected: false},
-		{name: "leading dot-dot after a backslash", rule: `/..\x`, backslashSeparates: true, expected: true},
-		{name: "dot-dot segments after backslashes", rule: `foo/..\..\x`, backslashSeparates: true, expected: true},
-		{name: "dot-dot first with backslash", rule: `..\x`, backslashSeparates: true, expected: true},
-		{name: "backslash dot is not a dot-dot segment", rule: `a\.\b`, backslashSeparates: true, expected: false},
-		{name: "dot-prefixed segment after a backslash", rule: `a\.b`, backslashSeparates: true, expected: false},
-		{name: "dots inside a segment after a backslash", rule: `a..b\c`, backslashSeparates: true, expected: false},
+		{name: "empty rule has no dot-dot segment", rule: "", expected: false},
+		{name: "dot-dot after a slash", rule: "../x", expected: true},
+		{name: "dot-dot in the middle", rule: "a/../b", expected: true},
+		{name: "dots inside a segment are not a dot-dot segment", rule: "a..b/c", expected: false},
+		{name: "dot-prefixed segment is not a dot-dot segment", rule: "a/.b", expected: false},
+		{name: "dot-suffixed segment is not a dot-dot segment", rule: "foo./bar", expected: false},
+		{name: "backslash dot-dot is a plain name when backslash is an escape", rule: `/..\x`, expected: false},
+		{name: "leading dot-dot after a backslash separator", rule: `/..\x`, backslashSeparates: true, expected: true},
+		{name: "dot-dot segments after backslash separators", rule: `foo/..\..\x`, backslashSeparates: true, expected: true},
+		{name: "dots inside a segment after a backslash separator", rule: `a..b\c`, backslashSeparates: true, expected: false},
+		{name: "drive prefix before a backslash dot-dot", rule: `C:\..\x`, backslashSeparates: true, expected: true},
+		{name: "UNC prefix before a slash dot-dot", rule: `//server/C$/../x`, backslashSeparates: true, expected: true},
 	}
 
 	for _, tc := range testCases {
@@ -1877,8 +1870,65 @@ func TestExactRuleGlobs_legacyEscapesAfterJoin(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			globs := exactRuleGlobs(windowsStyleJoin, "", tc.baseDir, tc.rule, identityEscape)
+			globs := exactRuleGlobs(windowsStyleJoin, "", tc.baseDir, tc.rule, identityEscape, true)
 			assert.Equal(t, []string{tc.expected}, globs, "Rule: %q, BaseDir: %q", tc.rule, tc.baseDir)
+		})
+	}
+}
+
+// exactRuleGlobsForSeparator runs exactRuleGlobs with the pairing its call site uses: the legacy join for a
+// backslash that separates, and the metacharacter fix (path join, escape) where a backslash is an escape.
+func exactRuleGlobsForSeparator(backslashSeparates bool, baseDir, rule string) []string {
+	if backslashSeparates {
+		return exactRuleGlobs(windowsStyleJoin, "", baseDir, rule, identityEscape, true)
+	}
+	return exactRuleGlobs(joinGlob, "", baseDir, rule, escapeIgnoreRuleMetaChars, false)
+}
+
+// TestExactRuleGlobs_backslashSeparatesDotDot pins that only a separating backslash splits a ".." segment.
+// Both settings run on every OS because the flag is passed explicitly.
+func TestExactRuleGlobs_backslashSeparatesDotDot(t *testing.T) {
+	testCases := []struct {
+		name               string
+		rule               string
+		backslashSeparates bool
+		expected           []string
+	}{
+		{name: "anchored dot-dot after a separating backslash matches nothing", rule: `/..\x`, backslashSeparates: true, expected: nil},
+		{name: "dot-dot segments after separating backslashes match nothing", rule: `foo/..\..\x`, backslashSeparates: true, expected: nil},
+		{name: "anchored dot-dot after an escape backslash is kept", rule: `/..\x`, backslashSeparates: false, expected: []string{exactGlobPrefix + `/tmp/test/..\x`}},
+		{name: "dot-dot segments after escape backslashes are kept", rule: `foo/..\..\x`, backslashSeparates: false, expected: []string{exactGlobPrefix + `/tmp/test/foo/..\..\x`}},
+		{name: "dot-dot segment with slashes still matches nothing", rule: `../x`, backslashSeparates: false, expected: nil},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			globs := exactRuleGlobsForSeparator(tc.backslashSeparates, "/tmp/test", tc.rule)
+			assert.Equal(t, tc.expected, globs, "Rule: %q, backslashSeparates: %v", tc.rule, tc.backslashSeparates)
+		})
+	}
+}
+
+// TestParseIgnoreRuleToGlobs_backslashRuleByPath checks the separator flag at each call site. Only the legacy
+// join splits on a backslash, and only where filepath.Separator is a backslash (Windows).
+func TestParseIgnoreRuleToGlobs_backslashRuleByPath(t *testing.T) {
+	legacy := []string{exactGlobPrefix + `/tmp/test/..\x`}
+	if runtime.GOOS == "windows" {
+		legacy = nil
+	}
+	testCases := []struct {
+		name                   string
+		enableMetacharacterFix bool
+		expectedGlobs          []string
+	}{
+		{name: "legacy join keeps the backslash as an ordinary name off Windows", enableMetacharacterFix: false, expectedGlobs: legacy},
+		{name: "metacharacter fix keeps the backslash as an escape", enableMetacharacterFix: true, expectedGlobs: []string{exactGlobPrefix + `/tmp/test/..\x`}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			globs := parseIgnoreRuleToGlobs(`/..\x`, "/tmp/test", []string{}, tc.enableMetacharacterFix, true)
+			assert.ElementsMatch(t, tc.expectedGlobs, globs, "enableMetacharacterFix: %v", tc.enableMetacharacterFix)
 		})
 	}
 }

@@ -884,7 +884,7 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 	}
 
 	if gitSemantics {
-		return exactRuleGlobs(joinGlob, prefix, baseDir, rule, escapeIgnoreRuleMetaChars)
+		return exactRuleGlobs(joinGlob, prefix, baseDir, rule, escapeIgnoreRuleMetaChars, false)
 	}
 
 	startingSlash := strings.HasPrefix(rule, slash)
@@ -952,11 +952,12 @@ func gitSemanticsGlobstar(rule string) string {
 // Metacharacter fix: the caller escapes baseDir and passes escapeIgnoreRuleMetaChars as escape.
 // Legacy: baseDir and rule are raw, escape is identity, and join escapes the joined path, so no
 // escaping sees a backslash-separated path (filepath.Join on Windows).
-func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule string, escape func(string) string) []string {
+// backslashSeparates is set only where join reads a backslash as a separator (the legacy join on Windows).
+func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule string, escape func(string) string, backslashSeparates bool) []string {
 	const all = "**"
 	const slash = "/"
 	// Git compares ".." literally, so such a rule matches nothing; joining would clean it and reach outside the folder.
-	if hasDotDotSegment(rule, filepath.Separator == '\\') {
+	if hasDotDotSegment(rule, backslashSeparates) {
 		return nil
 	}
 	anchored := strings.HasPrefix(rule, slash) || strings.HasPrefix(rule, all) || hasInnerSlash(rule)
@@ -1029,7 +1030,7 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics boo
 	}
 
 	if gitSemantics {
-		return exactRuleGlobs(legacyExactJoin, prefix, baseDir, rule, identityEscape)
+		return exactRuleGlobs(legacyExactJoin, prefix, baseDir, rule, identityEscape, filepath.Separator == '\\')
 	}
 
 	startingSlash := strings.HasPrefix(rule, slash)
