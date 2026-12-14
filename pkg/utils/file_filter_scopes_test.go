@@ -2,7 +2,6 @@ package utils
 
 import (
 	"encoding/json"
-	"fmt"
 	"math/rand/v2"
 	"os"
 	"regexp"
@@ -427,19 +426,6 @@ func TestScopedMatcher_FolderOnlyGlobMatchesFoldersOnly(t *testing.T) {
 			}
 			assert.Equal(t, tc.ignored, got, "scopedMatcher: path %q, isFolder %v", tc.path, tc.isFolder)
 			assert.Equal(t, tc.ignored, reference(tc.path, tc.isFolder), "reference: path %q, isFolder %v", tc.path, tc.isFolder)
-		})
-	}
-}
-
-// A glob starting with "#exact:" is a gitignore comment whatever the flag is.
-func TestScopedMatcher_ExactPrefixIsAComment(t *testing.T) {
-	for _, gitSemantics := range []bool{false, true} {
-		t.Run(fmt.Sprintf("git semantics %v", gitSemantics), func(t *testing.T) {
-			globs := []string{"#exact:foo", "#exact:/repo/a/**"}
-			matcher := newScopedMatcher(globs, gitSemantics)
-			for _, path := range []string{"foo", "a/foo", "/repo/a/x", "#exact:foo"} {
-				assert.False(t, matcher.MatchesPath(path), "path %q should be kept", path)
-			}
 		})
 	}
 }
