@@ -55,6 +55,19 @@ func Test_WithPinnedFile_ModeAndGroup(t *testing.T) {
 	assert.Equal(t, 42, (*calls)[0].gid)
 }
 
+func Test_WithPinnedFile_ExplicitZeroModeAndGroup(t *testing.T) {
+	calls := recordChown(t)
+	file := filepath.Join(t.TempDir(), "config.json")
+	c := NewWithOpts(WithPinnedFileMode(0), WithPinnedFileGroup(0), WithPinnedFile(file))
+	c.PersistInStorage("a")
+
+	c.Set("a", "x")
+
+	assert.Equal(t, fs.FileMode(0), modeOf(t, file))
+	require.Len(t, *calls, 1)
+	assert.Equal(t, 0, (*calls)[0].gid)
+}
+
 func Test_WithPinnedFileModeAndGroup_NoEffectWithoutPinnedFile(t *testing.T) {
 	isolateHome(t)
 	calls := recordChown(t)
