@@ -126,3 +126,18 @@ func Test_UnsetWithError_MarksTheKeyPersistedLikeUnset(t *testing.T) {
 
 	assert.Equal(t, "some-value", readStoredValues(t, path)["some-key"])
 }
+
+func Test_UnsetWithError_FailedWriteLeavesTheKeyUnpersisted(t *testing.T) {
+	storage := mocks.NewMockStorage(gomock.NewController(t))
+	config := configuration.NewWithOpts()
+	config.SetStorage(storage)
+	writeErr := errors.New("disk full")
+	storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil)
+	storage.EXPECT().Set("some-key", gomock.Any()).Return(writeErr)
+	storage.EXPECT().Unlock().Return(nil)
+
+	assert.ErrorIs(t, config.UnsetWithError(t.Context(), "some-key"), writeErr)
+
+	// the mock expects no further storage.Set, so a persisted key fails here
+	config.Set("some-key", "after")
+}

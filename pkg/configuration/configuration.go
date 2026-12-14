@@ -832,10 +832,13 @@ func (ev *extendedViper) SetWithError(ctx context.Context, key string, value int
 // UnsetWithError implements Configuration.UnsetWithError.
 func (ev *extendedViper) UnsetWithError(ctx context.Context, key string) error {
 	keys := append([]string{key}, ev.GetAlternativeKeys(key)...)
+	if err := ev.persistThenApply(ctx, keys, keyDeleted); err != nil {
+		return err
+	}
 	for _, k := range keys {
 		ev.PersistInStorage(k)
 	}
-	return ev.persistThenApply(ctx, keys, keyDeleted)
+	return nil
 }
 
 func (ev *extendedViper) persistThenApply(ctx context.Context, keys []string, value interface{}) error {
