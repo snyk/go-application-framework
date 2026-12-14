@@ -54,8 +54,9 @@ type Configuration interface {
 	// storage error and leaves memory unchanged on failure. A persisted key without a storage returns ErrNoStorage.
 	// It must not be called while holding the storage lock, which is not re-entrant.
 	SetWithError(ctx context.Context, key string, value interface{}) error
-	// UnsetWithError is like Unset, but it writes under the storage lock, returns the storage error and leaves
-	// memory unchanged on failure. Without a storage it returns ErrNoStorage.
+	// UnsetWithError is like Unset, and like Unset it marks key and its alternative keys for PersistInStorage. It
+	// writes under the storage lock, returns the storage error and leaves memory unchanged on failure. Without a
+	// storage it returns ErrNoStorage.
 	// It must not be called while holding the storage lock, which is not re-entrant.
 	UnsetWithError(ctx context.Context, key string) error
 	IsSet(key string) bool
