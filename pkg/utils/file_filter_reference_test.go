@@ -152,7 +152,7 @@ func referenceMatcher(globs []string, gitSemantics bool) func(path string) bool 
 	var rules []rule
 	for _, glob := range globs {
 		expr, negated := globRegexp(glob)
-		if gitSemantics {
+		if exactGlob(glob, gitSemantics) {
 			expr = exactExpr(expr)
 		}
 		if compiled, err := regexp.Compile(expr); expr != "" && err == nil {

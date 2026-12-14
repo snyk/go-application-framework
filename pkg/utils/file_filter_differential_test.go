@@ -436,6 +436,25 @@ func TestCompileRuleMatcher_detectsNegationsLikeTheLibrary(t *testing.T) {
 	}
 }
 
+// The flag-off shortcut in potentiallyReincluded is valid only when no glob is exact.
+func TestCompileRuleMatcher_isExactOnlyWhenAGlobIsExact(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		globs        []string
+		gitSemantics bool
+		exact        bool
+	}{
+		{name: "folder-only glob, git semantics on", globs: []string{"/repo/**/dist/"}, gitSemantics: true, exact: false},
+		{name: "name glob, git semantics on", globs: []string{"/repo/a/b"}, gitSemantics: true, exact: true},
+		{name: "folder-only and name globs, git semantics on", globs: []string{"/repo/**/dist/", "/repo/a/b"}, gitSemantics: true, exact: true},
+		{name: "name glob, git semantics off", globs: []string{"/repo/a/b"}, gitSemantics: false, exact: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.exact, compileRuleMatcher(test.globs, test.gitSemantics).exact)
+		})
+	}
+}
+
 // TestGetFilteredFiles_MatchesReferenceForPlainGlobs runs hand-written globs with both flags. With git semantics
 // "foo" and "build" match only the path they name, but an excluded folder still excludes what is below it.
 func TestGetFilteredFiles_MatchesReferenceForPlainGlobs(t *testing.T) {

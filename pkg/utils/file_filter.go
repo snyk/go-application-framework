@@ -422,7 +422,8 @@ func compileRuleMatcher(globs []string, gitSemantics bool) ruleMatcher {
 		negations = newScopedMatcher(append([]string{matchEveryPath}, negated...), gitSemantics)
 	}
 
-	return ruleMatcher{rules: rules, negations: negations, exact: gitSemantics && len(globs) > 0}
+	exact := slices.ContainsFunc(globs, func(glob string) bool { return exactGlob(glob, gitSemantics) })
+	return ruleMatcher{rules: rules, negations: negations, exact: exact}
 }
 
 // potentiallyReincluded reports whether file, inside an excluded folder, may be re-included by a negation rule.
