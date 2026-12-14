@@ -47,7 +47,6 @@ type FileFilter struct {
 	dotSnykSections []DotSnykExcludeSectionName
 	config          configuration.Configuration
 	metrics         *metrics.Accumulator
-	skippedCount    atomic.Int64 // reported skipped symlinks not yet added to the metric
 }
 
 // DotSnykExcludeSectionName is the name of an `exclude` section in a .snyk
@@ -194,26 +193,8 @@ func (fw *FileFilter) recordBool(variant, key string, getMetric func() bool) {
 	}
 }
 
-// symlinkError reports that Path is a symbolic link.
-type symlinkError struct{ Path string }
-
-func (e *symlinkError) Error() string {
-	return fmt.Sprintf("%s is a symbolic link. Snyk does not follow symbolic links; pass the real path instead.", e.Path)
-}
-
-func (fw *FileFilter) reportSkippedSymlink(path string) {
-	fw.logger.Debug().Err(&symlinkError{Path: filepath.Clean(path)}).Msg("skipping symbolic link")
-	if fw.metrics.IsRecording() {
-		fw.skippedCount.Add(1)
-	}
-}
-
-// flushSkippedSymlinkCount adds the symlinks reported since the last flush to the metric in one step, as a
-// folder tree can hold thousands of them and resolving the variant costs feature flag lookups.
-func (fw *FileFilter) flushSkippedSymlinkCount() {
-	if count := fw.skippedCount.Swap(0); count > 0 {
-		fw.metrics.AddToSum(buildMetricKey(fw.metricVariant(), metricSkippedSymlinkCount), int(count))
-	}
+func (fw *FileFilter) logSkippedSymlink(path string) {
+	fw.logger.Debug().Str("path", filepath.Clean(path)).Msg("skipping symbolic link")
 }
 
 func (fw *FileFilter) recordSumLazy(variant, key string, getMetric func() int) {
@@ -270,12 +251,18 @@ func (fw *FileFilter) GetAllFiles() chan string {
 	return fw.walkFiles(true)
 }
 
-// GetRules walks without reporting symlinks, as the GetAllFiles walk that follows it reports the same ones.
+// walkFiles walks fw.path and streams non-directory paths on the returned channel.
+// GetRules calls it with reportSymlinks=false, as the GetAllFiles walk that follows reports the same ones.
 func (fw *FileFilter) walkFiles(reportSymlinks bool) chan string {
 	var filesCh = make(chan string)
 	go func() {
+		skipped := 0
 		defer close(filesCh)
-		defer fw.flushSkippedSymlinkCount()
+		defer func() {
+			if skipped > 0 {
+				fw.metrics.AddToSum(buildMetricKey(fw.metricVariant(), metricSkippedSymlinkCount), skipped)
+			}
+		}()
 
 		gitSemantics := fw.gitSemantics()
 		legacyBehaviour := fw.legacyBehaviour()
@@ -286,7 +273,10 @@ func (fw *FileFilter) walkFiles(reportSymlinks bool) chan string {
 
 			if !legacyBehaviour && d.Type()&fs.ModeSymlink != 0 {
 				if reportSymlinks {
-					fw.reportSkippedSymlink(path)
+					fw.logSkippedSymlink(path)
+					if fw.metrics.IsRecording() {
+						skipped++
+					}
 				}
 				// WalkDir does not enter symlinks and treats them differently: SkipDir on a symlink would skip
 				// the rest of its parent folder, so return nil.
@@ -368,15 +358,15 @@ func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan
 		var matching sync.WaitGroup
 		defer close(filteredFilesCh)
 		defer matching.Wait()
-		fw.filterFiles(folders.matchAhead(filesCh, fw.max_threads, &matching), folders.isExcluded, filteredFilesCh, start)
+		fw.filterFiles(folders.matchAhead(filesCh, fw.max_threads, &matching), folders, filteredFilesCh, start)
 	}()
 
 	return filteredFilesCh
 }
 
-// filterFiles consumes files from filesCh, filters them using isExcluded, and sends
+// filterFiles consumes files from filesCh, filters them using folders, and sends
 // non-excluded files to filteredFilesCh. It records metrics.
-func (fw *FileFilter) filterFiles(filesCh <-chan string, isExcluded func(string) bool, filteredFilesCh chan<- string, start time.Time) {
+func (fw *FileFilter) filterFiles(filesCh <-chan string, folders *folderExclusions, filteredFilesCh chan<- string, start time.Time) {
 	ctx := context.Background()
 	availableThreads := semaphore.NewWeighted(fw.max_threads)
 	variant := fw.metricVariant()
@@ -391,7 +381,7 @@ func (fw *FileFilter) filterFiles(filesCh <-chan string, isExcluded func(string)
 		}
 		go func(f string) {
 			defer availableThreads.Release(1)
-			if !isExcluded(f) {
+			if !folders.isExcluded(f) {
 				filteredFilesCh <- f
 				resolvedFileCount.Add(1)
 			}
@@ -404,9 +394,10 @@ func (fw *FileFilter) filterFiles(filesCh <-chan string, isExcluded func(string)
 		fw.logger.Err(err).Msg("failed to wait for all threads")
 	}
 
-	fw.flushSkippedSymlinkCount()
-
 	// Record metrics
+	if count := folders.skippedCount.Load(); count > 0 {
+		fw.metrics.AddToSum(buildMetricKey(variant, metricSkippedSymlinkCount), int(count))
+	}
 	fw.recordSumLazy(variant, metricFilterInputFileCount, func() int {
 		return candidateFileCount
 	})

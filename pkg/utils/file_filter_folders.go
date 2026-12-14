@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 type excludedFolder struct {
@@ -28,6 +29,7 @@ type folderExclusions struct {
 	mu              sync.Mutex
 	folders         map[string]func() excludedFolder
 	reported        sync.Map // skipped symlinks this run has reported
+	skippedCount    atomic.Int64
 }
 
 func (fw *FileFilter) newFolderExclusions(rules []string) *folderExclusions {
@@ -110,7 +112,10 @@ func (e *folderExclusions) isExcluded(file string) bool {
 
 func (e *folderExclusions) reportSkippedSymlink(path string) {
 	if _, reported := e.reported.LoadOrStore(filepath.Clean(path), struct{}{}); !reported {
-		e.filter.reportSkippedSymlink(path)
+		e.filter.logSkippedSymlink(path)
+		if e.filter.metrics.IsRecording() {
+			e.skippedCount.Add(1)
+		}
 	}
 }
 

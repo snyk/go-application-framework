@@ -48,6 +48,13 @@ func symlinkConfigOpt(legacy, gitSemantics bool) FileFilterOption {
 	}))
 }
 
+func gitSemanticsStates() map[string]FileFilterOption {
+	return map[string]FileFilterOption{
+		"git semantics on":  WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})),
+		"git semantics off": WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: false})),
+	}
+}
+
 func unreadableSymlinkTargets() map[string]func(t *testing.T, root string) string {
 	return map[string]func(t *testing.T, root string) string{
 		"broken link": func(t *testing.T, root string) string {
@@ -63,34 +70,25 @@ func unreadableSymlinkTargets() map[string]func(t *testing.T, root string) strin
 	}
 }
 
-func gitSemanticsStates() map[string]FileFilterOption {
-	return map[string]FileFilterOption{
-		"git semantics on":  WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})),
-		"git semantics off": WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: false})),
-	}
-}
-
 // requireLoggedAndCounted decodes the logs as JSON, as zerolog escapes the backslashes of Windows paths.
 func requireLoggedAndCounted(t *testing.T, logs *bytes.Buffer, recorder *metrics.RecorderFake, expected ...string) {
 	t.Helper()
 
-	var logged, want []string
+	var logged []string
 	if trimmed := strings.TrimSpace(logs.String()); trimmed != "" {
 		for _, line := range strings.Split(trimmed, "\n") {
-			var entry struct{ Level, Error string }
+			var entry struct{ Level, Message, Path string }
 			require.NoError(t, json.Unmarshal([]byte(line), &entry))
 			assert.Equal(t, "debug", entry.Level)
-			logged = append(logged, entry.Error)
+			assert.Equal(t, "skipping symbolic link", entry.Message)
+			logged = append(logged, entry.Path)
 		}
 	}
-	for _, path := range expected {
-		want = append(want, (&symlinkError{Path: path}).Error())
-	}
-	assert.ElementsMatch(t, want, logged)
+	assert.ElementsMatch(t, expected, logged)
 	recorded := recordedMetrics(t, recorder)
 	if len(expected) == 0 {
 		for _, m := range recorded {
-			assert.Equal(t, 0, m.ints[metricSkippedSymlinkCount])
+			assert.NotContains(t, m.ints, metricSkippedSymlinkCount)
 		}
 		return
 	}
@@ -142,22 +140,35 @@ func TestFileFilter_ReportsSkippedSymlinksOnEveryScan(t *testing.T) {
 func TestGetRules_IgnoresSymlinkedRuleFile(t *testing.T) {
 	for name, option := range gitSemanticsStates() {
 		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			rules := filepath.Join(t.TempDir(), "rules")
-			createFileInPath(t, rules, []byte("*.js\n"))
-			createSymlink(t, rules, filepath.Join(root, ".gitignore"))
-			createFileInPath(t, filepath.Join(root, "a.js"), []byte("x"))
-			recorder := newMetricsRecorder(t)
-			var logs bytes.Buffer
-			logger := zerolog.New(zerolog.SyncWriter(&logs))
-			fileFilter := NewFileFilter(root, &logger, option, WithMetrics(recorder))
+			t.Run("readable symlinked rule file", func(t *testing.T) {
+				root := t.TempDir()
+				rules := filepath.Join(t.TempDir(), "rules")
+				createFileInPath(t, rules, []byte("*.js\n"))
+				createSymlink(t, rules, filepath.Join(root, ".gitignore"))
+				createFileInPath(t, filepath.Join(root, "a.js"), []byte("x"))
+				recorder := newMetricsRecorder(t)
+				var logs bytes.Buffer
+				logger := zerolog.New(zerolog.SyncWriter(&logs))
+				fileFilter := NewFileFilter(root, &logger, option, WithMetrics(recorder))
 
-			globs, err := fileFilter.GetRules([]string{".gitignore"})
-			require.NoError(t, err)
+				globs, err := fileFilter.GetRules([]string{".gitignore"})
+				require.NoError(t, err)
 
-			assert.Equal(t, []string{"**/.git/**"}, globs)
-			assert.Equal(t, []string{filepath.Join(root, "a.js")}, drainFilteredFiles(t, fileFilter.GetFilteredFiles(fileFilter.GetAllFiles(), globs)))
-			requireLoggedAndCounted(t, &logs, recorder, filepath.Join(root, ".gitignore"))
+				assert.Equal(t, []string{"**/.git/**"}, globs)
+				assert.Equal(t, []string{filepath.Join(root, "a.js")}, drainFilteredFiles(t, fileFilter.GetFilteredFiles(fileFilter.GetAllFiles(), globs)))
+				requireLoggedAndCounted(t, &logs, recorder, filepath.Join(root, ".gitignore"))
+			})
+
+			for targetName, target := range unreadableSymlinkTargets() {
+				t.Run(targetName, func(t *testing.T) {
+					root := t.TempDir()
+					createSymlink(t, target(t, root), filepath.Join(root, ".gitignore"))
+
+					globs, err := NewFileFilter(root, &log.Logger, option).GetRules([]string{".gitignore"})
+					require.NoError(t, err)
+					assert.Equal(t, []string{"**/.git/**"}, globs)
+				})
+			}
 		})
 	}
 }
@@ -224,16 +235,16 @@ func TestGetFilteredFiles_ReportsSymlinkOnceUnderConcurrency(t *testing.T) {
 			fileFilter := NewFileFilter(root, &logger, option, WithMetrics(recorder), WithThreadNumber(8))
 
 			assert.Empty(t, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), nil)))
-			assert.Empty(t, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), nil)))
+			requireLoggedAndCounted(t, &logs, recorder, link, filepath.Join(root, "linked-dir"))
 
+			assert.Empty(t, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), nil)))
 			requireLoggedAndCounted(t, &logs, recorder, link, filepath.Join(root, "linked-dir"), link, filepath.Join(root, "linked-dir"))
 		})
 	}
 }
 
-//nolint:misspell // matches backend feature flag name
 func TestLegacyBehaviour(t *testing.T) {
-	t.Run("flag on returns symlinked file and dir without descending or reporting skips", func(t *testing.T) {
+	t.Run("flag on lists symlink entries without descending", func(t *testing.T) {
 		for _, gitSemantics := range []bool{false, true} {
 			t.Run(fmt.Sprintf("git=%v", gitSemantics), func(t *testing.T) {
 				root := createSymlinkTree(t)
@@ -250,9 +261,6 @@ func TestLegacyBehaviour(t *testing.T) {
 					filepath.Join(root, "linked-dir"),
 				}
 				assert.ElementsMatch(t, expected, drainFilteredFiles(t, ff.GetAllFiles()))
-
-				inputs := append(expected, filepath.Join(root, "linked-dir", "file.js"))
-				assert.ElementsMatch(t, inputs, drainFilteredFiles(t, ff.GetFilteredFiles(filesChannel(inputs), []string{"**/.git/**"})))
 				requireLoggedAndCounted(t, &logs, recorder)
 			})
 		}
@@ -262,7 +270,10 @@ func TestLegacyBehaviour(t *testing.T) {
 		for _, gitSemantics := range []bool{false, true} {
 			t.Run(fmt.Sprintf("git=%v", gitSemantics), func(t *testing.T) {
 				root := createSymlinkTree(t)
-				ff := NewFileFilter(root, &log.Logger, symlinkConfigOpt(true, gitSemantics))
+				recorder := newMetricsRecorder(t)
+				var logs bytes.Buffer
+				logger := zerolog.New(zerolog.SyncWriter(&logs))
+				ff := NewFileFilter(root, &logger, symlinkConfigOpt(true, gitSemantics), WithMetrics(recorder))
 				globs := []string{"**/.git/**"}
 
 				inputs := []string{
@@ -283,6 +294,7 @@ func TestLegacyBehaviour(t *testing.T) {
 				}
 
 				assert.ElementsMatch(t, inputs, drainFilteredFiles(t, ff.GetFilteredFiles(filesChannel(inputs), globs)))
+				requireLoggedAndCounted(t, &logs, recorder)
 			})
 		}
 	})
@@ -307,7 +319,7 @@ func TestLegacyBehaviour(t *testing.T) {
 		}
 	})
 
-	t.Run("flag on fails on unreadable symlinked rule file", func(t *testing.T) {
+	t.Run("flag on fails on unreadable symlinked rule files", func(t *testing.T) {
 		for _, gitSemantics := range []bool{false, true} {
 			t.Run(fmt.Sprintf("git=%v", gitSemantics), func(t *testing.T) {
 				for name, target := range unreadableSymlinkTargets() {
@@ -331,10 +343,7 @@ func TestLegacyBehaviour(t *testing.T) {
 		createFileInPath(t, filepath.Join(root, "kept.js"), []byte("x"))
 		createSymlink(t, "kept.js", filepath.Join(root, "linked.js"))
 
-		ff := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{
-			FF_FILE_FILTER_LEGACY_BEHAVIOUR: true,
-			FF_FILE_FILTER_GIT_SEMANTICS:    true,
-		})))
+		ff := NewFileFilter(root, &log.Logger, symlinkConfigOpt(true, true))
 		globs, err := ff.GetRules([]string{".gitignore"})
 		require.NoError(t, err)
 
@@ -348,7 +357,7 @@ func TestLegacyBehaviour(t *testing.T) {
 
 	t.Run("flag off skips symlinks as default", func(t *testing.T) {
 		root := createSymlinkTree(t)
-		ff := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_LEGACY_BEHAVIOUR: false})))
+		ff := NewFileFilter(root, &log.Logger, symlinkConfigOpt(false, false))
 
 		assert.ElementsMatch(t, []string{
 			filepath.Join(root, "real.js"),
@@ -371,10 +380,12 @@ func TestFileFilter_DotGitSymlink(t *testing.T) {
 	}
 
 	t.Run("default skips .git symlink and excludes its entries despite negations", func(t *testing.T) {
-		for name, option := range gitSemanticsStates() {
-			t.Run(name, func(t *testing.T) {
+		for _, gitSemantics := range []bool{false, true} {
+			t.Run(fmt.Sprintf("git=%v", gitSemantics), func(t *testing.T) {
 				root, realFile, dotGit, dotGitConfig := setup(t)
-				ff := NewFileFilter(root, &log.Logger, option)
+				ff := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{
+					FF_FILE_FILTER_GIT_SEMANTICS: gitSemantics,
+				})))
 
 				assert.ElementsMatch(t, []string{realFile}, drainFilteredFiles(t, ff.GetAllFiles()))
 
@@ -452,21 +463,4 @@ func TestGetFilteredFiles_NestedUnderSymlinkedRootAndFolder(t *testing.T) {
 			}
 		}
 	})
-}
-
-func TestGetRules_IgnoresUnreadableSymlinkedRuleFileByDefault(t *testing.T) {
-	for name, option := range gitSemanticsStates() {
-		t.Run(name, func(t *testing.T) {
-			for targetName, target := range unreadableSymlinkTargets() {
-				t.Run(targetName, func(t *testing.T) {
-					root := t.TempDir()
-					createSymlink(t, target(t, root), filepath.Join(root, ".gitignore"))
-
-					globs, err := NewFileFilter(root, &log.Logger, option).GetRules([]string{".gitignore"})
-					require.NoError(t, err)
-					assert.Equal(t, []string{"**/.git/**"}, globs)
-				})
-			}
-		})
-	}
 }
