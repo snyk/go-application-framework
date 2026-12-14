@@ -45,9 +45,8 @@ func TestGetFilteredFiles_NeverReturnsGitFolderFiles(t *testing.T) {
 	}
 
 	globs := []string{"**/.git/**", "!**/.git/**", "!**/config", "!**/HEAD"}
-	gitSemanticsConfig := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
 
-	fileFilter := NewFileFilter(root, &log.Logger, gitSemanticsConfig)
+	fileFilter := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})))
 	got := drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), globs))
 
 	expected := []string{
@@ -75,7 +74,7 @@ func TestGetFilteredFiles_NeverReturnsGitFolderFiles(t *testing.T) {
 
 		for _, tt := range tests {
 			t.Run(tt.input, func(t *testing.T) {
-				fileFilter := NewFileFilter(root, &log.Logger, gitSemanticsConfig)
+				fileFilter := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})))
 				got := drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel([]string{tt.input}), globs))
 				if tt.kept {
 					assert.Len(t, got, 1)
