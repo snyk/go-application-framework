@@ -87,6 +87,7 @@ func TestIsFileAllowed(t *testing.T) {
 		{"rule of a sibling directory does not apply", map[string]string{"other/.gitignore": "main.go\n", "sub/main.go": "x"}, "sub/main.go", true},
 		{"rule anchored in a nested directory does not escape it", map[string]string{".git/HEAD": "x", "sub/.gitignore": "/main.go\n", "sub/deeper/main.go": "x"}, "sub/deeper/main.go", true},
 		{"ignore files above the repository root do not apply", map[string]string{".gitignore": "main.go\n", "repo/.git/HEAD": "x", "repo/.gitignore": "*.log\n", "repo/sub/main.go": "x"}, "repo/sub/main.go", true},
+		{"nested git repository bounds rules from outer repository", map[string]string{"outer/.git/HEAD": "x", "outer/.gitignore": "*.go\n", "outer/sub/.git/HEAD": "x", "outer/sub/main.go": "x"}, "outer/sub/main.go", true},
 		{"rule file that is a directory is skipped", map[string]string{".snyk/x": "x", "a.txt": "x"}, "a.txt", true},
 		{"files under .git", map[string]string{".git/config": "x"}, ".git/config", false},
 		{"without a git repository rule files above the file's folder do not apply", map[string]string{".gitignore": "*.log\n", "a/b/c/debug.log": "x"}, "a/b/c/debug.log", true},
@@ -284,6 +285,50 @@ func TestIsFileAllowed_ThroughDirectorySymlink(t *testing.T) {
 				requireAllowedLogging(t, false, projectRoot, filepath.Join(alias, "main.go"), &logger, option, WithMetrics(recorder))
 				requireLoggedAndCounted(t, &logs, recorder, alias)
 			}
+
+			t.Run("symlink below git repo to another git repo", func(t *testing.T) {
+				check := func(want bool, file string, skipped ...string) {
+					t.Helper()
+					recorder := newMetricsRecorder(t)
+					var logs bytes.Buffer
+					logger := zerolog.New(zerolog.SyncWriter(&logs))
+					requireAllowedLogging(t, want, "", file, &logger, option, WithMetrics(recorder))
+					requireLoggedAndCounted(t, &logs, recorder, skipped...)
+				}
+
+				repo := singleFileTree(t, map[string]string{".git/HEAD": "x", "main.go": "x"})
+				other := singleFileTree(t, map[string]string{".git/HEAD": "x", ".gitignore": "*.log\n", "main.go": "x", "sub/main.go": "x"})
+				ext := filepath.Join(repo, "ext")
+				createSymlink(t, other, ext)
+				lockPath(t, filepath.Join(other, ".gitignore"), 0o644)
+
+				for _, file := range []string{filepath.Join(ext, "main.go"), filepath.Join(ext, "sub", "main.go")} {
+					check(false, file, ext)
+				}
+
+				linkedRepo := filepath.Join(t.TempDir(), "linked-repo")
+				createSymlink(t, repo, linkedRepo)
+				check(false, filepath.Join(linkedRepo, "ext", "main.go"), filepath.Join(linkedRepo, "ext"))
+				check(true, filepath.Join(linkedRepo, "main.go"))
+
+				self := filepath.Join(repo, "self")
+				createSymlink(t, ".", self)
+				for _, file := range []string{filepath.Join(self, "main.go"), filepath.Join(self, "self", "main.go")} {
+					check(false, file, self)
+				}
+
+				nestedOther := singleFileTree(t, map[string]string{"nested/.git/HEAD": "x", "nested/.gitignore": "*.log\n", "nested/main.go": "x"})
+				link := filepath.Join(repo, "link")
+				createSymlink(t, nestedOther, link)
+				lockPath(t, filepath.Join(nestedOther, "nested", ".gitignore"), 0o644)
+				check(false, filepath.Join(link, "nested", "main.go"), link)
+
+				outer := singleFileTree(t, map[string]string{".git/HEAD": "x", "rules": "*.go\n", "sub/.git/HEAD": "x"})
+				createSymlink(t, filepath.Join(outer, "rules"), filepath.Join(outer, ".gitignore"))
+				outerSubExt := filepath.Join(outer, "sub", "ext")
+				createSymlink(t, other, outerSubExt)
+				check(false, filepath.Join(outerSubExt, "main.go"), outerSubExt)
+			})
 		})
 	}
 }
@@ -387,10 +432,17 @@ func TestIsFileAllowed_LegacyBehaviour(t *testing.T) {
 					"sub/skip.tmp": "x",
 				})
 				extLink := filepath.Join(root, "ext-link")
+				extGitDir := singleFileTree(t, map[string]string{
+					".git/HEAD": "x",
+					"main.go":   "x",
+					"a.js":      "x",
+				})
+				extGitLink := filepath.Join(root, "ext-git-link")
 				createSymlink(t, "b.go", fileLink)
 				createSymlink(t, "missing.go", brokenLink)
 				createSymlink(t, "real", dirLink)
 				createSymlink(t, extDir, extLink)
+				createSymlink(t, extGitDir, extGitLink)
 
 				recorder := newMetricsRecorder(t)
 				var logs bytes.Buffer
@@ -421,6 +473,14 @@ func TestIsFileAllowed_LegacyBehaviour(t *testing.T) {
 				require.NoError(t, err)
 				assert.False(t, allowed)
 
+				allowed, err = filter.IsFileAllowed(filepath.Join(extGitLink, "main.go"), singleFileRuleFiles, nil)
+				require.NoError(t, err)
+				assert.True(t, allowed)
+
+				allowed, err = filter.IsFileAllowed(filepath.Join(extGitLink, "a.js"), singleFileRuleFiles, nil)
+				require.NoError(t, err)
+				assert.Equal(t, !boundary.useProjectRoot, allowed)
+
 				allowed, err = filter.IsFileAllowed(filepath.Join(root, "a.js"), singleFileRuleFiles, nil)
 				require.NoError(t, err)
 				assert.False(t, allowed)
@@ -447,6 +507,10 @@ func TestIsFileAllowed_LegacyBehaviour(t *testing.T) {
 				}))
 				defaultFilter := singleFileFilterLogging(projectRoot, &log.Logger, defaultOpt)
 				allowed, err = defaultFilter.IsFileAllowed(filepath.Join(extLink, "keep.go"), singleFileRuleFiles, nil)
+				require.NoError(t, err)
+				assert.False(t, allowed)
+
+				allowed, err = defaultFilter.IsFileAllowed(filepath.Join(extGitLink, "main.go"), singleFileRuleFiles, nil)
 				require.NoError(t, err)
 				assert.False(t, allowed)
 			})

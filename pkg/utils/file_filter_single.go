@@ -74,7 +74,7 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 	if err != nil {
 		return false, err
 	}
-	root, dirs := ruleFolders(filepath.Dir(file), projectRoot)
+	root, dirs := ruleFolders(filepath.Dir(file), projectRoot, legacyBehaviour)
 	ruleFilePaths, ok, err := fw.collectRuleFiles(dirs, ruleFiles, legacyBehaviour, skips)
 	if err != nil {
 		return false, err
@@ -231,15 +231,33 @@ func isBelow(root, dir string) bool {
 
 // ruleFolders returns the folder that bounds the rules of dir, which is projectRoot or, without it, the folder
 // containing .git, and the folders from the outermost one that applies to dir. Without a boundary, both are dir.
-func ruleFolders(dir, projectRoot string) (root string, dirs []string) {
+// Without projectRoot or legacyBehaviour, a .git reached through a symlink below an outer repository does not stop
+// the walk, so the symlink stays below the returned boundary for collectRuleFiles to reject.
+func ruleFolders(dir, projectRoot string, legacyBehaviour bool) (root string, dirs []string) {
+	boundary := -1
+	symlinkSinceBoundary := false
 	for current := dir; ; current = filepath.Dir(current) {
 		dirs = append(dirs, current)
 		if isRuleBoundary(current, projectRoot) {
-			slices.Reverse(dirs)
-			return current, dirs
+			if projectRoot != "" || legacyBehaviour {
+				slices.Reverse(dirs)
+				return current, dirs
+			}
+			if boundary < 0 || symlinkSinceBoundary {
+				boundary = len(dirs) - 1
+				symlinkSinceBoundary = false
+			}
+		}
+		if boundary >= 0 && isSymlink(current) {
+			symlinkSinceBoundary = true
 		}
 		if filepath.Dir(current) == current {
-			return dir, []string{dir}
+			if boundary < 0 {
+				return dir, []string{dir}
+			}
+			dirs = dirs[:boundary+1]
+			slices.Reverse(dirs)
+			return dirs[0], dirs
 		}
 	}
 }
