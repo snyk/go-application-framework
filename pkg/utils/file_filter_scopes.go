@@ -42,20 +42,20 @@ type scopedGlob struct {
 // glob that has one in its first folder gets no scope and is checked against every path.
 const literalPrefixTerminators = `*?[\+()}$^` + "\uFFFD"
 
-func newScopedMatcher(globs []string) *scopedMatcher {
+// newScopedMatcher compiles globs. With gitSemantics every glob matches only the path it names (see exactExpr).
+func newScopedMatcher(globs []string, gitSemantics bool) *scopedMatcher {
 	m := &scopedMatcher{globs: make([]scopedGlob, len(globs))}
 
 	indexOfScope := map[string]int{}
 	for i, glob := range globs {
-		rest, exact := cutGlobMark(glob)
-		expr, negated := globRegexp(rest)
+		expr, negated := globRegexp(glob)
 		required := requiredLiterals(expr)
-		if exact {
+		if gitSemantics {
 			expr = exactExpr(expr)
 		}
 		m.globs[i] = scopedGlob{regexp: lazyRegexp(expr), required: required, negated: negated, scopeIndex: -1}
 
-		scope := scopeOfGlob(rest)
+		scope := scopeOfGlob(glob)
 		if scope == "" {
 			continue
 		}

@@ -424,24 +424,26 @@ func TestCompileRuleMatcher_detectsNegationsLikeTheLibrary(t *testing.T) {
 		{line: `\!a`, negated: false},
 		{line: "a!", negated: false},
 		{line: gitIgnoreGlobPrefix + "!a", negated: false},
-		{line: "#exact:!a", negated: true},
+		{line: "#exact:!a", negated: false},
 		{line: "#exact:a", negated: false},
 		{line: gitIgnoreGlobPrefix + "#exact:!a", negated: false},
 	} {
-		t.Run(fmt.Sprintf("%q", test.line), func(t *testing.T) {
-			assert.Equal(t, test.negated, compileRuleMatcher([]string{test.line}).negations != nil)
-		})
+		for _, gitSemantics := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%q git=%v", test.line, gitSemantics), func(t *testing.T) {
+				assert.Equal(t, test.negated, compileRuleMatcher([]string{test.line}, gitSemantics).negations != nil)
+			})
+		}
 	}
 }
 
-// TestGetFilteredFiles_MatchesReferenceForExactGlobs uses hand-written #exact: globs. Marks count with the flag off
-// too, so a folder that an exact glob names must not exclude the files below it.
-func TestGetFilteredFiles_MatchesReferenceForExactGlobs(t *testing.T) {
+// TestGetFilteredFiles_MatchesReferenceForPlainGlobs runs hand-written globs with both flags. With git semantics
+// "foo" and "build" match only the path they name, but an excluded folder still excludes what is below it.
+func TestGetFilteredFiles_MatchesReferenceForPlainGlobs(t *testing.T) {
 	root := t.TempDir()
 	for _, path := range []string{"foo", "a/foo/c.js", "foo2/d.js", "src/x.js", "build/out.js", "build/sub/y.js"} {
 		createFileInPath(t, filepath.Join(root, path), []byte("x"))
 	}
-	rules := []string{"#exact:foo", "#exact:build", "#exact:!build/sub"}
+	rules := []string{"foo", "build", "!build/sub"}
 
 	for _, combination := range differentialFlagCombinations {
 		t.Run(combination.name, func(t *testing.T) {
@@ -449,17 +451,26 @@ func TestGetFilteredFiles_MatchesReferenceForExactGlobs(t *testing.T) {
 		})
 	}
 
-	t.Run("flag off keeps files below an exact folder", func(t *testing.T) {
-		flags := map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: false, FF_FILE_FILTER_METACHARACTER_FIX: false, FF_FILE_FILTER_GIT_SEMANTICS: false}
-		fileFilter := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(flags)))
-		files := drainFilteredFiles(t, fileFilter.GetAllFiles())
-		kept := drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(files), rules))
-		var relative []string
-		for _, file := range kept {
-			rel, err := filepath.Rel(root, file)
-			require.NoError(t, err)
-			relative = append(relative, filepath.ToSlash(rel))
-		}
-		assert.ElementsMatch(t, []string{"a/foo/c.js", "foo2/d.js", "src/x.js", "build/out.js", "build/sub/y.js"}, relative)
-	})
+	for _, tc := range []struct {
+		name         string
+		gitSemantics bool
+		kept         []string
+	}{
+		{name: "git semantics on: an excluded folder excludes its contents", gitSemantics: true, kept: []string{"foo2/d.js", "src/x.js"}},
+		{name: "git semantics off: a negation re-includes below an excluded folder", gitSemantics: false, kept: []string{"foo2/d.js", "src/x.js", "build/sub/y.js"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flags := map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: false, FF_FILE_FILTER_METACHARACTER_FIX: false, FF_FILE_FILTER_GIT_SEMANTICS: tc.gitSemantics}
+			fileFilter := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(flags)))
+			files := drainFilteredFiles(t, fileFilter.GetAllFiles())
+			kept := drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(files), rules))
+			var relative []string
+			for _, file := range kept {
+				rel, err := filepath.Rel(root, file)
+				require.NoError(t, err)
+				relative = append(relative, filepath.ToSlash(rel))
+			}
+			assert.ElementsMatch(t, tc.kept, relative)
+		})
+	}
 }
