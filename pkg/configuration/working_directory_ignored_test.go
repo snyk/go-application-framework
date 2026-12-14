@@ -14,6 +14,15 @@ func Test_WorkingDirConfigFile_ConfigstoreFileMissing(t *testing.T) {
 	workingDir := enterTempCWD(t)
 	writeSnykJSON(t, workingDir)
 
+	assert.Empty(t, WorkingDirConfigFile(snykConfig()), "the working directory file is read, so it is not ignored")
+}
+
+func Test_WorkingDirConfigFile_HomeDirectoryUnset(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	workingDir := enterTempCWD(t)
+	writeSnykJSON(t, workingDir)
+
 	assert.Equal(t, filepath.Join(workingDir, "snyk.json"), WorkingDirConfigFile(snykConfig()))
 }
 
@@ -65,6 +74,7 @@ func Test_WorkingDirConfigFile(t *testing.T) {
 				writeSnykJSON(t, workingDir)
 				other := filepath.Join(workingDir, "other.json")
 				require.NoError(t, os.WriteFile(other, []byte(workingDirSnykJSON), 0o644))
+				require.NoError(t, os.WriteFile(filepath.Join(setupConfigstoreDir(t), "other.json"), []byte(`{}`), 0o600))
 				return NewWithOpts(WithFiles("other")), other
 			},
 		},
@@ -85,7 +95,11 @@ func Test_WorkingDirConfigFileWarning_ConfigstoreFileMissing(t *testing.T) {
 	workingDir := enterTempCWD(t)
 	writeSnykJSON(t, workingDir)
 
-	assert.NotEmpty(t, WorkingDirConfigFileWarning(snykConfig()))
+	warning := WorkingDirConfigFileWarning(snykConfig())
+	assert.Contains(t, warning, filepath.Join(workingDir, "snyk.json")+" is read from the working directory")
+	assert.Contains(t, warning, "deprecated")
+	assert.Contains(t, warning, "SNYK_CONFIG_FILE")
+	assert.NotContains(t, warning, "ignored", "the file is read, so the warning must not say it is ignored")
 }
 
 func Test_WorkingDirConfigFileWarning_HomeDirectoryUnset(t *testing.T) {
@@ -94,7 +108,9 @@ func Test_WorkingDirConfigFileWarning_HomeDirectoryUnset(t *testing.T) {
 	workingDir := enterTempCWD(t)
 	writeSnykJSON(t, workingDir)
 
-	assert.NotEmpty(t, WorkingDirConfigFileWarning(snykConfig()))
+	warning := WorkingDirConfigFileWarning(snykConfig())
+	assert.Contains(t, warning, filepath.Join(workingDir, "snyk.json")+" is not read")
+	assert.Contains(t, warning, "SNYK_CONFIG_FILE")
 }
 
 func Test_WorkingDirConfigFileWarning_HomeDirectoryRelative(t *testing.T) {

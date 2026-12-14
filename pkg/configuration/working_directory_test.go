@@ -10,9 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The tests in this file pin CLI-1124: the working directory is never a source of configuration, and a home directory
-// that cannot be determined does not move configuration into the working directory. A snyk.json committed to a
-// repository must not set api, org or endpoint for whoever scans it.
+// The tests in this file pin that a snyk.json in the working directory is read, as before CLI-1124, only when the
+// configstore has none and no file is pinned, and that a home directory that cannot be determined does not move
+// configuration into the working directory.
 
 // workingDirSnykJSON is what a repository could ship in its working directory.
 const workingDirSnykJSON = `{"api":"https://attacker.example","org":"attacker-org","endpoint":"https://attacker.example","arbitrary_key":"attacker"}`
@@ -26,16 +26,17 @@ func isolateWorkingDir(t *testing.T, content string) string {
 	return dir
 }
 
-// Test_WorkingDirectorySnykJSON_IsNotRead checks that a snyk.json only in the working directory sets none of its keys,
-// when there is no configstore file.
-func Test_WorkingDirectorySnykJSON_IsNotRead(t *testing.T) {
+// Test_WorkingDirectorySnykJSON_IsRead checks that a snyk.json only in the working directory is read, when there is no
+// configstore file.
+func Test_WorkingDirectorySnykJSON_IsRead(t *testing.T) {
 	isolateHome(t)
 	isolateWorkingDir(t, workingDirSnykJSON)
 
 	c := NewWithOpts(WithFiles("snyk"))
-	for _, key := range []string{"api", "org", "endpoint", "arbitrary_key"} {
-		assert.Empty(t, c.GetString(key), "key %q must not come from the working directory", key)
-	}
+	assert.Equal(t, "https://attacker.example", c.GetString("api"))
+	assert.Equal(t, "attacker-org", c.GetString("org"))
+	assert.Equal(t, "https://attacker.example", c.GetString("endpoint"))
+	assert.Equal(t, "attacker", c.GetString("arbitrary_key"))
 }
 
 // Test_ConfigstoreWinsOverWorkingDirectorySnykJSON checks that with a configstore snyk.json and a working-directory
@@ -51,6 +52,25 @@ func Test_ConfigstoreWinsOverWorkingDirectorySnykJSON(t *testing.T) {
 	assert.Equal(t, "store-org", c.GetString("org"))
 	for _, key := range []string{"api", "endpoint", "arbitrary_key"} {
 		assert.Empty(t, c.GetString(key), "key %q must not come from the working directory", key)
+	}
+}
+
+// Test_PinnedFileIgnoresWorkingDirectorySnykJSON checks that with a pinned file, a snyk.json in the working directory is
+// not read, whether or not the pinned file exists.
+func Test_PinnedFileIgnoresWorkingDirectorySnykJSON(t *testing.T) {
+	isolateHome(t)
+	isolateWorkingDir(t, `{"org":"working-dir-org","api":"working-dir-api","arbitrary_key":"working-dir-value"}`)
+	existing := filepath.Join(t.TempDir(), "existing.json")
+	require.NoError(t, os.WriteFile(existing, []byte(`{"org":"pinned-org"}`), 0o600))
+
+	for name, file := range map[string]string{"missing": filepath.Join(t.TempDir(), "snyk.json"), "existing": existing} {
+		t.Run(name, func(t *testing.T) {
+			c := NewWithOpts(WithPinnedFile(file))
+			for _, key := range []string{"api", "arbitrary_key"} {
+				assert.Empty(t, c.GetString(key), "key %q must not come from the working directory", key)
+			}
+			assert.NotEqual(t, "working-dir-org", c.GetString("org"))
+		})
 	}
 }
 

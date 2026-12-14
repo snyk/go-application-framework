@@ -480,7 +480,7 @@ func validatePinnedFile(path string) error {
 func readConfigFilesIntoViper(files []string, config *extendedViper) error {
 	configPath, err := basePath()
 	if err != nil {
-		// The working directory is never a source of configuration, so nothing is read or stored. Values set
+		// Without a home directory the working directory is not a source of configuration, so nothing is read or stored. Values set
 		// with PersistInStorage are then kept in memory only, and are lost when the process exits. A caller that persists
 		// values must call CheckStorage, which returns err, and report an error instead.
 		config.configType = inMemory
@@ -495,6 +495,8 @@ func readConfigFilesIntoViper(files []string, config *extendedViper) error {
 	}
 
 	config.viper.AddConfigPath(configPath)
+	// Kept for compatibility: a file in the working directory is read only when the configstore has none.
+	config.viper.AddConfigPath(".")
 
 	// read config files
 	//nolint:errcheck // breaking api change needed to fix this
