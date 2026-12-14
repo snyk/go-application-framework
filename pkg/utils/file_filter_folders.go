@@ -1,8 +1,6 @@
 package utils
 
 import (
-	"io/fs"
-	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -12,7 +10,6 @@ import (
 type excludedFolder struct {
 	byAll   bool
 	byOther bool
-	linked  bool // the folder, or a folder above it below root, is a symlink
 }
 
 // folderExclusions memoizes which folders below root the rules exclude, so each folder is matched once,
@@ -80,15 +77,14 @@ func (e *folderExclusions) excludedByFolder(file string) bool {
 	if !ok {
 		return false
 	}
-	folder := e.of(dir)
-	return folder.linked || e.predicate.excludedByFolder(file, folder)
+	return e.predicate.excludedByFolder(file, e.of(dir))
 }
 
 func (e *folderExclusions) isExcluded(file string) bool {
 	if e.predicate.gitSemantics && inGitFolder(filepath.ToSlash(file)) {
 		return true
 	}
-	return e.excludedByFolder(file) || e.predicate.isExcluded(file) || isSymlink(file)
+	return e.excludedByFolder(file) || e.predicate.isExcluded(file)
 }
 
 // inGitFolder reports whether a path element of slashPath is .git.
@@ -97,13 +93,6 @@ func inGitFolder(slashPath string) bool {
 		strings.HasPrefix(slashPath, gitFolderName+"/") ||
 		strings.HasSuffix(slashPath, "/"+gitFolderName) ||
 		strings.Contains(slashPath, "/"+gitFolderName+"/")
-}
-
-// isSymlink covers callers that pass their own file channel, since GetAllFiles never returns symlinks. A path
-// that cannot be stat'ed is not reported as a symlink.
-func isSymlink(file string) bool {
-	info, err := os.Lstat(file)
-	return err == nil && info.Mode()&fs.ModeSymlink != 0
 }
 
 func (e *folderExclusions) of(slashDir string) excludedFolder {
@@ -115,9 +104,7 @@ func (e *folderExclusions) of(slashDir string) excludedFolder {
 			if parentDir, ok := e.parentFolder(slashDir); ok {
 				parent = e.of(parentDir)
 			}
-			state := e.predicate.folderState(slashDir, parent)
-			state.linked = parent.linked || isSymlink(filepath.FromSlash(slashDir))
-			return state
+			return e.predicate.folderState(slashDir, parent)
 		})
 		e.folders[slashDir] = folder
 	}

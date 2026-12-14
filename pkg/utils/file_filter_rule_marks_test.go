@@ -145,7 +145,7 @@ func TestFileFilter_GetFilteredFiles_roundTripKeepsFilesOfGetRules(t *testing.T)
 // keeps none of them, while the plain negation "!/…/src" covers the whole subtree and re-includes them.
 func TestFileFilter_GetFilteredFiles_foreignInstanceFiltersPlainGlobsAsPlain(t *testing.T) {
 	root := newRuleMarkTree(t, "*\n!src/\n")
-	producer := NewFileFilter(root, &log.Logger)
+	producer := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})))
 	rules, err := producer.GetRules([]string{".gitignore"})
 	require.NoError(t, err)
 
@@ -154,18 +154,19 @@ func TestFileFilter_GetFilteredFiles_foreignInstanceFiltersPlainGlobsAsPlain(t *
 	})
 
 	t.Run("another filter applies the plain globs", func(t *testing.T) {
-		consumer := NewFileFilter(root, &log.Logger)
+		consumer := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})))
 		assert.Equal(t, []string{"src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log"}, keptFiles(t, root, consumer, rules))
 	})
 }
 
-func TestFileFilter_GetFilteredFiles_callerExactGlobFiltersAsBefore(t *testing.T) {
+// A caller glob with a private mark was a gitignore comment before marks existed, so it must match nothing.
+func TestFileFilter_GetFilteredFiles_callerExactGlobMatchesNothing(t *testing.T) {
 	root := newRuleMarkTree(t, "")
 	fw := NewFileFilter(root, &log.Logger)
 
 	kept := keptFiles(t, root, fw, []string{"#exact:" + filepath.ToSlash(root) + "/**/x.log"})
 
-	assert.Equal(t, []string{".gitignore", "bar/foo", "dist/b.js", "docs/readme.md", "foo/bar/f.js", "foo/e.js", "keep.log", "keep.txt", "node_modules/a.js", "src/gen/c.js", "src/main.js", "src/sub/d.ts"}, kept)
+	assert.Equal(t, []string{".gitignore", "bar/foo", "dist/b.js", "docs/readme.md", "foo/bar/f.js", "foo/e.js", "keep.log", "keep.txt", "node_modules/a.js", "src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log", "x.log"}, kept)
 }
 
 // The store keeps marks by plain glob, so the order, duplicates and subset of the globs passed to restore, and
@@ -203,6 +204,35 @@ func TestRuleMarkStore_laterCallDoesNotChangeMarkOfEarlierGlob(t *testing.T) {
 	store.stripAndRecord([]string{"/root/a"})
 
 	assert.Equal(t, []string{"#exact:/root/a"}, store.restore(first))
+}
+
+func TestRuleMarkStore_restoreDropsCallerGlobsThatCarryAMark(t *testing.T) {
+	var store ruleMarkStore
+	store.stripAndRecord([]string{"#exact:/root/a", "#gitignore:#exact:!/root/b"})
+
+	cases := []struct {
+		name  string
+		globs []string
+		want  []string
+	}{
+		{name: "unmarked glob without a record is kept", globs: []string{"/root/c"}, want: []string{"/root/c"}},
+		{name: "recorded plain glob gets its mark back", globs: []string{"/root/a"}, want: []string{"#exact:/root/a"}},
+		{name: "recorded negation under gitignore gets its mark back", globs: []string{"#gitignore:!/root/b"}, want: []string{"#gitignore:#exact:!/root/b"}},
+		{name: "caller mark without a record is dropped", globs: []string{"#exact:/root/c"}, want: []string{}},
+		{name: "caller mark under gitignore is dropped", globs: []string{"#gitignore:#exact:/root/c"}, want: []string{}},
+		{name: "caller mark on a recorded glob is dropped", globs: []string{"#exact:/root/a"}, want: []string{}},
+		{
+			name:  "dropped globs leave the others in order",
+			globs: []string{"/root/c", "#exact:/root/x", "#gitignore:!/root/b"},
+			want:  []string{"/root/c", "#gitignore:#exact:!/root/b"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, store.restore(tc.globs))
+		})
+	}
 }
 
 func TestFileFilter_GetFilteredFiles_secondGetRulesKeepsFilesOfFirst(t *testing.T) {

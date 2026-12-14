@@ -180,7 +180,7 @@ func defaultFuncTenantId(engine workflow.Engine, config configuration.Configurat
 }
 
 func lookupTenantId(engine workflow.Engine, c configuration.Configuration, apiClientFactory func(url string, client *http.Client) api.ApiClient) (string, error) {
-	_, err := machinecredential.Load(c)
+	_, err := machinecredential.LoadIdentity(c)
 	if err != nil && !errors.Is(err, machinecredential.ErrNotEnrolled) {
 		return "", err
 	}
@@ -506,7 +506,7 @@ func initConfiguration(engine workflow.Engine, config configuration.Configuratio
 	config.AddDefaultValue(middleware.ConfigurationKeyRequestAttempts, defaultMaxNetworkRequestAttempts())
 	config.AddDefaultValue(configuration.NETWORK_REQUEST_RETRY_ALLOWED_PATHS, defaultNetworkRequestRetryAllowedPaths())
 	config.AddDefaultValue(configuration.FIPS_ENABLED, configuration.StandardDefaultValueFunction(fips140.Enabled()))
-	config.AddDefaultValue(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS, configuration.StandardDefaultValueFunction(true))
+	config.AddDefaultValue(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS, configuration.StandardDefaultValueFunction(false))
 
 	config_utils.AddFeatureFlagsToConfig(engine, map[string]string{
 		pkg_utils.FF_FILE_FILTER_METACHARACTER_FIX:   "clientFileFilterGitignore_MetaCharFix",
