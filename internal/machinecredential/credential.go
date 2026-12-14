@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"strings"
 
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
@@ -163,24 +162,10 @@ func SecretTerms(config configuration.Configuration) []string {
 	return terms
 }
 
-// CheckStorage returns the error of configuration.CheckStorage, then loads the stored credential into
-// config so that its in-memory value matches the file. A missing file is usable and holds no credential.
+// CheckStorage returns the error of configuration.CheckStorage, which also loads the stored credential into
+// config so that its in-memory value matches the file.
 func CheckStorage(ctx context.Context, config configuration.Configuration) error {
-	if err := configuration.CheckStorage(ctx, config); err != nil {
-		return err
-	}
-	storage := config.GetStorage()
-
-	// No lock for the read: writes replace the file by renaming, so a read never sees a partial file.
-	// Refreshing into a scratch configuration tells a stored credential apart from one only held in memory.
-	stored := configuration.NewWithOpts()
-	if err := storage.Refresh(stored, CONFIG_KEY_MACHINE_IDENTITY_STORAGE); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("failed reading the configuration storage: %w", err)
-	}
-	if stored.IsSet(CONFIG_KEY_MACHINE_IDENTITY_STORAGE) {
-		config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, stored.Get(CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
-	}
-	return nil
+	return configuration.CheckStorage(ctx, config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 }
 
 // Clear removes the stored credential. A failure is returned, and the in-memory view is only cleared once

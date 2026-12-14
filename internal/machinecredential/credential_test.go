@@ -466,3 +466,17 @@ func TestSaveAndClear_ReportAFailedWriteWithTheirOwnMessage(t *testing.T) {
 	assert.EqualError(t, machinecredential.Save(t.Context(), config, newCredential(t)), "failed storing machine credential: disk full")
 	assert.EqualError(t, machinecredential.Clear(t.Context(), config), "failed removing the machine credential: disk full")
 }
+
+func TestCheckStorage_ReadsTheCredentialWhileHoldingTheLock(t *testing.T) {
+	storage := mocks.NewMockStorage(gomock.NewController(t))
+	config := configuration.NewWithOpts()
+	config.SetStorage(storage)
+	gomock.InOrder(
+		storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil),
+		storage.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil),
+		storage.EXPECT().Refresh(config, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE).Return(nil),
+		storage.EXPECT().Unlock().Return(nil),
+	)
+
+	require.NoError(t, machinecredential.CheckStorage(t.Context(), config))
+}

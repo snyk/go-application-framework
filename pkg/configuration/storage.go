@@ -71,7 +71,10 @@ var (
 // CheckStorage returns why config cannot persist values. Without storage the error matches a sentinel above with
 // errors.Is. A lock or write failure wraps its cause, except a lock still busy at the deadline, which does not wrap
 // context.DeadlineExceeded.
-func CheckStorage(ctx context.Context, config Configuration) error {
+//
+// When the check passes, each of keys that the file holds is loaded into config before the lock is released:
+// a write in place, which the storage falls back to when it cannot replace the file, would tear a later read.
+func CheckStorage(ctx context.Context, config Configuration, keys ...string) error {
 	storage := config.GetStorage()
 	if !hasStorage(storage) {
 		if ev, ok := config.(*extendedViper); ok && storage == nil && ev.loadErr != nil {
@@ -80,7 +83,7 @@ func CheckStorage(ctx context.Context, config Configuration) error {
 		return ErrNoStorage
 	}
 
-	return lockAndWrite(ctx, storage)
+	return lockAndWrite(ctx, config, storage, keys)
 }
 
 func hasStorage(storage Storage) bool {
@@ -88,7 +91,7 @@ func hasStorage(storage Storage) bool {
 	return storage != nil && !empty
 }
 
-func lockAndWrite(ctx context.Context, storage Storage) error {
+func lockAndWrite(ctx context.Context, config Configuration, storage Storage, keys []string) error {
 	ctx, cancel := context.WithTimeout(ctx, storageCheckTimeout)
 	defer cancel()
 	if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
@@ -105,6 +108,11 @@ func lockAndWrite(ctx context.Context, storage Storage) error {
 	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
 	if err := storage.Set(storageCheckKey, keyDeleted); err != nil {
 		return fmt.Errorf("the configuration file cannot be read and written: %w", err)
+	}
+	for _, key := range keys {
+		if err := storage.Refresh(config, key); err != nil {
+			return fmt.Errorf("failed reading the configuration storage: %w", err)
+		}
 	}
 	return nil
 }
