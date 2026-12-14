@@ -240,3 +240,109 @@ func TestSanitizeEnv_ChildProcessDoesNotReceivePrefixedVars(t *testing.T) {
 		assert.False(t, strings.HasPrefix(strings.ToUpper(line), "ACME_"), "child received an ACME_ variable")
 	}
 }
+
+func TestSanitizeEnv_KeepEnvGateKeepsPrefixedVarsOnlyForExactValueOne(t *testing.T) {
+	prefixed := []string{"SNYK_TOKEN=a", "snyk_lower=b"}
+	tests := []struct {
+		name    string
+		gate    []string
+		wantAll bool
+	}{
+		{name: "value 1 keeps prefixed entries", gate: []string{"SNYK_INTERNAL_KEEP_SNYK_ENV=1"}, wantAll: true},
+		{name: "value 0 strips", gate: []string{"SNYK_INTERNAL_KEEP_SNYK_ENV=0"}},
+		{name: "empty value strips", gate: []string{"SNYK_INTERNAL_KEEP_SNYK_ENV="}},
+		{name: "true strips", gate: []string{"SNYK_INTERNAL_KEEP_SNYK_ENV=true"}},
+		{name: "value with leading space strips", gate: []string{"SNYK_INTERNAL_KEEP_SNYK_ENV= 1"}},
+		{name: "value with trailing space strips", gate: []string{"SNYK_INTERNAL_KEEP_SNYK_ENV=1 "}},
+		{name: "bare name without value strips", gate: []string{"SNYK_INTERNAL_KEEP_SNYK_ENV"}},
+		{name: "lowercase key strips", gate: []string{"snyk_internal_keep_snyk_env=1"}},
+		{name: "different key strips", gate: []string{"SNYK_INTERNAL_KEEP_SNYK_ENVX=1"}},
+		{name: "absent strips", gate: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := append(append([]string{"PATH=/bin"}, prefixed...), tt.gate...)
+
+			got := sanitize(t, env, "", "snyk_")
+
+			if tt.wantAll {
+				assert.Equal(t, env, got)
+				return
+			}
+			assert.Equal(t, []string{"PATH=/bin"}, got)
+		})
+	}
+}
+
+func TestSanitizeEnv_KeepEnvGateStillSetsPWD(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "plan9" {
+		t.Skip("PWD is not set on windows or plan9")
+	}
+	dir := t.TempDir()
+	wantPWD, err := filepath.Abs(dir)
+	require.NoError(t, err)
+
+	got := sanitize(t, []string{"SNYK_INTERNAL_KEEP_SNYK_ENV=1", "SNYK_TOKEN=a", "PWD=/stale"}, dir, "snyk_")
+
+	assert.Equal(t, []string{"SNYK_INTERNAL_KEEP_SNYK_ENV=1", "SNYK_TOKEN=a", "PWD=" + wantPWD}, got)
+}
+
+func TestSanitizeEnv_KeepEnvGateStillReturnsErrorWhenDirCannotBeResolved(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "plan9" {
+		t.Skip("PWD is not set on windows or plan9")
+	}
+	gone := filepath.Join(t.TempDir(), "gone")
+	require.NoError(t, os.Mkdir(gone, 0o755))
+	t.Chdir(gone)
+	require.NoError(t, os.Remove(gone))
+	if _, err := filepath.Abs("."); err == nil {
+		t.Skip("platform resolves the working directory of a removed directory")
+	}
+
+	got, err := SanitizeEnv([]string{"SNYK_INTERNAL_KEEP_SNYK_ENV=1", "SNYK_TOKEN=secret"}, "sub", "snyk_")
+
+	var snykErr snyk_errors.Error
+	require.ErrorAs(t, err, &snykErr)
+	assert.Equal(t, "SNYK-CLI-0039", snykErr.ErrorCode)
+	assert.Nil(t, got)
+}
+
+func TestSanitizeEnv_ChildProcessReceivesPrefixedVarsOnlyWhenKeepEnvGateIsOne(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("needs a POSIX sh")
+	}
+	tests := []struct {
+		name     string
+		gate     string
+		wantSeen bool
+	}{
+		{name: "gate 1 passes SNYK_TOKEN", gate: "1", wantSeen: true},
+		{name: "gate 0 strips SNYK_TOKEN", gate: "0"},
+		{name: "gate unset strips SNYK_TOKEN"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SNYK_TOKEN", "process-secret")
+			t.Setenv("KEEP_ME", "1")
+			if tt.gate != "" {
+				t.Setenv("SNYK_INTERNAL_KEEP_SNYK_ENV", tt.gate)
+			}
+
+			cmd := exec.Command("sh", "-c", "env")
+			cmd.Dir = t.TempDir()
+			env, err := SanitizeEnv(os.Environ(), cmd.Dir, "snyk_")
+			require.NoError(t, err)
+			cmd.Env = env
+
+			out, err := cmd.Output()
+			require.NoError(t, err)
+			lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+			assert.Contains(t, lines, "KEEP_ME=1")
+			if tt.wantSeen {
+				assert.Contains(t, lines, "SNYK_TOKEN=process-secret")
+				return
+			}
+			assert.NotContains(t, lines, "SNYK_TOKEN=process-secret")
+		})
+	}
+}
