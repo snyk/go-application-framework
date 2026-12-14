@@ -145,7 +145,7 @@ func TestFileFilter_GetFilteredFiles_roundTripKeepsFilesOfGetRules(t *testing.T)
 // keeps none of them, while the plain negation "!/…/src" covers the whole subtree and re-includes them.
 func TestFileFilter_GetFilteredFiles_foreignInstanceFiltersPlainGlobsAsPlain(t *testing.T) {
 	root := newRuleMarkTree(t, "*\n!src/\n")
-	producer := NewFileFilter(root, &log.Logger)
+	producer := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})))
 	rules, err := producer.GetRules([]string{".gitignore"})
 	require.NoError(t, err)
 
@@ -154,7 +154,7 @@ func TestFileFilter_GetFilteredFiles_foreignInstanceFiltersPlainGlobsAsPlain(t *
 	})
 
 	t.Run("another filter applies the plain globs", func(t *testing.T) {
-		consumer := NewFileFilter(root, &log.Logger)
+		consumer := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})))
 		assert.Equal(t, []string{"src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log"}, keptFiles(t, root, consumer, rules))
 	})
 }

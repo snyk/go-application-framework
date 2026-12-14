@@ -172,6 +172,7 @@ func TestFileFilter_ReIncludeBelowExcludedFolderFollowsTheDefault(t *testing.T) 
 }
 
 func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
+	gitSemantics := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
 	// create temp filesystem
 	tempDir := t.TempDir()
 	tempFile1 := filepath.Join(tempDir, "test1.ts")
@@ -181,7 +182,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 
 	t.Run("includes default rules", func(t *testing.T) {
 		// create fileFilter
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
 		actualRules, err := fileFilter.GetRules([]string{})
 		assert.NoError(t, err)
 
@@ -195,7 +196,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 
 		// create fileFilter
 		ruleFiles := []string{".gitignore"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
@@ -221,7 +222,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 
 		// create fileFilter
 		ruleFiles := []string{".gitignore"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
@@ -238,6 +239,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 }
 
 func TestFileFilter_GetRules_dotSnykFormat(t *testing.T) {
+	gitSemantics := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
 	// create temp filesystem
 	tempDir := t.TempDir()
 	tempFile1 := "test1.ts"
@@ -265,7 +267,7 @@ exclude:
 
 		// create fileFilter
 		ruleFiles := []string{".snyk"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
@@ -303,7 +305,7 @@ exclude:
 
 		// create fileFilter
 		ruleFiles := []string{".snyk"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
@@ -320,6 +322,7 @@ exclude:
 }
 
 func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
+	gitSemantics := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
 	tempDir := t.TempDir()
 	codeFile := "code.ts"
 	globalFile := "global.ts"
@@ -388,7 +391,7 @@ func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
 			ignoreFile := filepath.Join(tempDir, ".snyk")
 			createFileInPath(t, ignoreFile, []byte(snykContent))
 
-			fileFilter := NewFileFilter(tempDir, &log.Logger, test.options...)
+			fileFilter := NewFileFilter(tempDir, &log.Logger, append([]FileFilterOption{gitSemantics}, test.options...)...)
 			actualRules, err := fileFilter.GetRules([]string{".snyk"})
 			assert.NoError(t, err)
 
@@ -406,7 +409,7 @@ func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
 		ignoreFile := filepath.Join(tempDir, ".snyk")
 		createFileInPath(t, ignoreFile, []byte(snykContent))
 
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
 		actualRules, err := fileFilter.GetRules([]string{".snyk"})
 		assert.NoError(t, err)
 
@@ -424,6 +427,7 @@ func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
 // opts into must be ignored entirely. In every case the valid code exclusion
 // must survive.
 func TestFileFilter_GetRules_dotSnykMalformedSection(t *testing.T) {
+	gitSemantics := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
 	tempDir := t.TempDir()
 	codeFile := "code.ts"
 	createFileInPath(t, filepath.Join(tempDir, codeFile), []byte{})
@@ -464,7 +468,7 @@ func TestFileFilter_GetRules_dotSnykMalformedSection(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			fileFilter := NewFileFilter(tempDir, &log.Logger, test.options...)
+			fileFilter := NewFileFilter(tempDir, &log.Logger, append([]FileFilterOption{gitSemantics}, test.options...)...)
 			actualRules, err := fileFilter.GetRules([]string{".snyk"})
 			assert.NoError(t, err)
 
