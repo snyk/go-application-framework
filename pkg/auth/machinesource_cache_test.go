@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -304,4 +305,69 @@ func Test_FailureCache_InstancesDoNotShareState(t *testing.T) {
 	_, err = second.call(context.Background(), "aud", ok.fetch)
 	require.NoError(t, err)
 	assert.Equal(t, 1, ok.count())
+}
+
+// A call that started before a failure was cached, and that then succeeds, proves the source answers: it must
+// clear the cached failure even though another answer completed while it was in flight.
+func Test_FailureCache_OverlappingSuccessClearsFailureCachedMeanwhile(t *testing.T) {
+	cache, _ := controlledCache()
+	gate := make(chan struct{})
+	entered := make(chan struct{})
+	slowDone := make(chan error, 1)
+
+	go func() {
+		_, err := cache.call(context.Background(), "aud", func(context.Context) (MachineAssertion, error) {
+			close(entered)
+			<-gate
+			return MachineAssertion{ClientID: "machine-client-1"}, nil
+		})
+		slowDone <- err
+	}()
+	<-entered
+
+	_, err := cache.call(context.Background(), "aud", (&countingFetch{err: ErrMachineSourceUnavailable}).fetch)
+	require.ErrorIs(t, err, ErrMachineSourceUnavailable)
+
+	close(gate)
+	require.NoError(t, <-slowDone)
+
+	fresh := &countingFetch{}
+	_, err = cache.call(context.Background(), "aud", fresh.fetch)
+	require.NoError(t, err)
+	assert.Equal(t, 1, fresh.count(), "the success cleared the failure, so the source is asked again")
+}
+
+// Expired entries are dropped whenever a failure is added, so audiences that are never asked again do not stay.
+func Test_FailureCache_ExpiredFailuresArePruned(t *testing.T) {
+	cache, clock := controlledCache()
+	failing := &countingFetch{err: ErrMachineSourceUnavailable}
+	_, err := cache.call(context.Background(), "old", failing.fetch)
+	require.ErrorIs(t, err, ErrMachineSourceUnavailable)
+
+	clock.now = clock.now.Add(machineSourceFailureTTL + time.Second)
+	_, err = cache.call(context.Background(), "new", failing.fetch)
+	require.ErrorIs(t, err, ErrMachineSourceUnavailable)
+
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	assert.Len(t, cache.failures, 1)
+	assert.Contains(t, cache.failures, "new")
+}
+
+// The number of cached failures is bounded; the oldest entry is dropped first.
+func Test_FailureCache_SizeIsBounded(t *testing.T) {
+	cache, clock := controlledCache()
+	failing := &countingFetch{err: ErrMachineSourceUnavailable}
+	total := machineSourceFailureMaxEntries + 5
+	for i := 0; i < total; i++ {
+		_, err := cache.call(context.Background(), fmt.Sprintf("aud-%d", i), failing.fetch)
+		require.ErrorIs(t, err, ErrMachineSourceUnavailable)
+		clock.now = clock.now.Add(time.Millisecond)
+	}
+
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	assert.Len(t, cache.failures, machineSourceFailureMaxEntries)
+	assert.NotContains(t, cache.failures, "aud-0", "the oldest entry is dropped")
+	assert.Contains(t, cache.failures, fmt.Sprintf("aud-%d", total-1), "the newest entry is kept")
 }
