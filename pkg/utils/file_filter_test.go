@@ -33,6 +33,11 @@ func newTestConfig(flags map[string]bool) configuration.Configuration {
 	return config
 }
 
+// gitSemanticsOn is the file filter option with FF_FILE_FILTER_GIT_SEMANTICS enabled.
+func gitSemanticsOn() FileFilterOption {
+	return WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
+}
+
 type fileFilterTestCase struct {
 	// the name of the test case. Will be used as the test name in t.Run()
 	name string
@@ -143,7 +148,7 @@ func TestFileFilter_ReIncludeBelowExcludedFolderFollowsTheDefault(t *testing.T) 
 		},
 		{
 			name:   "flag true drops the re-included file",
-			option: WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})),
+			option: gitSemanticsOn(),
 			want:   []string{".gitignore"},
 		},
 	}
@@ -172,7 +177,7 @@ func TestFileFilter_ReIncludeBelowExcludedFolderFollowsTheDefault(t *testing.T) 
 }
 
 func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
-	gitSemantics := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
+	gitSemantics := gitSemanticsOn()
 	// create temp filesystem
 	tempDir := t.TempDir()
 	tempFile1 := filepath.Join(tempDir, "test1.ts")
@@ -239,7 +244,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 }
 
 func TestFileFilter_GetRules_dotSnykFormat(t *testing.T) {
-	gitSemantics := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
+	gitSemantics := gitSemanticsOn()
 	// create temp filesystem
 	tempDir := t.TempDir()
 	tempFile1 := "test1.ts"
@@ -322,7 +327,7 @@ exclude:
 }
 
 func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
-	gitSemantics := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
+	gitSemantics := gitSemanticsOn()
 	tempDir := t.TempDir()
 	codeFile := "code.ts"
 	globalFile := "global.ts"
@@ -427,7 +432,7 @@ func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
 // opts into must be ignored entirely. In every case the valid code exclusion
 // must survive.
 func TestFileFilter_GetRules_dotSnykMalformedSection(t *testing.T) {
-	gitSemantics := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
+	gitSemantics := gitSemanticsOn()
 	tempDir := t.TempDir()
 	codeFile := "code.ts"
 	createFileInPath(t, filepath.Join(tempDir, codeFile), []byte{})
