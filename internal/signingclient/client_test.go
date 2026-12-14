@@ -86,11 +86,15 @@ func (d *fakeDaemon) serve(conn net.Conn, reply func(signingwire.Request) []byte
 	if err := json.Unmarshal(payload, &request); err != nil {
 		return
 	}
-	_ = signingwire.WriteFrame(conn, reply(request))
+	if err := signingwire.WriteFrame(conn, reply(request)); err != nil {
+		return
+	}
 }
 
-func okReply(assertion signingwire.Assertion) []byte {
-	data, _ := json.Marshal(signingwire.Response{V: signingwire.Version, OK: true, Result: &assertion})
+func okReply(t *testing.T, assertion signingwire.Assertion) []byte {
+	t.Helper()
+	data, err := json.Marshal(signingwire.Response{V: signingwire.Version, OK: true, Result: &assertion})
+	require.NoError(t, err)
 	return data
 }
 
@@ -126,7 +130,7 @@ func TestSignClientAssertion_TrustedDaemonAnswersWithValidAssertion(t *testing.T
 		AssertionType: machineenrollment.ClientAssertionType,
 		Assertion:     encodeAssertion(t, validClaims(time.Now())),
 	}
-	daemon := startFakeDaemon(t, f.socketPath, func(signingwire.Request) []byte { return okReply(good) })
+	daemon := startFakeDaemon(t, f.socketPath, func(signingwire.Request) []byte { return okReply(t, good) })
 
 	answer, err := clientFor(f).SignClientAssertion(context.Background(), testAudience)
 
@@ -159,7 +163,7 @@ func TestSignClientAssertion_DirectoriesOwnedByRootAreTrusted(t *testing.T) {
 	}}
 	assertion := encodeAssertion(t, validClaims(time.Now()))
 	daemon := startFakeDaemon(t, f.socketPath, func(signingwire.Request) []byte {
-		return okReply(signingwire.Assertion{ClientID: "client-1", AssertionType: machineenrollment.ClientAssertionType, Assertion: assertion})
+		return okReply(t, signingwire.Assertion{ClientID: "client-1", AssertionType: machineenrollment.ClientAssertionType, Assertion: assertion})
 	})
 
 	_, err := New(cfg).SignClientAssertion(context.Background(), testAudience)
@@ -221,6 +225,7 @@ func TestSignClientAssertion_UntrustedPeerOrFilesSendNothing(t *testing.T) {
 		},
 		"marker missing": {
 			prepare: func(t *testing.T, f fixture) Config {
+				t.Helper()
 				require.NoError(t, os.Remove(f.markerPath))
 				return Config{SocketPath: f.socketPath, MarkerPath: f.markerPath}
 			},
@@ -228,6 +233,7 @@ func TestSignClientAssertion_UntrustedPeerOrFilesSendNothing(t *testing.T) {
 		},
 		"marker is a symlink": {
 			prepare: func(t *testing.T, f fixture) Config {
+				t.Helper()
 				require.NoError(t, os.Remove(f.markerPath))
 				require.NoError(t, os.Symlink(filepath.Join(f.markerDir, "elsewhere"), f.markerPath))
 				return Config{SocketPath: f.socketPath, MarkerPath: f.markerPath}
@@ -236,6 +242,7 @@ func TestSignClientAssertion_UntrustedPeerOrFilesSendNothing(t *testing.T) {
 		},
 		"marker is group writable": {
 			prepare: func(t *testing.T, f fixture) Config {
+				t.Helper()
 				require.NoError(t, os.Chmod(f.markerPath, 0o620))
 				return Config{SocketPath: f.socketPath, MarkerPath: f.markerPath}
 			},
@@ -243,6 +250,7 @@ func TestSignClientAssertion_UntrustedPeerOrFilesSendNothing(t *testing.T) {
 		},
 		"marker is world writable": {
 			prepare: func(t *testing.T, f fixture) Config {
+				t.Helper()
 				require.NoError(t, os.Chmod(f.markerPath, 0o602))
 				return Config{SocketPath: f.socketPath, MarkerPath: f.markerPath}
 			},
@@ -250,6 +258,7 @@ func TestSignClientAssertion_UntrustedPeerOrFilesSendNothing(t *testing.T) {
 		},
 		"marker directory is group writable": {
 			prepare: func(t *testing.T, f fixture) Config {
+				t.Helper()
 				require.NoError(t, os.Chmod(f.markerDir, 0o770))
 				return Config{SocketPath: f.socketPath, MarkerPath: f.markerPath}
 			},
@@ -257,6 +266,7 @@ func TestSignClientAssertion_UntrustedPeerOrFilesSendNothing(t *testing.T) {
 		},
 		"marker directory is world writable": {
 			prepare: func(t *testing.T, f fixture) Config {
+				t.Helper()
 				require.NoError(t, os.Chmod(f.markerDir, 0o777))
 				return Config{SocketPath: f.socketPath, MarkerPath: f.markerPath}
 			},
@@ -264,6 +274,7 @@ func TestSignClientAssertion_UntrustedPeerOrFilesSendNothing(t *testing.T) {
 		},
 		"socket directory is group writable": {
 			prepare: func(t *testing.T, f fixture) Config {
+				t.Helper()
 				require.NoError(t, os.Chmod(f.socketDir, 0o770))
 				return Config{SocketPath: f.socketPath, MarkerPath: f.markerPath}
 			},
@@ -271,6 +282,7 @@ func TestSignClientAssertion_UntrustedPeerOrFilesSendNothing(t *testing.T) {
 		},
 		"socket directory is world writable": {
 			prepare: func(t *testing.T, f fixture) Config {
+				t.Helper()
 				require.NoError(t, os.Chmod(f.socketDir, 0o777))
 				return Config{SocketPath: f.socketPath, MarkerPath: f.markerPath}
 			},
@@ -319,7 +331,7 @@ func TestSignClientAssertion_UntrustedPeerOrFilesSendNothing(t *testing.T) {
 			var daemon *fakeDaemon
 			if !tc.noSock {
 				daemon = startFakeDaemon(t, f.socketPath, func(signingwire.Request) []byte {
-					return okReply(signingwire.Assertion{ClientID: "client-1", AssertionType: machineenrollment.ClientAssertionType, Assertion: "a.b.c"})
+					return okReply(t, signingwire.Assertion{ClientID: "client-1", AssertionType: machineenrollment.ClientAssertionType, Assertion: "a.b.c"})
 				})
 			}
 

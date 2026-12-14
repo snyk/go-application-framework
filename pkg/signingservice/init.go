@@ -32,13 +32,13 @@ func Init(engine workflow.Engine) error {
 	return nil
 }
 
-// entryPoint is the thin callback: it runs the daemon until the invocation is cancelled or the process gets SIGINT
+// entryPoint is the thin callback: it runs the daemon until the invocation is canceled or the process gets SIGINT
 // or SIGTERM. It returns no data; the daemon's output is its stderr line and its error.
 func entryPoint(invocation workflow.InvocationContext, _ []workflow.Data) ([]workflow.Data, error) {
 	return nil, runUntilSignal(invocation.Context(), Run)
 }
 
-// runUntilSignal calls run with a context that is cancelled when parent is done or the process gets SIGINT or
+// runUntilSignal calls run with a context that is canceled when parent is done or the process gets SIGINT or
 // SIGTERM. The error from run is returned unchanged.
 func runUntilSignal(parent context.Context, run func(context.Context) error) error {
 	ctx, stop := signal.NotifyContext(parent, syscall.SIGINT, syscall.SIGTERM)

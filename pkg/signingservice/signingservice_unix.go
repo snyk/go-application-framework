@@ -32,7 +32,7 @@ type settings struct {
 // a path or an operating system error and never contains key material; the caller prints it.
 //
 // Run does not install signal handlers. A host that stops the daemon on SIGINT or SIGTERM passes a context
-// that is cancelled by those signals, for example one from signal.NotifyContext.
+// that is canceled by those signals, for example one from signal.NotifyContext.
 //
 // The daemon refuses to start unless the process runs as the owner of the managed marker, the key directory is
 // owned by that user or by root and not writable by others, and the key file is mode 0600, owned by that user, and
@@ -51,7 +51,7 @@ func Run(ctx context.Context) error {
 // run checks the daemon's files, binds the socket, prints the listening line, and serves until ctx is done.
 // The socket is removed when the listener closes.
 func run(ctx context.Context, s settings) error {
-	if err := signingd.CheckStartup(s.markerPath, s.keyPath, s.euid); err != nil {
+	if err := signingd.CheckStartup(ctx, s.markerPath, s.keyPath, s.euid); err != nil {
 		return err
 	}
 	listener, err := s.listen(s.socketPath, s.euid)

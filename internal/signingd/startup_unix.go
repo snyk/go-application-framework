@@ -80,7 +80,7 @@ func checkKeyDirInfo(info fs.FileInfo, euid uint32) error {
 // CheckStartup returns an error unless the daemon may start: it runs as the owner of the marker, the key
 // directory is owned by the daemon or root and not writable by others, and the key file is mode 0600 owned by
 // the daemon's user and loads, which includes a valid client id. It binds nothing.
-func CheckStartup(markerPath, keyPath string, euid uint32) error {
+func CheckStartup(ctx context.Context, markerPath, keyPath string, euid uint32) error {
 	if err := checkMarkerOwner(markerPath, euid); err != nil {
 		return err
 	}
@@ -90,7 +90,7 @@ func CheckStartup(markerPath, keyPath string, euid uint32) error {
 	if err := checkKeyFile(keyPath, euid); err != nil {
 		return err
 	}
-	if _, _, err := NewFileStore(keyPath, euid).Load(context.Background()); err != nil {
+	if _, _, err := NewFileStore(keyPath, euid).Load(ctx); err != nil {
 		return fmt.Errorf("the key file is not usable: %w", err)
 	}
 	return nil

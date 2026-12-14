@@ -117,9 +117,15 @@ func (ts *TokenServer) RequestsTo(path string) []Request {
 }
 
 func (ts *TokenServer) record(r *http.Request) {
-	body, _ := io.ReadAll(r.Body)
+	// A request this server cannot read or parse is a bug in the test that sent it, so it fails loudly here.
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		panic(fmt.Sprintf("machinesourcetest: read request body: %v", err))
+	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	_ = r.ParseForm()
+	if err := r.ParseForm(); err != nil {
+		panic(fmt.Sprintf("machinesourcetest: parse request form: %v", err))
+	}
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	ts.requests = append(ts.requests, Request{
@@ -144,7 +150,9 @@ func (ts *TokenServer) handleAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte("{}"))
+	if _, err := w.Write([]byte("{}")); err != nil {
+		return // the client has gone away; there is nothing to report to
+	}
 }
 
 // VerifyClientAssertion checks that assertion is a compact RS256 JWS signed by pub, and returns its

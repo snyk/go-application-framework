@@ -11,9 +11,9 @@ import (
 )
 
 // controlledCache returns a cache whose clock the test moves by hand.
-func controlledCache(ttl time.Duration) (*failureCache, *testClock) {
+func controlledCache() (*failureCache, *testClock) {
 	clock := &testClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
-	cache := newFailureCache(ttl)
+	cache := newFailureCache(machineSourceFailureTTL)
 	cache.now = clock.Now
 	return cache, clock
 }
@@ -54,7 +54,7 @@ func (f *countingFetch) count() int {
 
 // An unavailable answer is reused for its TTL without asking again, and the cached error is the original one.
 func Test_FailureCache_UnavailableIsCachedWithinTTL(t *testing.T) {
-	cache, _ := controlledCache(machineSourceFailureTTL)
+	cache, _ := controlledCache()
 	source := &countingFetch{err: ErrMachineSourceUnavailable}
 
 	var first error
@@ -70,24 +70,26 @@ func Test_FailureCache_UnavailableIsCachedWithinTTL(t *testing.T) {
 }
 
 func Test_FailureCache_UnavailableIsAskedAgainAtTheTTL(t *testing.T) {
-	cache, clock := controlledCache(machineSourceFailureTTL)
+	cache, clock := controlledCache()
 	source := &countingFetch{err: ErrMachineSourceUnavailable}
 
 	_, err := cache.call(context.Background(), "aud", source.fetch)
 	require.ErrorIs(t, err, ErrMachineSourceUnavailable)
 
 	clock.now = clock.now.Add(machineSourceFailureTTL - time.Nanosecond)
-	_, _ = cache.call(context.Background(), "aud", source.fetch)
+	_, err = cache.call(context.Background(), "aud", source.fetch)
+	require.ErrorIs(t, err, ErrMachineSourceUnavailable)
 	assert.Equal(t, 1, source.count(), "still within the TTL")
 
 	clock.now = clock.now.Add(time.Nanosecond)
-	_, _ = cache.call(context.Background(), "aud", source.fetch)
+	_, err = cache.call(context.Background(), "aud", source.fetch)
+	require.ErrorIs(t, err, ErrMachineSourceUnavailable)
 	assert.Equal(t, 2, source.count(), "at the TTL the source is asked again")
 }
 
 // A success is never cached: after the TTL a recovered source is used, and each call asks it.
 func Test_FailureCache_RecoveryIsNotBlockedAfterTTL(t *testing.T) {
-	cache, clock := controlledCache(machineSourceFailureTTL)
+	cache, clock := controlledCache()
 	source := &countingFetch{err: ErrMachineSourceUnavailable}
 	_, err := cache.call(context.Background(), "aud", source.fetch)
 	require.ErrorIs(t, err, ErrMachineSourceUnavailable)
@@ -105,21 +107,22 @@ func Test_FailureCache_RecoveryIsNotBlockedAfterTTL(t *testing.T) {
 
 // A failure caused by the caller's own context ending is not a fact about the source, so it is not cached.
 func Test_FailureCache_CallerContextEnd_IsNotCached(t *testing.T) {
-	cancelled, cancel := context.WithCancel(context.Background())
+	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 	expired, expire := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer expire()
 
-	for name, ctx := range map[string]context.Context{"cancelled": cancelled, "deadline exceeded": expired} {
+	for name, ctx := range map[string]context.Context{"canceled": canceled, "deadline exceeded": expired} {
 		t.Run(name, func(t *testing.T) {
-			cache, _ := controlledCache(machineSourceFailureTTL)
+			cache, _ := controlledCache()
 			source := &countingFetch{err: ErrMachineSourceUnavailable}
 
 			_, err := cache.call(ctx, "aud", source.fetch)
 			require.ErrorIs(t, err, ErrMachineSourceUnavailable)
 
 			source.set(nil)
-			_, err = cache.call(context.Background(), "aud", source.fetch)
+			// WithoutCancel keeps ctx values but not its cancellation or deadline, so this call is live.
+			_, err = cache.call(context.WithoutCancel(ctx), "aud", source.fetch)
 			require.NoError(t, err)
 			assert.Equal(t, 2, source.count(), "the next call with a live context asks the source again")
 		})
@@ -131,7 +134,7 @@ func Test_FailureCache_CallerContextEnd_IsNotCached(t *testing.T) {
 func Test_FailureCache_OtherFailuresAreNotCached(t *testing.T) {
 	for _, sentinel := range []error{ErrMachineSourceDenied, ErrMachineSourceUnsupported, ErrMachineSourceNotEnrolled} {
 		t.Run(sentinel.Error(), func(t *testing.T) {
-			cache, _ := controlledCache(machineSourceFailureTTL)
+			cache, _ := controlledCache()
 			source := &countingFetch{err: sentinel}
 
 			for i := 0; i < 3; i++ {
@@ -142,19 +145,20 @@ func Test_FailureCache_OtherFailuresAreNotCached(t *testing.T) {
 		})
 	}
 
-	cache, clock := controlledCache(machineSourceFailureTTL)
+	cache, clock := controlledCache()
 	unavailable := &countingFetch{err: ErrMachineSourceUnavailable}
-	_, _ = cache.call(context.Background(), "aud", unavailable.fetch)
+	_, err := cache.call(context.Background(), "aud", unavailable.fetch)
+	require.ErrorIs(t, err, ErrMachineSourceUnavailable)
 	clock.now = clock.now.Add(machineSourceFailureTTL)
 	denied := &countingFetch{err: ErrMachineSourceDenied}
-	_, err := cache.call(context.Background(), "aud", denied.fetch)
+	_, err = cache.call(context.Background(), "aud", denied.fetch)
 	require.ErrorIs(t, err, ErrMachineSourceDenied)
 	assert.NotContains(t, cache.failures, "aud", "a newer denial clears the cached failure")
 }
 
 // A cached failure for one audience is never returned for another.
 func Test_FailureCache_FailureIsKeyedByAudience(t *testing.T) {
-	cache, _ := controlledCache(machineSourceFailureTTL)
+	cache, _ := controlledCache()
 	failing := &countingFetch{err: ErrMachineSourceUnavailable}
 	_, err := cache.call(context.Background(), "https://a.example.test/oauth2/token", failing.fetch)
 	require.ErrorIs(t, err, ErrMachineSourceUnavailable)
@@ -170,7 +174,7 @@ func Test_FailureCache_FailureIsKeyedByAudience(t *testing.T) {
 // A call that started before a newer answer completed must not overwrite it: its failure is returned to its
 // caller, but the success is what the cache holds afterwards. The gate makes the interleaving deterministic.
 func Test_FailureCache_StaleFailureDoesNotOverwriteNewerSuccess(t *testing.T) {
-	cache, _ := controlledCache(machineSourceFailureTTL)
+	cache, _ := controlledCache()
 	gate := make(chan struct{})
 	entered := make(chan struct{})
 	staleDone := make(chan error, 1)
@@ -200,7 +204,7 @@ func Test_FailureCache_StaleFailureDoesNotOverwriteNewerSuccess(t *testing.T) {
 // Many callers race against a source that blocks and then recovers. Under -race, the synchronized fake and the
 // cache must agree: no caller panics or reads torn state, and after the race no failure is cached.
 func Test_FailureCache_ConcurrentCallersAgainstABlockingThenRecoveringSource(t *testing.T) {
-	cache, _ := controlledCache(machineSourceFailureTTL)
+	cache, _ := controlledCache()
 	source := newBlockingThenRecoveringSource()
 	const callers = 32
 
@@ -290,8 +294,8 @@ func (s *blockingThenRecoveringSource) releaseBlockedCallers() {
 
 // The cache is not shared between two instances: each source has its own state.
 func Test_FailureCache_InstancesDoNotShareState(t *testing.T) {
-	first, _ := controlledCache(machineSourceFailureTTL)
-	second, _ := controlledCache(machineSourceFailureTTL)
+	first, _ := controlledCache()
+	second, _ := controlledCache()
 	failing := &countingFetch{err: ErrMachineSourceUnavailable}
 	_, err := first.call(context.Background(), "aud", failing.fetch)
 	require.ErrorIs(t, err, ErrMachineSourceUnavailable)

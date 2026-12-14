@@ -52,14 +52,14 @@ func TestMarkerPresent_AnyPathPresentMeansManaged(t *testing.T) {
 	assert.Equal(t, present, path)
 }
 
-// permissionError is the error an lstat returns when the caller cannot search the marker's directory.
-var permissionError = &fs.PathError{Op: "lstat", Err: syscall.EACCES}
+// errPermission is the error an lstat returns when the caller cannot search the marker's directory.
+var errPermission = &fs.PathError{Op: "lstat", Err: syscall.EACCES}
 
 // The seam replaces lstat and stat, so the permission rules are tested without root: the marker lstat
 // fails with EACCES, and the parent stat either succeeds (a directory) or fails with the given error.
 func TestMarkerPresent_PermissionErrorRules(t *testing.T) {
 	const marker = "/etc/snyk/managed"
-	deniedLstat := func(string) (fs.FileInfo, error) { return nil, permissionError }
+	deniedLstat := func(string) (fs.FileInfo, error) { return nil, errPermission }
 	dirInfo := fakeInfo{dir: true}
 
 	tests := []struct {
@@ -74,7 +74,7 @@ func TestMarkerPresent_PermissionErrorRules(t *testing.T) {
 		},
 		{
 			name:        "parent cannot be stat'ed with EACCES: unmanaged",
-			parentStat:  func(string) (fs.FileInfo, error) { return nil, permissionError },
+			parentStat:  func(string) (fs.FileInfo, error) { return nil, errPermission },
 			wantManaged: false,
 		},
 		{

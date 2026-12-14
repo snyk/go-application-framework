@@ -106,9 +106,9 @@ func TestRun_ServesRequestsOnTheListenerAndReturnsWhenCancelled(t *testing.T) {
 	cancel()
 	select {
 	case err := <-served:
-		require.NoError(t, err, "a cancelled daemon returns without error")
+		require.NoError(t, err, "a canceled daemon returns without error")
 	case <-time.After(10 * time.Second):
-		require.FailNow(t, "the daemon did not shut down after its context was cancelled")
+		require.FailNow(t, "the daemon did not shut down after its context was canceled")
 	}
 	_, statErr := os.Stat(f.socketPath)
 	assert.True(t, errors.Is(statErr, fs.ErrNotExist), "the socket must be unlinked on shutdown, got %v", statErr)

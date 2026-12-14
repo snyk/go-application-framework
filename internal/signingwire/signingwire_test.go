@@ -37,10 +37,10 @@ func TestFrame_WriteRejectsOversizePayload(t *testing.T) {
 }
 
 func TestUnavailable_MatchesSentinel(t *testing.T) {
-	err := error(&Unavailable{Reason: "socket not reachable"})
+	err := error(&UnavailableError{Reason: "socket not reachable"})
 
 	assert.True(t, errors.Is(err, ErrUnavailable))
-	assert.False(t, errors.Is(&Failure{Code: CodeDenied}, ErrUnavailable), "an answered error is not unavailable")
+	assert.False(t, errors.Is(&FailureError{Code: CodeDenied}, ErrUnavailable), "an answered error is not unavailable")
 }
 
 // The production paths are written by enrolment tooling onto fleets. A change to any of them is a change

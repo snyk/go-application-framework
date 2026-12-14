@@ -52,16 +52,16 @@ func New(cfg Config) *Client {
 }
 
 // SignClientAssertion asks the daemon for an assertion addressed to audience. It returns a
-// *signingwire.Failure when the daemon answered with an error, and an error matching
+// *signingwire.FailureError when the daemon answered with an error, and an error matching
 // signingwire.ErrUnavailable when it could not be reached, trusted or understood.
 //
 // If the caller's context ends the exchange, the error is unavailable and wraps the context's error, so that
 // errors.Is reports the cancellation or the deadline. Nothing is retried or substituted.
 func (c *Client) SignClientAssertion(callerCtx context.Context, audience string) (signingwire.Assertion, error) {
 	answer, err := c.signClientAssertion(callerCtx, audience)
-	var unavailableErr *signingwire.Unavailable
+	var unavailableErr *signingwire.UnavailableError
 	if err != nil && errors.As(err, &unavailableErr) && callerCtx.Err() != nil {
-		return signingwire.Assertion{}, &signingwire.Unavailable{Reason: "request ended by the caller", Cause: callerCtx.Err()}
+		return signingwire.Assertion{}, &signingwire.UnavailableError{Reason: "request ended by the caller", Cause: callerCtx.Err()}
 	}
 	return answer, err
 }
@@ -76,12 +76,19 @@ func (c *Client) signClientAssertion(callerCtx context.Context, audience string)
 	}
 	defer func() { _ = conn.Close() }()
 	// The timeout is set before the cancellation hook is registered, so that a cancellation during the trust
-	// check is never overwritten by this deadline. A cancelled context then interrupts a blocked read or write
+	// check is never overwritten by this deadline. A canceled context then interrupts a blocked read or write
 	// at once, instead of waiting for the timeout.
 	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
+		if deadlineErr := conn.SetDeadline(deadline); deadlineErr != nil {
+			return signingwire.Assertion{}, &signingwire.UnavailableError{Reason: "deadline not set", Cause: deadlineErr}
+		}
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	// If the deadline cannot be set now, the hook closes the connection, so a blocked read or write still returns.
+	stop := context.AfterFunc(ctx, func() {
+		if deadlineErr := conn.SetDeadline(time.Now()); deadlineErr != nil {
+			_ = conn.Close()
+		}
+	})
 	defer stop()
 
 	if err = c.checkTrust(conn); err != nil {
@@ -112,7 +119,7 @@ func (c *Client) signClientAssertion(callerCtx context.Context, audience string)
 		if response.Error == nil {
 			return signingwire.Assertion{}, unavailable("response is not valid")
 		}
-		return signingwire.Assertion{}, &signingwire.Failure{Code: response.Error.Code, Message: response.Error.Message}
+		return signingwire.Assertion{}, &signingwire.FailureError{Code: response.Error.Code, Message: response.Error.Message}
 	}
 	if response.Result == nil {
 		return signingwire.Assertion{}, unavailable("response is not valid")
@@ -124,5 +131,5 @@ func (c *Client) signClientAssertion(callerCtx context.Context, audience string)
 }
 
 func unavailable(reason string) error {
-	return &signingwire.Unavailable{Reason: reason}
+	return &signingwire.UnavailableError{Reason: reason}
 }

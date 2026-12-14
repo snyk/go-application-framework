@@ -88,7 +88,7 @@ func TestFileStore_LoadsAValidKeyFile(t *testing.T) {
 }
 
 // The key file is an envelope: fields the daemon does not know are ignored, as they were before the key file
-// shared its credential fields with the stored format. Characterization test: it pins behaviour the envelope must keep.
+// shared its credential fields with the stored format. Characterization test: it pins behavior the envelope must keep.
 func TestFileStore_IgnoresUnknownKeyFileFields(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "key.json")
 	key := machinesourcetest.NewKey(t)
@@ -191,7 +191,9 @@ func makeStaleSocket(t *testing.T, path string) {
 	t.Helper()
 	listener, err := net.Listen("unix", path)
 	require.NoError(t, err)
-	listener.(*net.UnixListener).SetUnlinkOnClose(false)
+	unixListener, ok := listener.(*net.UnixListener)
+	require.True(t, ok, "net.Listen(\"unix\") returns a *net.UnixListener")
+	unixListener.SetUnlinkOnClose(false)
 	require.NoError(t, listener.Close())
 	info, err := os.Lstat(path)
 	require.NoError(t, err)
@@ -305,7 +307,7 @@ func TestCheckStartup_RefusesAKeyFileWithAnInvalidClientID(t *testing.T) {
 			key := filepath.Join(dir, "key.json")
 			writeKeyFileWithClientID(t, key, clientID)
 
-			err := CheckStartup(marker, key, testUID())
+			err := CheckStartup(t.Context(), marker, key, testUID())
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "client id is not valid")
@@ -320,7 +322,7 @@ func TestCheckStartup_AcceptsAKeyFileThatLoads(t *testing.T) {
 	key := filepath.Join(dir, "key.json")
 	writeKeyFileWithClientID(t, key, "client-1")
 
-	assert.NoError(t, CheckStartup(marker, key, testUID()))
+	assert.NoError(t, CheckStartup(t.Context(), marker, key, testUID()))
 }
 
 // writeKeyFileWithClientID writes a key file that differs from a valid one only in its client id.

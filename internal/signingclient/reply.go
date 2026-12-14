@@ -36,6 +36,29 @@ const (
 // reply for another client or another token URL is refused here, before it reaches the token request.
 // Every failure carries a fixed reason.
 func checkAssertion(a signingwire.Assertion, audience string, now time.Time) error {
+	if err := checkAssertionEnvelope(a); err != nil {
+		return err
+	}
+	parts := strings.Split(a.Assertion, ".")
+	if err := checkHeader(parts[0]); err != nil {
+		return err
+	}
+	claims, err := decodeClaims(parts[1])
+	if err != nil {
+		return unavailable("response assertion is not valid")
+	}
+	if err := checkParties(claims, a.ClientID, audience); err != nil {
+		return err
+	}
+	if err := checkExpiry(claims, now); err != nil {
+		return err
+	}
+	return checkJTI(claims)
+}
+
+// checkAssertionEnvelope checks the reply fields before the assertion is parsed: the assertion type, the client
+// id, and an assertion of three non-empty segments within the frame limit.
+func checkAssertionEnvelope(a signingwire.Assertion) error {
 	if a.AssertionType != machineenrollment.ClientAssertionType {
 		return unavailable("response assertion type is not supported")
 	}
@@ -49,24 +72,25 @@ func checkAssertion(a signingwire.Assertion, audience string, now time.Time) err
 	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
 		return unavailable("response assertion is not valid")
 	}
-	if err := checkHeader(parts[0]); err != nil {
-		return err
-	}
-	claims, err := decodeClaims(parts[1])
-	if err != nil {
-		return unavailable("response assertion is not valid")
-	}
+	return nil
+}
 
-	if iss, ok := claims["iss"].(string); !ok || iss != a.ClientID {
+// checkParties requires iss and sub to be the client id, and aud to be the token URL the request was for.
+func checkParties(claims map[string]any, clientID, audience string) error {
+	if iss, ok := claims["iss"].(string); !ok || iss != clientID {
 		return unavailable("response iss does not match the client id")
 	}
-	if sub, ok := claims["sub"].(string); !ok || sub != a.ClientID {
+	if sub, ok := claims["sub"].(string); !ok || sub != clientID {
 		return unavailable("response sub does not match the client id")
 	}
 	if aud, ok := claims["aud"].(string); !ok || aud != audience {
 		return unavailable("response aud does not match the token URL")
 	}
+	return nil
+}
 
+// checkExpiry requires exp to be an integer within the assertion lifetime after now.
+func checkExpiry(claims map[string]any, now time.Time) error {
 	exp, ok := claims["exp"].(json.Number)
 	if !ok {
 		return unavailable("response exp is not valid")
@@ -79,7 +103,11 @@ func checkAssertion(a signingwire.Assertion, audience string, now time.Time) err
 	if !expiry.After(now) || expiry.After(now.Add(maxAssertionLifetime)) {
 		return unavailable("response exp is not within ten minutes")
 	}
+	return nil
+}
 
+// checkJTI requires a non-empty jti of at most maxClaimBytes.
+func checkJTI(claims map[string]any) error {
 	if jti, ok := claims["jti"].(string); !ok || jti == "" || len(jti) > maxClaimBytes {
 		return unavailable("response jti is not valid")
 	}

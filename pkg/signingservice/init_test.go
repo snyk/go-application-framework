@@ -38,7 +38,7 @@ func TestRunUntilSignal_ReturnsTheRunError(t *testing.T) {
 	assert.ErrorIs(t, err, sentinel)
 }
 
-// Cancelling the invocation context stops the daemon, so Run sees a done context.
+// Canceling the invocation context stops the daemon, so Run sees a done context.
 func TestRunUntilSignal_PassesTheParentCancellation(t *testing.T) {
 	parent, cancel := context.WithCancel(context.Background())
 	cancel()

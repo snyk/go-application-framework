@@ -21,7 +21,7 @@ type countingDaemon struct{ asks atomic.Int32 }
 
 func (d *countingDaemon) SignClientAssertion(context.Context, string) (signingwire.Assertion, error) {
 	d.asks.Add(1)
-	return signingwire.Assertion{}, &signingwire.Unavailable{Reason: "daemon did not answer"}
+	return signingwire.Assertion{}, &signingwire.UnavailableError{Reason: "daemon did not answer"}
 }
 
 // GetAuthenticator builds a new adapter on every call, so the failure cache must live on the registration, which

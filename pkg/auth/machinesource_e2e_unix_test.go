@@ -95,11 +95,17 @@ func TestMachineSourceE2E_WritableMarkerOrSocketDirectoryBlocksWithoutCredential
 		reason string
 	}{
 		"marker is group writable": {
-			mutate: func(t *testing.T, _, markerPath string) { require.NoError(t, os.Chmod(markerPath, 0o660)) },
+			mutate: func(t *testing.T, _, markerPath string) {
+				t.Helper()
+				require.NoError(t, os.Chmod(markerPath, 0o660))
+			},
 			reason: "marker is group or world writable",
 		},
 		"socket directory is world writable": {
-			mutate: func(t *testing.T, socketDir, _ string) { require.NoError(t, os.Chmod(socketDir, 0o777)) },
+			mutate: func(t *testing.T, socketDir, _ string) {
+				t.Helper()
+				require.NoError(t, os.Chmod(socketDir, 0o777))
+			},
 			reason: "socket directory is group or world writable",
 		},
 	}

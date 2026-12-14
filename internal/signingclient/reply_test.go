@@ -142,7 +142,7 @@ func TestSignClientAssertion_RogueReplyForAnotherAudienceIsRejected(t *testing.T
 		AssertionType: machineenrollment.ClientAssertionType,
 		Assertion:     encodeAssertion(t, rogueClaims),
 	}
-	daemon := startFakeDaemon(t, f.socketPath, func(signingwire.Request) []byte { return okReply(rogue) })
+	daemon := startFakeDaemon(t, f.socketPath, func(signingwire.Request) []byte { return okReply(t, rogue) })
 
 	answer, err := clientFor(f).SignClientAssertion(context.Background(), testAudience)
 

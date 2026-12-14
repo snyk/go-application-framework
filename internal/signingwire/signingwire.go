@@ -51,36 +51,36 @@ func ValidClientID(id string) bool {
 }
 
 // ErrUnavailable matches every failure to get a usable answer from the daemon: unreachable, untrusted,
-// timed out, or an answer that is not valid. An answered error is a Failure instead.
+// timed out, or an answer that is not valid. An answered error is a FailureError instead.
 var ErrUnavailable = errors.New("machine credential service unavailable")
 
 // ErrFrameTooLarge is returned for a frame whose declared payload exceeds MaxFrameBytes.
 var ErrFrameTooLarge = errors.New("frame exceeds the size limit")
 
-// Unavailable reports a daemon that could not be reached or trusted, or whose answer was unusable.
+// UnavailableError reports a daemon that could not be reached or trusted, or whose answer was unusable.
 // Reason is a fixed string written by the client, never an operating system or decoder message.
-// Cause is the caller's context error when the caller's context ended the exchange, and nil otherwise, so
-// that errors.Is reports the cancellation or the deadline. The exchange is still unavailable: nothing falls back.
-type Unavailable struct {
+// Cause is the caller's context error when the caller's context ended the exchange, the local error when the
+// connection could not be prepared, and nil otherwise, so that errors.Is reports the cancellation or the deadline. The exchange is still unavailable: nothing falls back.
+type UnavailableError struct {
 	Reason string
 	Cause  error
 }
 
-func (e *Unavailable) Error() string { return e.Reason }
+func (e *UnavailableError) Error() string { return e.Reason }
 
 // Is makes errors.Is(err, ErrUnavailable) true.
-func (e *Unavailable) Is(target error) bool { return target == ErrUnavailable }
+func (e *UnavailableError) Is(target error) bool { return target == ErrUnavailable }
 
 // Unwrap returns Cause, which may be nil.
-func (e *Unavailable) Unwrap() error { return e.Cause }
+func (e *UnavailableError) Unwrap() error { return e.Cause }
 
-// Failure is an error the daemon answered with. Message is a fixed string from the daemon.
-type Failure struct {
+// FailureError is an error the daemon answered with. Message is a fixed string from the daemon.
+type FailureError struct {
 	Code    string
 	Message string
 }
 
-func (e *Failure) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.Message) }
+func (e *FailureError) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.Message) }
 
 // Request is a client message.
 type Request struct {

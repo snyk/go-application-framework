@@ -221,7 +221,7 @@ func TestServe_ConnectionBeyondTheLimitIsClosedAndSlotsAreFreed(t *testing.T) {
 	case err := <-served:
 		assert.NoError(t, err)
 	case <-time.After(10 * time.Second):
-		require.FailNow(t, "Serve did not return after its context was cancelled")
+		require.FailNow(t, "Serve did not return after its context was canceled")
 	}
 }
 

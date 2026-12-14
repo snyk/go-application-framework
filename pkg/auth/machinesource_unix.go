@@ -77,7 +77,7 @@ func (s *systemSource) ClientAssertion(ctx context.Context, audience string) (Ma
 }
 
 func (s *systemSource) sourceError(err error, audience string) error {
-	var failure *signingwire.Failure
+	var failure *signingwire.FailureError
 	if errors.As(err, &failure) {
 		switch failure.Code {
 		case signingwire.CodeNotEnrolled:
@@ -106,7 +106,7 @@ func (s *systemSource) sourceError(err error, audience string) error {
 			return s.unavailable("the signing service failed", nil)
 		}
 	}
-	var unavailableErr *signingwire.Unavailable
+	var unavailableErr *signingwire.UnavailableError
 	if errors.As(err, &unavailableErr) {
 		return s.unavailable(unavailableErr.Reason, unavailableErr.Cause)
 	}

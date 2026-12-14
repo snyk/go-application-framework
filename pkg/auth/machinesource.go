@@ -20,7 +20,7 @@ type MachineAssertion struct {
 
 // MachineClientAssertionSource supplies client assertions without exposing the machine's key.
 //
-// ClientAssertion must honour ctx: its deadline and cancellation bound the call. It must be safe for
+// ClientAssertion must honor ctx: its deadline and cancellation bound the call. It must be safe for
 // concurrent use, because the authenticator calls it both under and outside its refresh mutex.
 // Each call should return a new assertion.
 type MachineClientAssertionSource interface {

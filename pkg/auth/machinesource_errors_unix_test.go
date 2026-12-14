@@ -21,15 +21,15 @@ func TestSystemSource_SourceErrorMapsEachAnswerToItsSentinel(t *testing.T) {
 		sentinel error
 		contains string
 	}{
-		"not enrolled": {&signingwire.Failure{Code: signingwire.CodeNotEnrolled, Message: "daemon-secret"}, ErrMachineSourceNotEnrolled, ""},
-		"denied":       {&signingwire.Failure{Code: signingwire.CodeDenied, Message: "daemon-secret"}, ErrMachineSourceDenied, ""},
-		"audience not allowed": {&signingwire.Failure{Code: signingwire.CodeAudienceNotAllowed, Message: "daemon-secret"},
+		"not enrolled": {&signingwire.FailureError{Code: signingwire.CodeNotEnrolled, Message: "daemon-secret"}, ErrMachineSourceNotEnrolled, ""},
+		"denied":       {&signingwire.FailureError{Code: signingwire.CodeDenied, Message: "daemon-secret"}, ErrMachineSourceDenied, ""},
+		"audience not allowed": {&signingwire.FailureError{Code: signingwire.CodeAudienceNotAllowed, Message: "daemon-secret"},
 			ErrMachineSourceDenied, audience},
-		"unsupported op":  {&signingwire.Failure{Code: signingwire.CodeUnsupportedOp, Message: "daemon-secret"}, ErrMachineSourceUnsupported, "upgrade the signing service"},
-		"bad request":     {&signingwire.Failure{Code: signingwire.CodeBadRequest, Message: "daemon-secret"}, ErrMachineSourceUnsupported, "upgrade the signing service"},
-		"internal":        {&signingwire.Failure{Code: signingwire.CodeInternal, Message: "daemon-secret"}, ErrMachineSourceUnavailable, "the signing service failed"},
-		"unknown code":    {&signingwire.Failure{Code: "something_new", Message: "daemon-secret"}, ErrMachineSourceUnavailable, "the signing service failed"},
-		"unavailable":     {&signingwire.Unavailable{Reason: "socket not reachable"}, ErrMachineSourceUnavailable, "socket not reachable"},
+		"unsupported op":  {&signingwire.FailureError{Code: signingwire.CodeUnsupportedOp, Message: "daemon-secret"}, ErrMachineSourceUnsupported, "upgrade the signing service"},
+		"bad request":     {&signingwire.FailureError{Code: signingwire.CodeBadRequest, Message: "daemon-secret"}, ErrMachineSourceUnsupported, "upgrade the signing service"},
+		"internal":        {&signingwire.FailureError{Code: signingwire.CodeInternal, Message: "daemon-secret"}, ErrMachineSourceUnavailable, "the signing service failed"},
+		"unknown code":    {&signingwire.FailureError{Code: "something_new", Message: "daemon-secret"}, ErrMachineSourceUnavailable, "the signing service failed"},
+		"unavailable":     {&signingwire.UnavailableError{Reason: "socket not reachable"}, ErrMachineSourceUnavailable, "socket not reachable"},
 		"unexpected type": {errors.New("plain"), ErrMachineSourceUnavailable, "unexpected error"},
 	}
 	for name, tc := range cases {
@@ -51,10 +51,10 @@ func TestSystemSource_EveryBlockingMessageGivesTheRemedy(t *testing.T) {
 	source := &systemSource{socketPath: "/run/snyk/signing.v1.sock", markerPath: "/etc/snyk/managed"}
 	const audience = "https://api.example.test/oauth2/token"
 	failures := map[string]error{
-		"unavailable":   &signingwire.Unavailable{Reason: "socket not reachable"},
-		"not enrolled":  &signingwire.Failure{Code: signingwire.CodeNotEnrolled, Message: "daemon-secret"},
-		"denied":        &signingwire.Failure{Code: signingwire.CodeDenied, Message: "daemon-secret"},
-		"audience":      &signingwire.Failure{Code: signingwire.CodeAudienceNotAllowed, Message: "daemon-secret"},
+		"unavailable":   &signingwire.UnavailableError{Reason: "socket not reachable"},
+		"not enrolled":  &signingwire.FailureError{Code: signingwire.CodeNotEnrolled, Message: "daemon-secret"},
+		"denied":        &signingwire.FailureError{Code: signingwire.CodeDenied, Message: "daemon-secret"},
+		"audience":      &signingwire.FailureError{Code: signingwire.CodeAudienceNotAllowed, Message: "daemon-secret"},
 		"unknown error": errors.New("plain"),
 	}
 	for name, failure := range failures {
@@ -74,7 +74,7 @@ func TestSystemSource_EveryBlockingMessageGivesTheRemedy(t *testing.T) {
 func TestSystemSource_VersionSkewIsUnsupportedWithAnUpgradeHint(t *testing.T) {
 	source := &systemSource{socketPath: "/run/snyk/signing.v1.sock", markerPath: "/etc/snyk/managed"}
 	for _, code := range []string{signingwire.CodeUnsupportedOp, signingwire.CodeBadRequest} {
-		err := source.sourceError(&signingwire.Failure{Code: code, Message: "daemon-secret"}, "https://api.example.test/oauth2/token")
+		err := source.sourceError(&signingwire.FailureError{Code: code, Message: "daemon-secret"}, "https://api.example.test/oauth2/token")
 
 		assert.ErrorIs(t, err, ErrMachineSourceUnsupported, code)
 		assert.False(t, errors.Is(err, ErrMachineSourceUnavailable), "%s is not an unavailable service", code)
@@ -88,7 +88,7 @@ func TestSystemSource_VersionSkewIsUnsupportedWithAnUpgradeHint(t *testing.T) {
 // sentinel. The caller can tell its own cancellation from an unreachable daemon, and nothing falls back.
 func TestSystemSource_CallerCancellationIsWrappedAndStillUnavailable(t *testing.T) {
 	source := &systemSource{socketPath: "/run/snyk/signing.v1.sock", markerPath: "/etc/snyk/managed"}
-	cause := &signingwire.Unavailable{Reason: "no valid response", Cause: context.Canceled}
+	cause := &signingwire.UnavailableError{Reason: "no valid response", Cause: context.Canceled}
 
 	err := source.sourceError(cause, "https://api.example.test/oauth2/token")
 

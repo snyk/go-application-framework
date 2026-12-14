@@ -98,8 +98,13 @@ func serve(ctx context.Context, listener net.Listener, store KeyStore, timings s
 func serveConn(ctx context.Context, conn net.Conn, store KeyStore, timings serveTimings) {
 	defer func() { _ = conn.Close() }()
 	now := time.Now()
-	_ = conn.SetDeadline(now.Add(timings.exchange))
-	_ = conn.SetReadDeadline(now.Add(timings.request))
+	// Nothing is served without deadlines, so a connection whose deadlines cannot be set is dropped.
+	if err := conn.SetDeadline(now.Add(timings.exchange)); err != nil {
+		return
+	}
+	if err := conn.SetReadDeadline(now.Add(timings.request)); err != nil {
+		return
+	}
 
 	payload, err := signingwire.ReadFrame(conn)
 	if err != nil {
@@ -109,5 +114,8 @@ func serveConn(ctx context.Context, conn net.Conn, store KeyStore, timings serve
 	if err != nil {
 		return
 	}
-	_ = signingwire.WriteFrame(conn, data)
+	// A failed write leaves nothing to send: the deferred close ends the exchange.
+	if err := signingwire.WriteFrame(conn, data); err != nil {
+		return
+	}
 }
