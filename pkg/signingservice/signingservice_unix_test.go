@@ -25,16 +25,6 @@ import (
 
 const signingTestAudience = "https://api.example.test/oauth2/token"
 
-// signingTestDirectory returns a short directory for a Unix socket. Socket paths are limited to about
-// 108 bytes, so the test temp directory, which can be long, is not used.
-func signingTestDirectory(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "sg")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
-}
-
 // writeSigningTestKeyFile writes a key file the way the daemon reads it: owned by the test user and
 // readable by its owner only. It returns the public key that signs the assertions.
 func writeSigningTestKeyFile(t *testing.T, path string, tokenURL string) *rsa.PublicKey {
@@ -64,9 +54,9 @@ type runFixture struct {
 
 func newRunFixture(t *testing.T) runFixture {
 	t.Helper()
-	dir := signingTestDirectory(t)
+	dir := machinesourcetest.ShortDir(t)
 	f := runFixture{
-		socketPath: filepath.Join(dir, "signing.sock"),
+		socketPath: machinesourcetest.SocketPath(t, dir, "signing.sock"),
 		keyPath:    filepath.Join(dir, "key.json"),
 		markerPath: filepath.Join(dir, "managed"),
 		uid:        uint32(os.Geteuid()),

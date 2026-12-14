@@ -113,8 +113,8 @@ func TestListen_CreatesAMissingSocketDirectoryWithMode0755(t *testing.T) {
 	// A restrictive umask would give 0700 without the explicit chmod, so the test sets one.
 	old := syscall.Umask(0o077)
 	t.Cleanup(func() { syscall.Umask(old) })
-	dir := filepath.Join(t.TempDir(), "run")
-	socket := filepath.Join(dir, "signing.sock")
+	dir := filepath.Join(machinesourcetest.ShortDir(t), "run")
+	socket := machinesourcetest.SocketPath(t, dir, "signing.sock")
 
 	listener, err := Listen(socket, testUID())
 	require.NoError(t, err)
@@ -127,11 +127,11 @@ func TestListen_CreatesAMissingSocketDirectoryWithMode0755(t *testing.T) {
 
 func TestListen_RefusesAnExistingSocketDirectoryThatIsGroupOrWorldWritable(t *testing.T) {
 	for _, mode := range []os.FileMode{0o770, 0o777} {
-		dir := filepath.Join(t.TempDir(), "run")
+		dir := filepath.Join(machinesourcetest.ShortDir(t), "run")
 		require.NoError(t, os.Mkdir(dir, 0o700))
 		require.NoError(t, os.Chmod(dir, mode))
 
-		listener, err := Listen(filepath.Join(dir, "signing.sock"), testUID())
+		listener, err := Listen(machinesourcetest.SocketPath(t, dir, "signing.sock"), testUID())
 
 		assert.Error(t, err, "mode %o must be refused", mode)
 		assert.Nil(t, listener)
@@ -139,10 +139,10 @@ func TestListen_RefusesAnExistingSocketDirectoryThatIsGroupOrWorldWritable(t *te
 }
 
 func TestListen_RefusesAnExistingSocketDirectoryNotOwnedByTheDaemon(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "run")
+	dir := filepath.Join(machinesourcetest.ShortDir(t), "run")
 	require.NoError(t, os.Mkdir(dir, 0o755))
 
-	listener, err := Listen(filepath.Join(dir, "signing.sock"), testUID()+1)
+	listener, err := Listen(machinesourcetest.SocketPath(t, dir, "signing.sock"), testUID()+1)
 
 	assert.Error(t, err)
 	assert.Nil(t, listener)
@@ -150,9 +150,9 @@ func TestListen_RefusesAnExistingSocketDirectoryNotOwnedByTheDaemon(t *testing.T
 
 // A socket left by an earlier run is replaced; the file is only removed if the daemon owns it.
 func TestListen_ReplacesAStaleSocketOwnedByTheDaemon(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "run")
+	dir := filepath.Join(machinesourcetest.ShortDir(t), "run")
 	require.NoError(t, os.Mkdir(dir, 0o755))
-	socket := filepath.Join(dir, "signing.sock")
+	socket := machinesourcetest.SocketPath(t, dir, "signing.sock")
 	makeStaleSocket(t, socket)
 
 	listener, err := Listen(socket, testUID())
@@ -162,9 +162,9 @@ func TestListen_ReplacesAStaleSocketOwnedByTheDaemon(t *testing.T) {
 }
 
 func TestListen_RefusesAStaleSocketOwnedByAnotherUID(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "run")
+	dir := filepath.Join(machinesourcetest.ShortDir(t), "run")
 	require.NoError(t, os.Mkdir(dir, 0o755))
-	socket := filepath.Join(dir, "signing.sock")
+	socket := machinesourcetest.SocketPath(t, dir, "signing.sock")
 	makeStaleSocket(t, socket)
 
 	listener, err := Listen(socket, testUID()+1)
@@ -176,9 +176,9 @@ func TestListen_RefusesAStaleSocketOwnedByAnotherUID(t *testing.T) {
 }
 
 func TestListen_RefusesARegularFileAtTheSocketPath(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "run")
+	dir := filepath.Join(machinesourcetest.ShortDir(t), "run")
 	require.NoError(t, os.Mkdir(dir, 0o755))
-	socket := filepath.Join(dir, "signing.sock")
+	socket := machinesourcetest.SocketPath(t, dir, "signing.sock")
 	require.NoError(t, os.WriteFile(socket, nil, 0o600))
 
 	_, err := Listen(socket, testUID())
@@ -207,9 +207,9 @@ func TestCheckKeyFile_RefusesSpecialModeBitsOnTheKeyFile(t *testing.T) {
 }
 
 func TestListen_RefusesWhenAnotherDaemonIsListeningOnTheSocket(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "run")
+	dir := filepath.Join(machinesourcetest.ShortDir(t), "run")
 	require.NoError(t, os.Mkdir(dir, 0o755))
-	socket := filepath.Join(dir, "signing.sock")
+	socket := machinesourcetest.SocketPath(t, dir, "signing.sock")
 	live, err := net.Listen("unix", socket)
 	require.NoError(t, err)
 	defer func() { _ = live.Close() }()

@@ -19,6 +19,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +39,32 @@ func NewKey(tb testing.TB) *rsa.PrivateKey {
 	key, err := machineenrollment.GenerateKey()
 	require.NoError(tb, err)
 	return key
+}
+
+// maxSocketPathBytes keeps socket paths under the smallest sockaddr_un limit, 104 bytes on macOS (108 on
+// Linux), with room to spare.
+const maxSocketPathBytes = 100
+
+// ShortDir returns a new empty directory under /tmp for Unix socket paths. It ignores TMPDIR and
+// t.TempDir, which are long on macOS (under /var/folders) and push socket paths past the sockaddr_un limit.
+// The directory is removed when the test ends. Unix tests only; /tmp does not exist on Windows.
+func ShortDir(tb testing.TB) string {
+	tb.Helper()
+	dir, err := os.MkdirTemp("/tmp", "sg")
+	require.NoError(tb, err)
+	tb.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+// SocketPath returns filepath.Join(dir, name) for use as a Unix socket path. It fails the test if the path
+// is longer than 100 bytes, so a long directory is reported here rather than as a bind error.
+func SocketPath(tb testing.TB, dir, name string) string {
+	tb.Helper()
+	path := filepath.Join(dir, name)
+	if len(path) > maxSocketPathBytes {
+		tb.Fatalf("socket path is %d bytes, want at most %d: %s", len(path), maxSocketPathBytes, path)
+	}
+	return path
 }
 
 // Request is what a TokenServer received.

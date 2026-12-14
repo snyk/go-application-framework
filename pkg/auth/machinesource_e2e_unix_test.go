@@ -44,16 +44,6 @@ const (
 	e2ePAT = "snyk_uat.1a2b3c4d.mySuperSecret_Token-Value.aChecksum_123-Value"
 )
 
-// e2eDirectory returns a short directory for a Unix socket. Socket paths are limited to about 108
-// bytes, so the test temp directory, which can be long, is not used.
-func e2eDirectory(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "sd")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
-}
-
 // writeKeyFile writes the daemon's key file for key, readable by its owner only.
 func writeKeyFile(t *testing.T, path, tokenURL string, key *rsa.PrivateKey) {
 	t.Helper()
@@ -122,10 +112,10 @@ func TestMachineSourceE2E_WritableMarkerOrSocketDirectoryBlocksWithoutCredential
 			tokenURL := tokens.URL + "/oauth2/token"
 
 			// The socket has its own directory, so that a writable socket directory is the only failure.
-			dir := e2eDirectory(t)
+			dir := machinesourcetest.ShortDir(t)
 			socketDir := filepath.Join(dir, "run")
 			require.NoError(t, os.Mkdir(socketDir, 0o700))
-			socketPath := filepath.Join(socketDir, "signing.sock")
+			socketPath := machinesourcetest.SocketPath(t, socketDir, "signing.sock")
 			markerPath := filepath.Join(dir, "managed")
 			require.NoError(t, os.WriteFile(markerPath, nil, 0o600))
 			keyPath := filepath.Join(dir, "key.json")
@@ -163,8 +153,8 @@ func TestMachineSourceE2E_HappyPath(t *testing.T) {
 	tokens := machinesourcetest.NewTokenServer(t, e2eAccessToken)
 	tokenURL := tokens.URL + "/oauth2/token"
 
-	dir := e2eDirectory(t)
-	socketPath := filepath.Join(dir, "signing.sock")
+	dir := machinesourcetest.ShortDir(t)
+	socketPath := machinesourcetest.SocketPath(t, dir, "signing.sock")
 	require.Less(t, len(socketPath), 100)
 	markerPath := filepath.Join(dir, "managed")
 	require.NoError(t, os.WriteFile(markerPath, nil, 0o600))
@@ -225,8 +215,8 @@ func unreachableDaemonSetup(t *testing.T) (tokens *machinesourcetest.TokenServer
 	t.Helper()
 	tokens = machinesourcetest.NewTokenServer(t, e2eAccessToken)
 
-	dir := e2eDirectory(t)
-	socketPath := filepath.Join(dir, "signing.sock")
+	dir := machinesourcetest.ShortDir(t)
+	socketPath := machinesourcetest.SocketPath(t, dir, "signing.sock")
 	require.Less(t, len(socketPath), 100)
 	markerPath := filepath.Join(dir, "managed")
 	require.NoError(t, os.WriteFile(markerPath, nil, 0o600))
@@ -282,8 +272,8 @@ func TestMachineSourceE2E_DaemonUnreachableDoesNotAffectAPATUser(t *testing.T) {
 func TestMachineSourceE2E_PATWithFlagOffNeverAsksAHungDaemon(t *testing.T) {
 	tokens := machinesourcetest.NewTokenServer(t, e2eAccessToken)
 
-	dir := e2eDirectory(t)
-	socketPath := filepath.Join(dir, "signing.sock")
+	dir := machinesourcetest.ShortDir(t)
+	socketPath := machinesourcetest.SocketPath(t, dir, "signing.sock")
 	markerPath := filepath.Join(dir, "managed")
 	require.NoError(t, os.WriteFile(markerPath, nil, 0o600))
 	accepted := startHungDaemon(t, socketPath)
@@ -346,8 +336,8 @@ func startHungDaemon(t *testing.T, socketPath string) *atomic.Int32 {
 func TestMachineSourceE2E_HungDaemonIsAskedOnceAcrossRequests(t *testing.T) {
 	tokens := machinesourcetest.NewTokenServer(t, e2eAccessToken)
 
-	dir := e2eDirectory(t)
-	socketPath := filepath.Join(dir, "signing.sock")
+	dir := machinesourcetest.ShortDir(t)
+	socketPath := machinesourcetest.SocketPath(t, dir, "signing.sock")
 	markerPath := filepath.Join(dir, "managed")
 	require.NoError(t, os.WriteFile(markerPath, nil, 0o600))
 	accepted := startHungDaemon(t, socketPath)

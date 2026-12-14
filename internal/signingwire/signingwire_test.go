@@ -47,6 +47,12 @@ func TestUnavailable_MatchesSentinel(t *testing.T) {
 // to the frozen contract, so the test pins the exact strings. The socket differs per OS; the marker and the
 // key file are the same on Linux and macOS. Platforms without a signing service pin the empty string.
 func TestProductionPaths_ArePinned(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		assert.Empty(t, SocketPath)
+		assert.Empty(t, MarkerPath)
+		assert.Empty(t, KeyPath)
+		return
+	}
 	wantSocket := map[string]string{
 		"linux":  "/run/snyk/signing.v1.sock",
 		"darwin": "/var/run/snyk/signing.v1.sock",

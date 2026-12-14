@@ -19,8 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/snyk/go-application-framework/internal/fileowner"
-
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
+	"github.com/snyk/go-application-framework/internal/machinesourcetest"
 	"github.com/snyk/go-application-framework/internal/signingwire"
 )
 
@@ -36,9 +36,7 @@ type fixture struct {
 
 func newFixture(t *testing.T) fixture {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "sct")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := machinesourcetest.ShortDir(t)
 
 	f := fixture{markerDir: filepath.Join(root, "etc"), socketDir: filepath.Join(root, "run")}
 	for _, dir := range []string{f.markerDir, f.socketDir} {
@@ -48,7 +46,7 @@ func newFixture(t *testing.T) fixture {
 	f.markerPath = filepath.Join(f.markerDir, "managed")
 	require.NoError(t, os.WriteFile(f.markerPath, nil, 0o600))
 	require.NoError(t, os.Chmod(f.markerPath, 0o600))
-	f.socketPath = filepath.Join(f.socketDir, "signing.sock")
+	f.socketPath = machinesourcetest.SocketPath(t, f.socketDir, "signing.sock")
 	return f
 }
 

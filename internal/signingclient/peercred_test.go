@@ -5,22 +5,21 @@ package signingclient
 import (
 	"net"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/snyk/go-application-framework/internal/machinesourcetest"
 )
 
 // peerUID must report the uid of the process on the other end, read from the connected socket. Both ends
 // here are this test process, so both peers report its effective uid. This is the per-OS wrapper's contract
 // on Linux (SO_PEERCRED) and macOS (LOCAL_PEERCRED); the macOS build is compile-checked only.
 func TestPeerUID_ReportsTheUIDOfTheOtherEnd(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "pc")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := machinesourcetest.ShortDir(t)
 
-	listener, err := net.Listen("unix", filepath.Join(dir, "s.sock"))
+	listener, err := net.Listen("unix", machinesourcetest.SocketPath(t, dir, "s.sock"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = listener.Close() })
 

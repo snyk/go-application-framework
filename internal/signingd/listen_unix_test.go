@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/snyk/go-application-framework/internal/machinesourcetest"
 )
 
 // The stale-socket check dials the socket. Only a refused connection or a missing socket shows that nothing
@@ -31,9 +33,9 @@ func TestListen_StaleSocketRemovalFollowsTheDialResult(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "run")
+			dir := filepath.Join(machinesourcetest.ShortDir(t), "run")
 			require.NoError(t, os.Mkdir(dir, 0o755))
-			socket := filepath.Join(dir, "signing.sock")
+			socket := machinesourcetest.SocketPath(t, dir, "signing.sock")
 			makeStaleSocket(t, socket)
 			dial := func(string, string, time.Duration) (net.Conn, error) { return nil, tt.dialErr }
 

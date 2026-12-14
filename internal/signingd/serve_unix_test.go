@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,7 +36,7 @@ func (l *flakyListener) Accept() (net.Conn, error) {
 }
 
 func TestServe_KeepsRunningAfterTransientAcceptErrors(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "s.sock")
+	socket := machinesourcetest.SocketPath(t, machinesourcetest.ShortDir(t), "s.sock")
 	raw, err := net.Listen("unix", socket)
 	require.NoError(t, err)
 	flaky := &flakyListener{Listener: raw}
@@ -68,7 +67,7 @@ func TestServe_KeepsRunningAfterTransientAcceptErrors(t *testing.T) {
 }
 
 func TestServe_ReturnsWhenTheListenerIsClosed(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "s.sock")
+	socket := machinesourcetest.SocketPath(t, machinesourcetest.ShortDir(t), "s.sock")
 	listener, err := net.Listen("unix", socket)
 	require.NoError(t, err)
 
@@ -266,7 +265,7 @@ func (b *syncBuffer) String() string {
 // A permanent accept error, such as running out of descriptors, repeats on every retry. The daemon logs each
 // distinct text once, so the operator sees the cause without a line per retry.
 func TestServe_LogsEachDistinctAcceptErrorOnce(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "s.sock")
+	socket := machinesourcetest.SocketPath(t, machinesourcetest.ShortDir(t), "s.sock")
 	raw, err := net.Listen("unix", socket)
 	require.NoError(t, err)
 	listener := &scriptedListener{Listener: raw, errors: []string{
