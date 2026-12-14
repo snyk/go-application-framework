@@ -261,7 +261,11 @@ func TestIsFileAllowed_ThroughDirectorySymlink(t *testing.T) {
 				alias := filepath.Join(root, "alias")
 				createSymlink(t, "real", alias)
 				createSymlink(t, filepath.Join("real", "sub"), filepath.Join(root, "ln"))
-				requireAllowed(t, false, root+filepath.FromSlash("/ln/../x.go"), option)
+				var lnLogs bytes.Buffer
+				lnLogger := zerolog.New(zerolog.SyncWriter(&lnLogs))
+				lnRecorder := newMetricsRecorder(t)
+				requireAllowedLogging(t, false, "", root+filepath.FromSlash("/ln/../x.go"), &lnLogger, option, WithMetrics(lnRecorder))
+				requireLoggedAndCounted(t, &lnLogs, lnRecorder, filepath.Join(root, "ln"))
 				projectRoot := ""
 				if marker != ".git/HEAD" {
 					var logs bytes.Buffer
@@ -330,11 +334,13 @@ func TestIsFileAllowed_SkipsSymlinkedRuleFile(t *testing.T) {
 			rules := filepath.Join(singleFileTree(t, map[string]string{"rules": "*.js\n"}), "rules")
 			ruleLink := filepath.Join(root, ".gitignore")
 			createSymlink(t, rules, ruleLink)
+			snykLink := filepath.Join(root, ".snyk")
+			createSymlink(t, rules, snykLink)
 			recorder := newMetricsRecorder(t)
 			var logs bytes.Buffer
 			logger := zerolog.New(zerolog.SyncWriter(&logs))
 			requireAllowedLogging(t, true, "", filepath.Join(root, "a.js"), &logger, option, WithMetrics(recorder))
-			requireLoggedAndCounted(t, &logs, recorder, ruleLink)
+			requireLoggedAndCounted(t, &logs, recorder, ruleLink, snykLink)
 		})
 	}
 }

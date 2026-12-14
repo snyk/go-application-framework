@@ -37,7 +37,8 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 	if filePath == "" {
 		return false, fmt.Errorf("file path must not be empty")
 	}
-	defer fw.flushSkippedSymlinkCount()
+	skips := &skippedSymlinks{fw: fw}
+	defer skips.flush()
 	legacyBehaviour := fw.legacyBehaviour()
 	if !legacyBehaviour {
 		sym, err := symlinkBeforeDotDot(filePath)
@@ -45,7 +46,7 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 			return false, err
 		}
 		if sym != "" {
-			fw.reportSkippedSymlink(sym)
+			skips.report(sym)
 			return false, nil
 		}
 	}
@@ -62,7 +63,7 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 		return false, err
 	}
 	if !legacyBehaviour && info.Mode()&os.ModeSymlink != 0 {
-		fw.reportSkippedSymlink(file)
+		skips.report(file)
 		cause := &symlinkError{Path: file}
 		return false, cli.NewValidationFailureError(cause.Error(), snyk_errors.WithMeta("path", file), snyk_errors.WithCause(cause))
 	}
@@ -74,7 +75,7 @@ func (fw *FileFilter) IsFileAllowed(filePath string, ruleFiles []string, globs [
 		return false, err
 	}
 	root, dirs := ruleFolders(filepath.Dir(file), projectRoot)
-	ruleFilePaths, ok, err := fw.collectRuleFiles(dirs, ruleFiles, legacyBehaviour)
+	ruleFilePaths, ok, err := fw.collectRuleFiles(dirs, ruleFiles, legacyBehaviour, skips)
 	if err != nil {
 		return false, err
 	}
@@ -151,7 +152,7 @@ func symlinkBeforeDotDot(filePath string) (string, error) {
 // collectRuleFiles gathers readable rule files across dirs (starting at the boundary). It returns ok=false when
 // legacyBehaviour is false and a folder below the boundary is a symlink. Non-fs.ErrNotExist stat errors on
 // candidate rule files are returned.
-func (fw *FileFilter) collectRuleFiles(dirs []string, ruleFiles []string, legacyBehaviour bool) ([]string, bool, error) {
+func (fw *FileFilter) collectRuleFiles(dirs []string, ruleFiles []string, legacyBehaviour bool, skips *skippedSymlinks) ([]string, bool, error) {
 	stat := os.Lstat
 	if legacyBehaviour {
 		stat = os.Stat
@@ -168,7 +169,7 @@ func (fw *FileFilter) collectRuleFiles(dirs []string, ruleFiles []string, legacy
 				return nil, false, statErr
 			}
 			if dirInfo.Mode()&os.ModeSymlink != 0 {
-				fw.reportSkippedSymlink(dir)
+				skips.report(dir)
 				return nil, false, nil
 			}
 		}
@@ -183,7 +184,7 @@ func (fw *FileFilter) collectRuleFiles(dirs []string, ruleFiles []string, legacy
 			}
 			switch {
 			case ruleInfo.Mode()&os.ModeSymlink != 0:
-				fw.reportSkippedSymlink(candidate)
+				skips.report(candidate)
 			case ruleInfo.Mode().IsRegular():
 				ruleFilePaths = append(ruleFilePaths, candidate)
 			}
@@ -251,4 +252,30 @@ func isRuleBoundary(dir, projectRoot string) bool {
 	}
 	_, err := os.Lstat(filepath.Join(dir, gitFolderName))
 	return err == nil
+}
+
+// symlinkError reports that Path is a symbolic link.
+type symlinkError struct{ Path string }
+
+func (e *symlinkError) Error() string {
+	return fmt.Sprintf("%s is a symbolic link. Snyk does not follow symbolic links; pass the real path instead.", e.Path)
+}
+
+// skippedSymlinks counts the symlinks one IsFileAllowed call skips, so the metric is added once per call.
+type skippedSymlinks struct {
+	fw    *FileFilter
+	count int
+}
+
+func (s *skippedSymlinks) report(path string) {
+	s.fw.logSkippedSymlink(path)
+	if s.fw.metrics.IsRecording() {
+		s.count++
+	}
+}
+
+func (s *skippedSymlinks) flush() {
+	if s.count > 0 {
+		s.fw.metrics.AddToSum(buildMetricKey(s.fw.metricVariant(), metricSkippedSymlinkCount), s.count)
+	}
 }
