@@ -307,7 +307,7 @@ var renameConfigFile = os.Rename
 // writeConfigFile replaces the file in one step, so a crash or a full disk never leaves it truncated.
 // An existing regular file that may not be replaced, such as a bind-mounted file, one in a read-only
 // directory or one another process holds open on Windows, is written in place instead; see canFallBack.
-// The file is written while only its owner can read it, and gets its group and mode afterwards.
+// Both paths write at 0600 before applying the requested mode.
 func writeConfigFile(path string, contents []byte, mode fs.FileMode, gid int) error {
 	path, err := resolveConfigPath(path)
 	if err != nil {
