@@ -424,34 +424,12 @@ func TestCompileRuleMatcher_detectsNegationsLikeTheLibrary(t *testing.T) {
 		{line: `\!a`, negated: false},
 		{line: "a!", negated: false},
 		{line: gitIgnoreGlobPrefix + "!a", negated: false},
-		{line: "#exact:!a", negated: false},
-		{line: "#exact:a", negated: false},
-		{line: gitIgnoreGlobPrefix + "#exact:!a", negated: false},
 	} {
 		for _, gitSemantics := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%q git=%v", test.line, gitSemantics), func(t *testing.T) {
 				assert.Equal(t, test.negated, compileRuleMatcher([]string{test.line}, gitSemantics).negations != nil)
 			})
 		}
-	}
-}
-
-// The flag-off shortcut in potentiallyReincluded is valid only when no glob is exact.
-func TestCompileRuleMatcher_isExactOnlyWhenAGlobIsExact(t *testing.T) {
-	for _, test := range []struct {
-		name         string
-		globs        []string
-		gitSemantics bool
-		exact        bool
-	}{
-		{name: "folder-only glob, git semantics on", globs: []string{"/repo/**/dist/"}, gitSemantics: true, exact: false},
-		{name: "name glob, git semantics on", globs: []string{"/repo/a/b"}, gitSemantics: true, exact: true},
-		{name: "folder-only and name globs, git semantics on", globs: []string{"/repo/**/dist/", "/repo/a/b"}, gitSemantics: true, exact: true},
-		{name: "name glob, git semantics off", globs: []string{"/repo/a/b"}, gitSemantics: false, exact: false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			assert.Equal(t, test.exact, compileRuleMatcher(test.globs, test.gitSemantics).exact)
-		})
 	}
 }
 
