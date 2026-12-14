@@ -1,0 +1,386 @@
+package auth_test
+
+import (
+	"crypto/rsa"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
+
+	"github.com/snyk/go-application-framework/internal/fakeapi"
+	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/machineenrollment"
+	"github.com/snyk/go-application-framework/pkg/auth"
+	"github.com/snyk/go-application-framework/pkg/configuration"
+)
+
+// configSource builds a configuration holding values, the way a process would find them.
+type configSource struct {
+	name string
+	open func(t *testing.T, values map[string]any) configuration.Configuration
+}
+
+var configSources = []configSource{
+	{name: "in memory", open: func(t *testing.T, values map[string]any) configuration.Configuration {
+		t.Helper()
+		config := configuration.NewWithOpts()
+		for key, value := range values {
+			if value != nil {
+				config.Set(key, value)
+			}
+		}
+		return withActiveCredential(t, config)
+	}},
+	{name: "json storage", open: func(t *testing.T, values map[string]any) configuration.Configuration {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		writer := configuration.NewWithOpts(configuration.WithFiles("snyk"))
+		for key, value := range values {
+			writer.PersistInStorage(key)
+			if value == nil {
+				writer.Unset(key)
+			} else {
+				writer.Set(key, value)
+			}
+		}
+		// a fresh configuration over the same file, as the next process would open it
+		return withActiveCredential(t, configuration.NewWithOpts(configuration.WithFiles("snyk")))
+	}},
+}
+
+func withActiveCredential(t *testing.T, config configuration.Configuration) configuration.Configuration {
+	t.Helper()
+	require.NoError(t, auth.RegisterActiveCredential(config))
+	return config
+}
+
+func machineCredentialValue(t *testing.T) (string, *rsa.PrivateKey) {
+	t.Helper()
+	key, err := machineenrollment.GenerateKey()
+	require.NoError(t, err)
+	scratch := configuration.NewWithOpts()
+	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "client-1", Key: key}))
+	return scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), key
+}
+
+func oauthTokenValue(t *testing.T, accessToken string, expiry time.Time) string {
+	t.Helper()
+	value, err := json.Marshal(&oauth2.Token{AccessToken: accessToken, TokenType: "bearer", RefreshToken: "refresh-" + accessToken, Expiry: expiry.UTC()})
+	require.NoError(t, err)
+	return string(value)
+}
+
+type credentialOrderCase struct {
+	name string
+	// stored is what the user's file holds. A nil value deletes the key.
+	stored func(t *testing.T, server *fakeapi.Server) map[string]any
+	// env is set in memory only, as the CLI does for environment variables and the OAuth flag.
+	env      map[string]any
+	wantKind auth.CredentialKind
+	check    func(t *testing.T, server *fakeapi.Server, req *http.Request, err error)
+}
+
+func registeredMachine(t *testing.T, server *fakeapi.Server) string {
+	t.Helper()
+	value, key := machineCredentialValue(t)
+	server.RegisterClient("client-1", &key.PublicKey)
+	return value
+}
+
+func sendsMachineToken(t *testing.T, server *fakeapi.Server, req *http.Request, err error) {
+	t.Helper()
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(req.Header.Get("Authorization"), "Bearer "), "a bearer token is sent")
+	resp, doErr := server.Client().Do(req)
+	require.NoError(t, doErr)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "the API accepts the machine token")
+	assert.Equal(t, 1, server.TokenRequests, "the machine token is minted with an assertion")
+}
+
+func sendsHeader(want string) func(*testing.T, *fakeapi.Server, *http.Request, error) {
+	return func(t *testing.T, server *fakeapi.Server, req *http.Request, err error) {
+		t.Helper()
+		require.NoError(t, err)
+		assert.Equal(t, want, req.Header.Get("Authorization"))
+		assert.Zero(t, server.TokenAttempts(), "no machine token is minted")
+	}
+}
+
+func failsWithoutHeader(wantErr string) func(*testing.T, *fakeapi.Server, *http.Request, error) {
+	return func(t *testing.T, _ *fakeapi.Server, req *http.Request, err error) {
+		t.Helper()
+		require.ErrorContains(t, err, wantErr)
+		assert.Empty(t, req.Header.Values("Authorization"))
+		assert.Empty(t, req.Header.Values("Session-Token"))
+	}
+}
+
+func Test_CredentialOrder(t *testing.T) {
+	flagOn := map[string]any{configuration.FF_OAUTH_AUTH_FLOW_ENABLED: true}
+	flagOff := map[string]any{configuration.FF_OAUTH_AUTH_FLOW_ENABLED: false}
+	valid := time.Now().Add(20 * time.Minute)
+	expired := time.Now().Add(-time.Minute)
+
+	cases := []credentialOrderCase{
+		{
+			name:     "nothing stored adds no header",
+			stored:   func(*testing.T, *fakeapi.Server) map[string]any { return nil },
+			env:      flagOn,
+			wantKind: auth.CredentialKindNone,
+			check: func(t *testing.T, _ *fakeapi.Server, req *http.Request, err error) {
+				t.Helper()
+				require.NoError(t, err)
+				assert.Empty(t, req.Header.Values("Authorization"))
+			},
+		},
+		{
+			name: "login: OAuth token is sent",
+			stored: func(t *testing.T, _ *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{auth.CONFIG_KEY_OAUTH_TOKEN: oauthTokenValue(t, "user-access", valid)}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindUser,
+			check:    sendsHeader("Bearer user-access"),
+		},
+		{
+			name: "login: API token is sent",
+			stored: func(*testing.T, *fakeapi.Server) map[string]any {
+				return map[string]any{configuration.AUTHENTICATION_TOKEN: "api-token"}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindUser,
+			check:    sendsHeader("token api-token"),
+		},
+		{
+			name: "login with the OAuth flag off: API token is sent, not the stored OAuth token",
+			stored: func(t *testing.T, _ *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{
+					auth.CONFIG_KEY_OAUTH_TOKEN:        oauthTokenValue(t, "ignored", valid),
+					configuration.AUTHENTICATION_TOKEN: "api-token",
+				}
+			},
+			env:      flagOff,
+			wantKind: auth.CredentialKindUser,
+			check:    sendsHeader("token api-token"),
+		},
+		{
+			name: "enroll: machine credential mints a machine token",
+			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server)}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check:    sendsMachineToken,
+		},
+		{
+			name: "enroll after a login: machine credential wins over the old API token",
+			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
+					configuration.AUTHENTICATION_TOKEN:                    "old-api-token",
+				}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check:    sendsMachineToken,
+		},
+		{
+			name: "enroll: expired cached machine token is minted again",
+			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
+					auth.CONFIG_KEY_OAUTH_TOKEN:                           oauthTokenValue(t, "expired-machine", expired),
+				}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check:    sendsMachineToken,
+		},
+		{
+			name: "enroll: revoked machine client never sends the API token",
+			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				value := registeredMachine(t, server)
+				server.RevokeClient("client-1")
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: value,
+					configuration.AUTHENTICATION_TOKEN:                    "old-api-token",
+				}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check: func(t *testing.T, _ *fakeapi.Server, req *http.Request, err error) {
+				t.Helper()
+				require.Error(t, err)
+				assert.NotContains(t, req.Header.Get("Authorization"), "old-api-token")
+			},
+		},
+		{
+			name: "enroll with an env token: the OAuth flag is off and the env token is sent",
+			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server)}
+			},
+			env:      map[string]any{configuration.FF_OAUTH_AUTH_FLOW_ENABLED: false, configuration.AUTHENTICATION_TOKEN: "env-token"},
+			wantKind: auth.CredentialKindUser,
+			check:    sendsHeader("token env-token"),
+		},
+		{
+			name: "empty machine credential falls through to the user token",
+			stored: func(*testing.T, *fakeapi.Server) map[string]any {
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: "",
+					configuration.AUTHENTICATION_TOKEN:                    "api-token",
+				}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindUser,
+			check:    sendsHeader("token api-token"),
+		},
+		{
+			name: "corrupt machine credential with the OAuth flag off: the user token is sent",
+			stored: func(*testing.T, *fakeapi.Server) map[string]any {
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: "{not json",
+					configuration.AUTHENTICATION_TOKEN:                    "api-token",
+				}
+			},
+			env:      flagOff,
+			wantKind: auth.CredentialKindUser,
+			check:    sendsHeader("token api-token"),
+		},
+		{
+			name: "corrupt machine credential with the OAuth flag on: fails, never the user token",
+			stored: func(*testing.T, *fakeapi.Server) map[string]any {
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: "{not json",
+					configuration.AUTHENTICATION_TOKEN:                    "api-token",
+				}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check:    failsWithoutHeader("machine authentication failed, the stored machine credential cannot be used"),
+		},
+		{
+			name: "expiry: OAuth token that cannot refresh fails and never sends a machine token",
+			stored: func(t *testing.T, _ *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{auth.CONFIG_KEY_OAUTH_TOKEN: oauthTokenValue(t, "expired-user", expired)}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindUser,
+			check: func(t *testing.T, server *fakeapi.Server, req *http.Request, err error) {
+				t.Helper()
+				require.Error(t, err)
+				assert.Empty(t, req.Header.Values("Authorization"))
+				assert.Zero(t, server.TokenRequests, "no machine token is minted")
+			},
+		},
+		{
+			name: "logout: user token keys deleted, machine credential still used",
+			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
+					auth.CONFIG_KEY_OAUTH_TOKEN:                           nil,
+					configuration.AUTHENTICATION_TOKEN:                    nil,
+				}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check:    sendsMachineToken,
+		},
+		{
+			name: "logout: user token keys deleted, nothing else stored",
+			stored: func(*testing.T, *fakeapi.Server) map[string]any {
+				return map[string]any{auth.CONFIG_KEY_OAUTH_TOKEN: nil, configuration.AUTHENTICATION_TOKEN: nil}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindNone,
+			check: func(t *testing.T, _ *fakeapi.Server, req *http.Request, err error) {
+				t.Helper()
+				require.NoError(t, err)
+				assert.Empty(t, req.Header.Values("Authorization"))
+			},
+		},
+	}
+
+	for _, source := range configSources {
+		for _, tc := range cases {
+			t.Run(source.name+"/"+tc.name, func(t *testing.T) {
+				server := fakeapi.NewServer(t)
+				config := source.open(t, tc.stored(t, server))
+				config.Set(configuration.API_URL, server.URL)
+				for key, value := range tc.env {
+					config.Set(key, value)
+				}
+
+				assert.Equal(t, string(tc.wantKind), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+
+				req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
+				require.NoError(t, err)
+				err = auth.CreateAuthenticator(config, server.Client()).AddAuthenticationHeader(req)
+				tc.check(t, server, req, err)
+			})
+		}
+	}
+}
+
+func Test_CreateAuthenticator_CreatedBeforeALoginSendsTheTokenOfTheLogin(t *testing.T) {
+	config := withActiveCredential(t, configuration.NewWithOpts())
+	authenticator := auth.CreateAuthenticator(config, http.DefaultClient)
+
+	config.Set(configuration.AUTHENTICATION_TOKEN, "api-token")
+
+	req, err := http.NewRequest(http.MethodGet, "http://localhost/", http.NoBody)
+	require.NoError(t, err)
+	require.NoError(t, authenticator.AddAuthenticationHeader(req))
+	assert.Equal(t, "token api-token", req.Header.Get("Authorization"))
+}
+
+func Test_CreateAuthenticator_WithoutTheActiveCredentialAddsNoHeader(t *testing.T) {
+	config := configuration.NewWithOpts()
+	config.Set(configuration.AUTHENTICATION_TOKEN, "api-token")
+
+	req, err := http.NewRequest(http.MethodGet, "http://localhost/", http.NoBody)
+	require.NoError(t, err)
+	require.NoError(t, auth.CreateAuthenticator(config, http.DefaultClient).AddAuthenticationHeader(req))
+	assert.Empty(t, req.Header.Values("Authorization"))
+}
+
+func Test_ActiveCredential_IgnoresAValueSetFromOutside(t *testing.T) {
+	config := withActiveCredential(t, configuration.NewWithOpts())
+	config.Set(configuration.AUTHENTICATION_TOKEN, "api-token")
+	config.Set(auth.CONFIG_KEY_ACTIVE_CREDENTIAL, string(auth.CredentialKindMachine))
+
+	assert.Equal(t, string(auth.CredentialKindUser), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+}
+
+func Test_ActiveCredential_FollowsAChangeOfItsInputsWithCachingOn(t *testing.T) {
+	config := withActiveCredential(t, configuration.NewWithOpts(configuration.WithCachingEnabled(time.Hour)))
+	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	require.Equal(t, string(auth.CredentialKindNone), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+
+	config.Set(configuration.AUTHENTICATION_TOKEN, "api-token")
+	assert.Equal(t, string(auth.CredentialKindUser), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+
+	value, _ := machineCredentialValue(t)
+	config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
+	assert.Equal(t, string(auth.CredentialKindMachine), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+
+	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, false)
+	assert.Equal(t, string(auth.CredentialKindUser), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+}

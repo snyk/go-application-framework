@@ -12,6 +12,7 @@ import (
 
 	"github.com/golang/mock/gomock"
 	"github.com/rs/zerolog"
+	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -765,6 +766,7 @@ func TestNewClientImpl_UsesCredentialsOfGivenConfiguration(t *testing.T) {
 	defer server.Close()
 
 	config := configuration.NewWithOpts()
+	require.NoError(t, auth.RegisterActiveCredential(config))
 	config.Set(configuration.API_URL, server.URL)
 	config.Set(configuration.AUTHENTICATION_TOKEN, "00000000-0000-4000-8000-000000000001")
 	engine := workflow.NewWorkFlowEngine(config)

@@ -27,6 +27,7 @@ func getTestOauthTokenStorageType(t *testing.T) string {
 
 func Test_CreateAuthenticator_token(t *testing.T) {
 	config := configuration.NewFromFiles("")
+	assert.NoError(t, RegisterActiveCredential(config))
 	authenticator := CreateAuthenticator(config, http.DefaultClient)
 	_, ok := authenticator.(*tokenAuthenticator)
 	assert.True(t, ok)
@@ -34,6 +35,7 @@ func Test_CreateAuthenticator_token(t *testing.T) {
 
 func Test_CreateAuthenticator_token_oauthDisabled(t *testing.T) {
 	config := configuration.NewFromFiles("")
+	assert.NoError(t, RegisterActiveCredential(config))
 	config.Set(CONFIG_KEY_OAUTH_TOKEN, getTestOauthTokenStorageType(t))
 	config.Set(configuration.AUTHENTICATION_TOKEN, "api token")
 	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, false)
@@ -45,6 +47,7 @@ func Test_CreateAuthenticator_token_oauthDisabled(t *testing.T) {
 
 func Test_CreateAuthenticator_oauth_oauthEnabled(t *testing.T) {
 	config := configuration.NewFromFiles("")
+	assert.NoError(t, RegisterActiveCredential(config))
 	config.Set(CONFIG_KEY_OAUTH_TOKEN, getTestOauthTokenStorageType(t))
 	config.Set(configuration.AUTHENTICATION_TOKEN, "api token")
 	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)

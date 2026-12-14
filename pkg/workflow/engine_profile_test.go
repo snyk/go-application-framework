@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
 	"github.com/snyk/go-application-framework/pkg/networking"
@@ -1090,20 +1091,21 @@ func Test_PreInvokeHook_SetupNetworkAccessIsBoundToTheInvocation(t *testing.T) {
 	t.Run("WithConfig root token", func(t *testing.T) {
 		env := newProfileEnv(t)
 		env.base.Set(configuration.AUTHENTICATION_TOKEN, "default-token")
-		var auth string
+		var header string
 		env.preInvokeHook = func(_ context.Context, _ Engine, setup InvokeSetup) {
 			req, err := http.NewRequest(http.MethodGet, "http://localhost/", nil)
 			require.NoError(t, err)
 			require.NoError(t, setup.GetNetworkAccess().GetAuthenticator().AddAuthenticationHeader(req))
-			auth = req.Header.Get("Authorization")
+			header = req.Header.Get("Authorization")
 		}
 		given := configuration.NewWithOpts()
+		require.NoError(t, auth.RegisterActiveCredential(given))
 		given.Set(configuration.AUTHENTICATION_TOKEN, "profile-token")
 
 		_, err := env.engine.Invoke(NewWorkflowIdentifier("leaf"), WithConfig(given))
 
 		require.NoError(t, err)
-		assert.Equal(t, "token profile-token", auth)
+		assert.Equal(t, "token profile-token", header)
 	})
 }
 

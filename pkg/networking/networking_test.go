@@ -39,6 +39,9 @@ func getConfig() configuration.Configuration {
 	config.Set(auth.CONFIG_KEY_OAUTH_TOKEN, "")
 	config.Set(configuration.AUTHENTICATION_TOKEN, "")
 	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	if err := auth.RegisterActiveCredential(config); err != nil {
+		panic(err)
+	}
 	return config
 }
 
@@ -604,6 +607,7 @@ func TestNetworkImpl_Clone(t *testing.T) {
 	network := NewNetworkAccess(config)
 
 	config2 := configuration.NewWithOpts(configuration.WithAutomaticEnv())
+	require.NoError(t, auth.RegisterActiveCredential(config2))
 	config2.Set(configuration.AUTHENTICATION_TOKEN, "test")
 	clonedNetwork := network.Clone()
 	clonedNetwork.SetConfiguration(config2)

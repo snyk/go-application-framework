@@ -1,0 +1,52 @@
+package auth
+
+import (
+	"errors"
+
+	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/pkg/configuration"
+)
+
+// CONFIG_KEY_ACTIVE_CREDENTIAL returns the CredentialKind requests are authenticated with. It is computed by
+// the default value function that RegisterActiveCredential adds, and cannot be set.
+const CONFIG_KEY_ACTIVE_CREDENTIAL = "internal_active_credential"
+
+// CredentialKind names the source of the credential requests are authenticated with.
+type CredentialKind string
+
+const (
+	CredentialKindUser    CredentialKind = "user"
+	CredentialKindMachine CredentialKind = "machine"
+	CredentialKindNone    CredentialKind = "none"
+)
+
+var userTokenKeys = []string{configuration.AUTHENTICATION_BEARER_TOKEN, configuration.AUTHENTICATION_TOKEN, CONFIG_KEY_OAUTH_TOKEN}
+
+// RegisterActiveCredential adds the default value function of CONFIG_KEY_ACTIVE_CREDENTIAL to config.
+// Without it the key is empty, and CreateAuthenticator adds no authentication header.
+func RegisterActiveCredential(config configuration.Configuration) error {
+	var errs []error
+	for _, key := range append([]string{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, configuration.FF_OAUTH_AUTH_FLOW_ENABLED}, userTokenKeys...) {
+		errs = append(errs, config.AddKeyDependency(CONFIG_KEY_ACTIVE_CREDENTIAL, key))
+	}
+	config.AddDefaultValue(CONFIG_KEY_ACTIVE_CREDENTIAL, func(c configuration.Configuration, _ any) (any, error) {
+		return string(activeCredential(c)), nil
+	})
+	return errors.Join(errs...)
+}
+
+// activeCredential decides by presence only: whoever uses the credential finds out whether it works, so a
+// broken or expired credential fails instead of handing over to another source.
+func activeCredential(config configuration.Configuration) CredentialKind {
+	// the CLI turns the flag off for SNYK_TOKEN and SNYK_OAUTH_TOKEN, so an env token wins over the machine.
+	// Inside the user scope the machine wins a tie: its cached token sits under CONFIG_KEY_OAUTH_TOKEN.
+	if config.GetBool(configuration.FF_OAUTH_AUTH_FLOW_ENABLED) && config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE) != "" {
+		return CredentialKindMachine
+	}
+	for _, key := range userTokenKeys {
+		if config.GetString(key) != "" {
+			return CredentialKindUser
+		}
+	}
+	return CredentialKindNone
+}
