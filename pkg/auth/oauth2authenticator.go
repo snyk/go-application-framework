@@ -160,13 +160,21 @@ func getOAuthConfigurationClientCredentials(in *oauth2.Config) *clientcredential
 // getOAuthConfigurationClientAssertion builds a clientcredentials.Config that authenticates with a
 // private_key_jwt client assertion minted by o.assertionProvider, instead of a static client secret.
 func (o *oAuth2Authenticator) getOAuthConfigurationClientAssertion(ctx context.Context) (*clientcredentials.Config, error) {
-	assertionType, assertion, err := o.assertionProvider.ClientAssertion(ctx, o.assertionClientID, o.oauthConfig.Endpoint.TokenURL)
+	tokenURL := o.oauthConfig.Endpoint.TokenURL
+	var clientID, assertionType, assertion string
+	var err error
+	if provider, ok := o.assertionProvider.(*machineAssertionProvider); ok {
+		clientID, assertionType, assertion, err = provider.mint(ctx, tokenURL)
+	} else {
+		clientID = o.assertionClientID
+		assertionType, assertion, err = o.assertionProvider.ClientAssertion(ctx, o.assertionClientID, tokenURL)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &clientcredentials.Config{
-		ClientID:  o.assertionClientID,
-		TokenURL:  o.oauthConfig.Endpoint.TokenURL,
+		ClientID:  clientID,
+		TokenURL:  tokenURL,
 		AuthStyle: oauth2.AuthStyleInParams,
 		EndpointParams: url.Values{
 			"client_assertion_type": {assertionType},
@@ -582,13 +590,27 @@ func (o *oAuth2Authenticator) modifyTokenUrl(responseInstance string) error {
 func (o *oAuth2Authenticator) AddAuthenticationHeader(request *http.Request) error {
 	err := o.addAuthenticationHeader(request)
 	if err != nil && o.assertionProvider != nil {
+		if isMachineSourceError(err) {
+			// The source's message already says what to do; the token endpoint wording does not apply.
+			return &machinecredential.AuthenticationError{Err: err}
+		}
 		return o.machineAuthenticationError(err)
 	}
 	return err
 }
 
+// machineClientID returns the client id for error messages: the one the machine source last returned, when a
+// source is in use, and the configured one otherwise. Requests use the id returned with their own assertion.
+func (o *oAuth2Authenticator) machineClientID() string {
+	if provider, ok := o.assertionProvider.(*machineAssertionProvider); ok {
+		return provider.assertedClientID()
+	}
+	return o.assertionClientID
+}
+
 func (o *oAuth2Authenticator) machineAuthenticationError(err error) error {
 	tokenURL := o.oauthConfig.Endpoint.TokenURL
+	clientID := o.machineClientID()
 	status := tokenEndpointStatus(err)
 	if errors.As(err, new(snyk_errors.Error)) {
 		// Hosts show a catalog error's detail, such as "Use `snyk auth`", in place of this message.
@@ -597,9 +619,9 @@ func (o *oAuth2Authenticator) machineAuthenticationError(err error) error {
 	if status == http.StatusBadRequest || status == http.StatusUnauthorized {
 		err = fmt.Errorf("machine authentication failed: the token endpoint %s rejected client %s: %w. "+
 			"This machine is enrolled in another region or its client was revoked. "+
-			"Switch back to its region with `snyk config environment`, or enroll this machine again", tokenURL, o.assertionClientID, err)
+			"Switch back to its region with `snyk config environment`, or enroll this machine again", tokenURL, clientID, err)
 	} else {
-		err = fmt.Errorf("machine authentication failed for client %s (token endpoint %s): %w", o.assertionClientID, tokenURL, err)
+		err = fmt.Errorf("machine authentication failed for client %s (token endpoint %s): %w", clientID, tokenURL, err)
 	}
 	return &machinecredential.AuthenticationError{Err: err}
 }

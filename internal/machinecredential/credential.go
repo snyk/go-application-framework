@@ -55,9 +55,16 @@ type Credential struct {
 	Key      crypto.Signer
 }
 
-type storedCredential struct {
+// StoredFields are the JSON fields of a stored credential. The daemon's key file embeds them, so the two
+// formats share one definition of the names and of the key encoding.
+type StoredFields struct {
 	ClientID      string `json:"client_id"`
 	PrivateKeyPEM string `json:"private_key_pem"`
+}
+
+// ParseKey parses PrivateKeyPEM. It does not check ClientID.
+func (f StoredFields) ParseKey() (crypto.Signer, error) {
+	return machineenrollment.ParseKeyPEM([]byte(f.PrivateKeyPEM))
 }
 
 // Save persists credential as a single configuration value. It writes through the storage
@@ -104,7 +111,7 @@ func encode(credential Credential) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	value, err := json.Marshal(storedCredential{ClientID: credential.ClientID, PrivateKeyPEM: string(keyPEM)})
+	value, err := json.Marshal(StoredFields{ClientID: credential.ClientID, PrivateKeyPEM: string(keyPEM)})
 	if err != nil {
 		return "", fmt.Errorf("failed encoding machine credential: %w", err)
 	}
@@ -118,14 +125,14 @@ func Load(config configuration.Configuration) (Credential, error) {
 		return Credential{}, ErrNotEnrolled
 	}
 
-	var stored storedCredential
+	var stored StoredFields
 	if err := json.Unmarshal([]byte(value), &stored); err != nil {
 		return Credential{}, fmt.Errorf("failed decoding machine credential: %w", err)
 	}
 	if stored.ClientID == "" {
 		return Credential{}, errors.New("machine credential has no client id")
 	}
-	key, err := machineenrollment.ParseKeyPEM([]byte(stored.PrivateKeyPEM))
+	key, err := stored.ParseKey()
 	if err != nil {
 		return Credential{}, err
 	}
@@ -158,7 +165,7 @@ func (c Credential) Identity() Identity {
 // the key and each of its lines. The client id is deliberately left out. It reads the stored value
 // without validating it, so it also covers a credential Load rejects.
 func SecretTerms(config configuration.Configuration) []string {
-	var stored storedCredential
+	var stored StoredFields
 	if err := json.Unmarshal([]byte(config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)), &stored); err != nil {
 		return nil
 	}

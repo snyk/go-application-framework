@@ -27,3 +27,14 @@ func Test_Init_RegistersInstallAndUninstallWorkflows(t *testing.T) {
 	assert.Equal(t, []string{"install"}, instrumentation.DetermineCategory([]string{"snyk", "install"}, engine))
 	assert.Equal(t, []string{"uninstall"}, instrumentation.DetermineCategory([]string{"snyk", "uninstall"}, engine))
 }
+
+// The signing service is a process that a host starts before it builds an engine, not a workflow. The framework's
+// default Init registers no internal.signingd workflow, and pkg/signingservice registers none either.
+func Test_Init_DoesNotRegisterTheSigningService(t *testing.T) {
+	engine := workflow.NewWorkFlowEngine(configuration.NewWithOpts())
+	require.NoError(t, localworkflows.Init(engine))
+	require.NoError(t, engine.Init())
+
+	_, ok := engine.GetWorkflow(workflow.NewWorkflowIdentifier("internal.signingd"))
+	assert.False(t, ok, "localworkflows.Init must not register the signing service")
+}

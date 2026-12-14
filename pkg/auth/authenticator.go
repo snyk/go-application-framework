@@ -60,6 +60,11 @@ func StoredClientCredential(config configuration.Configuration) (clientID, priva
 func CreateAuthenticator(config configuration.Configuration, httpClient *http.Client) Authenticator {
 	var authenticator Authenticator
 
+	// A broken machine source registration fails the request rather than being treated as absent.
+	if _, _, err := registeredMachineSource(config); err != nil {
+		return &failingAuthenticator{err: &machinecredential.AuthenticationError{Err: err}}
+	}
+
 	// try oauth authenticator
 	tmpAuthenticator, err := newOAuth2AuthenticatorForStoredCredential(config, httpClient)
 	if err != nil {
@@ -79,13 +84,25 @@ func CreateAuthenticator(config configuration.Configuration, httpClient *http.Cl
 
 // newOAuth2AuthenticatorForStoredCredential lets an enrolled machine re-mint its access token from the
 // stored key. A stored credential that cannot be read is an error rather than a reason to fall back.
+// A registered machine source supplies the credential only when no stored credential exists. The machine
+// credential is the default on a managed machine: with the OAuth flow off (a PAT is set), the token
+// authenticator is used instead and the source is never asked.
 func newOAuth2AuthenticatorForStoredCredential(config configuration.Configuration, httpClient *http.Client) (Authenticator, error) {
 	opts := []OAuth2AuthenticatorOption{WithHttpClient(httpClient)}
 	identity, err := machinecredential.LoadIdentity(config)
 	switch {
 	case err == nil:
 		opts = append(opts, WithClientIdentity(identity))
-	case !errors.Is(err, machinecredential.ErrNotEnrolled):
+	case errors.Is(err, machinecredential.ErrNotEnrolled):
+		// The source is consulted only when a token is needed, not here.
+		source, registered, sourceErr := registeredMachineSource(config)
+		if sourceErr != nil {
+			return nil, &machinecredential.AuthenticationError{Err: sourceErr}
+		}
+		if registered {
+			opts = append(opts, WithClientAssertionProvider("", &machineAssertionProvider{source: source}))
+		}
+	default:
 		return nil, &machinecredential.AuthenticationError{Err: fmt.Errorf("machine authentication failed, the stored machine credential cannot be used: %w", err)}
 	}
 	return NewOAuth2AuthenticatorWithOpts(config, opts...), nil
