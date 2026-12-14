@@ -12,20 +12,20 @@ import (
 // referenceExclusionPredicate is the exclusion predicate GetFilteredFiles had before excluded-folder
 // tracking: it matches target using the matcher the old code chose for file. Tests compare
 // GetFilteredFiles with it.
-func (fw *FileFilter) referenceExclusionPredicate(globs []string) func(file, target string) bool {
+func (fw *FileFilter) referenceExclusionPredicate(globs []string) func(file, target string, isFolder bool) bool {
 	if fw.config.GetBool(FF_GITIGNORE_RESPECT_TRACKED_FILES) {
 		return fw.referenceTrackedFileExclusionPredicate(globs)
 	}
 	globPatternMatcher := referenceMatcher(globs, fw.gitSemantics())
-	return func(_, target string) bool {
-		return globPatternMatcher(target)
+	return func(_, target string, isFolder bool) bool {
+		return globPatternMatcher(target, isFolder)
 	}
 }
 
 // referenceTrackedFileExclusionPredicate is the exclusion predicate GetFilteredFiles had
 // (from origin/main before excluded-folder tracking) when FF_GITIGNORE_RESPECT_TRACKED_FILES
 // is enabled. It matches target using the matcher the old code chose for file.
-func (fw *FileFilter) referenceTrackedFileExclusionPredicate(globs []string) func(file, target string) bool {
+func (fw *FileFilter) referenceTrackedFileExclusionPredicate(globs []string) func(file, target string, isFolder bool) bool {
 	allGlobs := make([]string, 0, len(globs))
 	hasGitignoreGlobs := false
 
@@ -43,8 +43,8 @@ func (fw *FileFilter) referenceTrackedFileExclusionPredicate(globs []string) fun
 	otherMatcher := referenceMatcher(globs, gitSemantics)
 
 	allMatcher := referenceMatcher(allGlobs, gitSemantics)
-	defaultPredicate := func(_, target string) bool {
-		return allMatcher(filepath.ToSlash(target))
+	defaultPredicate := func(_, target string, isFolder bool) bool {
+		return allMatcher(filepath.ToSlash(target), isFolder)
 	}
 
 	if !hasGitignoreGlobs {
@@ -82,18 +82,18 @@ func (fw *FileFilter) referenceTrackedFileExclusionPredicate(globs []string) fun
 		trackedFiles[entry.Name] = true
 	}
 
-	return func(file, target string) bool {
+	return func(file, target string, isFolder bool) bool {
 		normalizedPath := filepath.ToSlash(target)
 		relativePath, err := filepath.Rel(repoRoot, file)
 		if err != nil {
-			return allMatcher(normalizedPath)
+			return allMatcher(normalizedPath, isFolder)
 		}
 
 		if trackedFiles[filepath.ToSlash(relativePath)] {
-			return otherMatcher(normalizedPath)
+			return otherMatcher(normalizedPath, isFolder)
 		}
 
-		return allMatcher(normalizedPath)
+		return allMatcher(normalizedPath, isFolder)
 	}
 }
 
@@ -120,8 +120,8 @@ func referenceFolders(root, file string) []string {
 
 // referenceInExcludedFolder reports whether the rules match a folder between root and file: git never
 // re-includes a file inside an excluded folder.
-func referenceInExcludedFolder(root, file string, isExcluded func(file, target string) bool) bool {
-	return slices.ContainsFunc(referenceFolders(root, file), func(folder string) bool { return isExcluded(file, folder) })
+func referenceInExcludedFolder(root, file string, isExcluded func(file, target string, isFolder bool) bool) bool {
+	return slices.ContainsFunc(referenceFolders(root, file), func(folder string) bool { return isExcluded(file, folder, true) })
 }
 
 // referenceFilteredFiles returns the files the old full match keeps, in order. With FF_FILE_FILTER_GIT_SEMANTICS
@@ -132,7 +132,7 @@ func (fw *FileFilter) referenceFilteredFiles(files []string, globs []string) []s
 	gitSemantics := fw.gitSemantics()
 	var kept []string
 	for _, file := range files {
-		if isExcluded(file, file) {
+		if isExcluded(file, file, false) {
 			continue
 		}
 		if gitSemantics && (referenceInExcludedFolder(fw.path, file, isExcluded) || referenceInGitFolder(file)) {
@@ -150,25 +150,31 @@ func referenceInGitFolder(file string) bool {
 // referenceMatcher reports whether globs ignore a path, with the semantics of go-gitignore: the last glob that
 // matches decides, and a negated glob re-includes. It runs every glob's expression from globRegexp on the path,
 // without the scope and literal shortcuts scopedMatcher takes, so tests can use it to check those shortcuts.
-// With gitSemantics every glob matches only the path it names.
-func referenceMatcher(globs []string, gitSemantics bool) func(path string) bool {
+// With gitSemantics every glob matches only the path it names, and a glob ending in "/" only a folder: the
+// result for a file ignores such a glob, and isFolder says whether the path is a folder.
+func referenceMatcher(globs []string, gitSemantics bool) func(path string, isFolder bool) bool {
 	type rule struct {
-		expr    *regexp.Regexp
-		negated bool
+		expr       *regexp.Regexp
+		negated    bool
+		folderOnly bool
 	}
 	var rules []rule
 	for _, glob := range globs {
-		expr, negated := globRegexp(glob)
-		if exactGlob(glob, gitSemantics) {
+		rest, folderOnly := cutFolderSlash(glob, gitSemantics)
+		expr, negated := globRegexp(rest)
+		if gitSemantics {
 			expr = exactExpr(expr)
 		}
 		if compiled, err := regexp.Compile(expr); expr != "" && err == nil {
-			rules = append(rules, rule{compiled, negated})
+			rules = append(rules, rule{compiled, negated, folderOnly})
 		}
 	}
-	return func(path string) bool {
+	return func(path string, isFolder bool) bool {
 		path = filepath.ToSlash(path)
 		for i := len(rules) - 1; i >= 0; i-- {
+			if rules[i].folderOnly && !isFolder {
+				continue
+			}
 			if rules[i].expr.MatchString(path) {
 				return !rules[i].negated
 			}
