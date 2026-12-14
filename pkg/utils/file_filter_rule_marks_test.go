@@ -145,7 +145,7 @@ func TestFileFilter_GetFilteredFiles_roundTripKeepsFilesOfGetRules(t *testing.T)
 // keeps none of them, while the plain negation "!/…/src" covers the whole subtree and re-includes them.
 func TestFileFilter_GetFilteredFiles_foreignInstanceFiltersPlainGlobsAsPlain(t *testing.T) {
 	root := newRuleMarkTree(t, "*\n!src/\n")
-	producer := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})))
+	producer := NewFileFilter(root, &log.Logger, gitSemanticsOn())
 	rules, err := producer.GetRules([]string{".gitignore"})
 	require.NoError(t, err)
 
@@ -154,7 +154,7 @@ func TestFileFilter_GetFilteredFiles_foreignInstanceFiltersPlainGlobsAsPlain(t *
 	})
 
 	t.Run("another filter applies the plain globs", func(t *testing.T) {
-		consumer := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})))
+		consumer := NewFileFilter(root, &log.Logger, gitSemanticsOn())
 		assert.Equal(t, []string{"src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log"}, keptFiles(t, root, consumer, rules))
 	})
 }
@@ -162,11 +162,15 @@ func TestFileFilter_GetFilteredFiles_foreignInstanceFiltersPlainGlobsAsPlain(t *
 // A caller glob with a private mark was a gitignore comment before marks existed, so it must match nothing.
 func TestFileFilter_GetFilteredFiles_callerExactGlobMatchesNothing(t *testing.T) {
 	root := newRuleMarkTree(t, "")
-	fw := NewFileFilter(root, &log.Logger)
+	for name, option := range gitSemanticsStates() {
+		t.Run(name, func(t *testing.T) {
+			fw := NewFileFilter(root, &log.Logger, option)
 
-	kept := keptFiles(t, root, fw, []string{"#exact:" + filepath.ToSlash(root) + "/**/x.log"})
+			kept := keptFiles(t, root, fw, []string{"#exact:" + filepath.ToSlash(root) + "/**/x.log"})
 
-	assert.Equal(t, []string{".gitignore", "bar/foo", "dist/b.js", "docs/readme.md", "foo/bar/f.js", "foo/e.js", "keep.log", "keep.txt", "node_modules/a.js", "src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log", "x.log"}, kept)
+			assert.Equal(t, []string{".gitignore", "bar/foo", "dist/b.js", "docs/readme.md", "foo/bar/f.js", "foo/e.js", "keep.log", "keep.txt", "node_modules/a.js", "src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log", "x.log"}, kept)
+		})
+	}
 }
 
 // The store keeps marks by plain glob, so the order, duplicates and subset of the globs passed to restore, and
