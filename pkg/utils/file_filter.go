@@ -956,7 +956,7 @@ func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule str
 	const all = "**"
 	const slash = "/"
 	// Git compares "." and ".." literally, so such a rule matches nothing; joining would clean it.
-	if hasDotSegment(rule) {
+	if hasDotSegment(rule, filepath.Separator == '\\') {
 		return nil
 	}
 	anchored := strings.HasPrefix(rule, slash) || strings.HasPrefix(rule, all) || hasInnerSlash(rule)
@@ -998,9 +998,14 @@ func hasInnerSlash(rule string) bool {
 }
 
 // hasDotSegment reports whether a path segment of the rule is exactly "." or "..". Git matches those names
-// literally, and joining would clean them. "a..b" and ".b" are ordinary names.
-func hasDotSegment(rule string) bool {
-	return slices.ContainsFunc(strings.Split(rule, "/"), func(segment string) bool {
+// literally, and joining would clean them. "a..b" and ".b" are ordinary names. A backslash separates segments
+// only when it is the path separator, so backslashSeparates is set on Windows.
+func hasDotSegment(rule string, backslashSeparates bool) bool {
+	separators := func(r rune) bool { return r == '/' }
+	if backslashSeparates {
+		separators = func(r rune) bool { return r == '/' || r == '\\' }
+	}
+	return slices.ContainsFunc(strings.FieldsFunc(rule, separators), func(segment string) bool {
 		return segment == "." || segment == ".."
 	})
 }
