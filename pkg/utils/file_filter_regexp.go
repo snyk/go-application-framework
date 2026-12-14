@@ -81,23 +81,6 @@ func globRegexp(glob string) (expr string, negated bool) {
 	return "^(|.*/)" + expr, negated
 }
 
-// exactGlobPrefix marks a glob that matches only the path it names, not the paths below it. It goes inside
-// gitIgnoreGlobPrefix and outside a "!".
-const exactGlobPrefix = "#exact:"
-
-// folderGlobPrefix marks a glob that matches only a folder it names, not a file. It is an exact glob
-// that matches folders only. It goes inside gitIgnoreGlobPrefix and outside a "!".
-const folderGlobPrefix = "#folder:"
-
-// cutGlobMark returns glob without its mark, whether it is exact, and whether it matches folders only.
-func cutGlobMark(glob string) (rest string, exact, folderOnly bool) {
-	if rest, folderOnly = strings.CutPrefix(glob, folderGlobPrefix); folderOnly {
-		return rest, true, true
-	}
-	rest, exact = strings.CutPrefix(glob, exactGlobPrefix)
-	return rest, exact, false
-}
-
 // exactExpr returns the expression of an exact glob: the tail that lets the glob match below the path is
 // replaced by the end of the path. An expression without such a tail is returned unchanged.
 func exactExpr(expr string) string {
