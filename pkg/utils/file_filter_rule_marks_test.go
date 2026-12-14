@@ -130,7 +130,7 @@ func TestFileFilter_GetFilteredFiles_roundTripKeepsFilesOfGetRules(t *testing.T)
 		for _, flag := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/trackedFiles=%t", tc.name, flag), func(t *testing.T) {
 				root := newRuleMarkTree(t, tc.gitignore)
-				fw := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: flag})))
+				fw := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: flag, FF_FILE_FILTER_GIT_SEMANTICS: true})))
 
 				rules, err := fw.GetRules([]string{".gitignore"})
 				require.NoError(t, err)
@@ -310,7 +310,7 @@ func TestFileFilter_GetRules_folderOnlyRuleKeepsItsOwnGlob(t *testing.T) {
 	for _, flag := range []bool{false, true} {
 		t.Run(fmt.Sprintf("trackedFiles=%t", flag), func(t *testing.T) {
 			root := newRuleMarkTree(t, "foo\nfoo/\n")
-			fw := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: flag})))
+			fw := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: flag, FF_FILE_FILTER_GIT_SEMANTICS: true})))
 
 			rules, err := fw.GetRules([]string{".gitignore"})
 			require.NoError(t, err)
@@ -332,7 +332,7 @@ func TestFileFilter_GetRules_folderOnlyRuleKeepsItsOwnGlob(t *testing.T) {
 // Plain matchers only see the globs without the "#gitignore:" prefix, so this runs with the tracked-files flag off.
 func TestFileFilter_GetFilteredFiles_folderOnlyRuleOnlyFoldersForPlainMatcher(t *testing.T) {
 	root := newRuleMarkTree(t, "foo/\n")
-	fw := NewFileFilter(root, &log.Logger)
+	fw := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})))
 
 	rules, err := fw.GetRules([]string{".gitignore"})
 	require.NoError(t, err)
@@ -352,7 +352,7 @@ func rootRules(rules []string, root string) []string {
 // A file named foo and a folder foo are both excluded by the two rules, in either order, and a subset keeps only its own meaning.
 func TestFileFilter_GetFilteredFiles_folderOnlyAndExactGlobsKeepSeparateMeanings(t *testing.T) {
 	root := newRuleMarkTree(t, "foo\nfoo/\n")
-	fw := NewFileFilter(root, &log.Logger)
+	fw := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})))
 	rules, err := fw.GetRules([]string{".gitignore"})
 	require.NoError(t, err)
 	ownRules := rootRules(rules, root)
