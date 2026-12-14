@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
@@ -2863,5 +2864,204 @@ func TestGetFilteredFiles_FolderOnlyGlobsKeepTheSameFilesWithGitSemantics(t *tes
 				})
 			}
 		}
+	}
+}
+
+// rulesTreeFiles are the files of the tree the GetRules tests filter. Paths are relative to the tree root.
+var rulesTreeFiles = []string{
+	"node_modules/a.js", "dist/b.js", "x.log", "keep.log", "src/gen/c.js", "src/main.js", "src/sub/d.ts",
+	"src/x.log", "foo/e.js", "foo/bar/f.js", "bar/foo", "docs/readme.md", "keep.txt",
+}
+
+const rulesTreeGitignore = "node_modules\ndist/\n*.log\n!keep.log\nsrc/gen\n"
+
+// newRulesTree writes files under a new root, and gitignore as the .gitignore at the root.
+func newRulesTree(t *testing.T, gitignore string, files []string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, file := range files {
+		createFileInPath(t, filepath.Join(root, file), []byte("x"))
+	}
+	createFileInPath(t, filepath.Join(root, ".gitignore"), []byte(gitignore))
+	return root
+}
+
+// keptFiles returns the files of fw's root that GetFilteredFiles keeps for globs, relative to the root, sorted.
+func keptFiles(t *testing.T, root string, fw *FileFilter, globs []string) []string {
+	t.Helper()
+	var kept []string
+	for file := range fw.GetFilteredFiles(fw.GetAllFiles(), globs) {
+		rel, err := filepath.Rel(root, file)
+		require.NoError(t, err)
+		kept = append(kept, filepath.ToSlash(rel))
+	}
+	slices.Sort(kept)
+	return kept
+}
+
+// plainMatcherIgnores reports whether a plain gitignore matcher built from rules ignores rel the way git does:
+// a file is ignored when it or one of its folders is ignored, as git does not enter an ignored folder.
+func plainMatcherIgnores(t *testing.T, rules []string, root, rel string) bool {
+	t.Helper()
+	patterns := make([]gitignore.Pattern, 0, len(rules))
+	for _, rule := range rules {
+		patterns = append(patterns, gitignore.ParsePattern(rule, nil))
+	}
+	matcher := gitignore.NewMatcher(patterns)
+
+	segments := strings.Split(strings.TrimPrefix(filepath.ToSlash(filepath.Join(root, rel)), "/"), "/")
+	for i := 1; i <= len(segments); i++ {
+		isDir := i < len(segments)
+		if matcher.Match(segments[:i], isDir) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestFileFilter_GetRules_flagOffGlobsAreReadableByPlainGitignoreMatcher(t *testing.T) {
+	root := newRulesTree(t, rulesTreeGitignore, rulesTreeFiles)
+	fw := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: false})))
+
+	rules, err := fw.GetRules([]string{".gitignore"})
+	require.NoError(t, err)
+	for _, rule := range rules {
+		assert.False(t, strings.HasPrefix(rule, "#"), "rule %q is not a plain glob", rule)
+	}
+
+	var ignored, kept []string
+	for _, file := range rulesTreeFiles {
+		if plainMatcherIgnores(t, rules, root, file) {
+			ignored = append(ignored, file)
+		} else {
+			kept = append(kept, file)
+		}
+	}
+	assert.ElementsMatch(t, []string{"node_modules/a.js", "dist/b.js", "x.log", "src/gen/c.js", "src/x.log"}, ignored)
+	assert.ElementsMatch(t, []string{"keep.log", "src/main.js", "src/sub/d.ts", "foo/e.js", "foo/bar/f.js", "bar/foo", "docs/readme.md", "keep.txt"}, kept)
+}
+
+// GetRules output given to GetFilteredFiles of the same FileFilter keeps the same files as before.
+func TestFileFilter_GetFilteredFiles_roundTripKeepsFilesOfGetRules(t *testing.T) {
+	cases := []struct {
+		name      string
+		gitignore string
+		expected  []string
+	}{
+		{
+			name:      "excludes, a negation and a folder",
+			gitignore: rulesTreeGitignore,
+			expected:  []string{".gitignore", "bar/foo", "docs/readme.md", "foo/bar/f.js", "foo/e.js", "keep.log", "keep.txt", "src/main.js", "src/sub/d.ts"},
+		},
+		{
+			name:      "ignore everything except a folder and its contents",
+			gitignore: "*\n!src/\n!src/**\n",
+			expected:  []string{"src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log"},
+		},
+		{
+			name:      "name excluded everywhere, with a folder negation",
+			gitignore: "foo\n!foo/\n",
+			expected:  []string{".gitignore", "bar/foo", "dist/b.js", "docs/readme.md", "foo/bar/f.js", "foo/e.js", "keep.log", "keep.txt", "node_modules/a.js", "src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log", "x.log"},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, flag := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/trackedFiles=%t", tc.name, flag), func(t *testing.T) {
+				root := newRulesTree(t, tc.gitignore, rulesTreeFiles)
+				fw := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: flag})))
+
+				rules, err := fw.GetRules([]string{".gitignore"})
+				require.NoError(t, err)
+
+				assert.Equal(t, tc.expected, keptFiles(t, root, fw, rules))
+			})
+		}
+	}
+}
+
+// A second FileFilter with git semantics on, which never saw the rules, keeps the files the producer keeps, and
+// the files git keeps. The expected lists are written by hand and checked against git 2.47.
+func TestFileFilter_GetFilteredFiles_freshFilterKeepsWhatGitKeeps(t *testing.T) {
+	cases := []struct {
+		name      string
+		gitignore string
+		files     []string
+		expected  []string
+	}{
+		{
+			name:      "name excluded, with a folder negation",
+			gitignore: "foo\n!foo/\n",
+			files:     []string{"foo/x", "foo/y/z"},
+			expected:  []string{".gitignore", "foo/x", "foo/y/z"},
+		},
+		{
+			name:      "folder excluded, a file in it negated",
+			gitignore: "build\n!build/\n!build/out.js\n",
+			files:     []string{"build/out.js", "build/b.js"},
+			expected:  []string{".gitignore", "build/b.js", "build/out.js"},
+		},
+		{
+			name:      "glob in a folder, the folder negated",
+			gitignore: "src/*\n!src/lib/\n",
+			files:     []string{"src/lib/a.js", "src/other.js"},
+			expected:  []string{".gitignore", "src/lib/a.js"},
+		},
+		{
+			name:      "everything excluded, a folder negated",
+			gitignore: "*\n!src/\n",
+			files:     []string{"src/main.js", "top.js"},
+			expected:  nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newRulesTree(t, tc.gitignore, tc.files)
+			producer := NewFileFilter(root, &log.Logger, gitSemanticsOn())
+			rules, err := producer.GetRules([]string{".gitignore"})
+			require.NoError(t, err)
+
+			assert.ElementsMatch(t, tc.expected, keptFiles(t, root, producer, rules), "producer")
+			fresh := NewFileFilter(root, &log.Logger, gitSemanticsOn())
+			assert.ElementsMatch(t, tc.expected, keptFiles(t, root, fresh, rules), "fresh filter")
+		})
+	}
+}
+
+// A glob starting with "#exact:" is a gitignore comment whatever the flag is, so it filters nothing.
+func TestFileFilter_GetFilteredFiles_exactPrefixGlobFiltersNothing(t *testing.T) {
+	root := newRulesTree(t, "", rulesTreeFiles)
+	for name, option := range gitSemanticsStates() {
+		t.Run(name, func(t *testing.T) {
+			fw := NewFileFilter(root, &log.Logger, option)
+
+			kept := keptFiles(t, root, fw, []string{"#exact:" + filepath.ToSlash(root) + "/**/x.log"})
+
+			assert.Equal(t, []string{".gitignore", "bar/foo", "dist/b.js", "docs/readme.md", "foo/bar/f.js", "foo/e.js", "keep.log", "keep.txt", "node_modules/a.js", "src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log", "x.log"}, kept)
+		})
+	}
+}
+
+func TestFileFilter_GetFilteredFiles_secondGetRulesKeepsFilesOfFirst(t *testing.T) {
+	for _, flag := range []bool{false, true} {
+		t.Run(fmt.Sprintf("trackedFiles=%t", flag), func(t *testing.T) {
+			root := newRulesTree(t, rulesTreeGitignore, rulesTreeFiles)
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".dcignore"), []byte("foo\nsrc/gen\n"), 0o600))
+			config := newTestConfig(map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: flag})
+
+			alone := NewFileFilter(root, &log.Logger, WithConfig(config))
+			aloneRules, err := alone.GetRules([]string{".gitignore"})
+			require.NoError(t, err)
+			want := keptFiles(t, root, alone, aloneRules)
+
+			fw := NewFileFilter(root, &log.Logger, WithConfig(config))
+			firstRules, err := fw.GetRules([]string{".gitignore"})
+			require.NoError(t, err)
+			_, err = fw.GetRules([]string{".dcignore"})
+			require.NoError(t, err)
+
+			assert.Equal(t, want, keptFiles(t, root, fw, firstRules))
+		})
 	}
 }

@@ -44,7 +44,6 @@ type FileFilter struct {
 	dotSnykSections []DotSnykExcludeSectionName
 	config          configuration.Configuration
 	metrics         *metrics.Accumulator
-	marks           ruleMarkStore // marks GetRules keeps out of its output, see ruleMarkStore
 }
 
 // DotSnykExcludeSectionName is the name of an `exclude` section in a .snyk
@@ -261,8 +260,8 @@ func (fw *FileFilter) GetAllFiles() chan string {
 
 // GetRules builds a list of glob patterns that can be used to filter filesToFilter.
 // The globs are gitignore patterns (with FF_GITIGNORE_RESPECT_TRACKED_FILES on, each also keeps its "#gitignore:"
-// prefix). Pass them to GetFilteredFiles of the same FileFilter, which keeps the exact-match details of each rule
-// privately. Globs given to another FileFilter, or from a cached or serialized list, match as plain patterns.
+// prefix). Give them to any FileFilter whose git semantics setting is the same as the one that produced them:
+// with git semantics on, each glob matches only the path it names, which the matcher reads from the setting.
 func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 	variant := fw.metricVariant()
 	start := time.Now()
@@ -291,14 +290,14 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 
 	rules := append(fw.defaultRules, globs...)
 
-	return fw.marks.stripAndRecord(rules), nil
+	return rules, nil
 }
 
 // GetFilteredFiles returns a filtered channel of filepaths from a given channel of filespaths and glob patterns to filter on.
 // With FF_FILE_FILTER_GIT_SEMANTICS, which is off unless the configuration sets it to true, a file inside an excluded
 // folder below the FileFilter's path is filtered out even if a later negation matches it, as in git, and paths with a
-// .git element are filtered out whatever the rules say. Globs that came from this FileFilter's GetRules get the
-// private exact-match details back; a glob with a private mark that GetRules did not return matches nothing.
+// .git element are filtered out whatever the rules say. Globs from GetRules can be given to any FileFilter whose git
+// semantics setting is the same as the one that produced them.
 func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan string {
 	var filteredFilesCh = make(chan string)
 
@@ -307,7 +306,7 @@ func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan
 
 		// Building the predicate is part of the run: with FF_GITIGNORE_RESPECT_TRACKED_FILES it
 		// opens the repository and reads the git index, so it is timed alongside the filtering.
-		folders := fw.newFolderExclusions(fw.marks.restore(globs))
+		folders := fw.newFolderExclusions(globs)
 
 		var matching sync.WaitGroup
 		defer close(filteredFilesCh)
@@ -945,7 +944,7 @@ func gitSemanticsGlobstar(rule string) string {
 }
 
 // exactRuleGlobs returns the one glob of a rule with git semantics on. The glob names only the path the rule
-// names (see exactGlobPrefix): under baseDir if the rule starts with "/" or "**", else under any folder below it.
+// names: under baseDir if the rule starts with "/" or "**", else under any folder below it.
 // Metacharacter fix: the caller escapes baseDir and passes escapeIgnoreRuleMetaChars as escape.
 // Legacy: baseDir and rule are raw, escape is identity, and join escapes the joined path, so no
 // escaping sees a backslash-separated path (filepath.Join on Windows).

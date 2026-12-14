@@ -392,7 +392,7 @@ func TestScopedMatcher_GitSemanticsMatchesOnlyTheNamedPath(t *testing.T) {
 	}
 }
 
-// A glob starting with "#exact:" was a mark before; now it is a gitignore comment whatever the flag is.
+// A glob starting with "#exact:" is a gitignore comment whatever the flag is.
 func TestScopedMatcher_ExactPrefixIsAComment(t *testing.T) {
 	for _, gitSemantics := range []bool{false, true} {
 		t.Run(fmt.Sprintf("git semantics %v", gitSemantics), func(t *testing.T) {
