@@ -416,8 +416,7 @@ func compileRuleMatcher(globs []string, gitSemantics bool) ruleMatcher {
 
 	var negated []string
 	for _, glob := range globs {
-		rest, _ := cutFolderSlash(glob, gitSemantics)
-		if _, isNegated := globPattern(rest); isNegated {
+		if _, isNegated := globPattern(glob); isNegated {
 			negated = append(negated, glob)
 		}
 	}

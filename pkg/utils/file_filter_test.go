@@ -3284,6 +3284,8 @@ func TestParseIgnoreRuleToGlobs_folderOnlyRuleKeepsItsSlash(t *testing.T) {
 		{name: "negated rule", rule: "!foo/", expected: []string{"!/tmp/test/**/foo/"}},
 		{name: "negated star rule", rule: "!*/", expected: []string{"!/tmp/test/**/*/"}},
 		{name: "trailing space is trimmed first", rule: "foo/ ", expected: []string{"/tmp/test/**/foo/"}},
+		{name: "space before the slash is part of the name", rule: "foo /", expected: []string{"/tmp/test/**/foo /"}},
+		{name: "escaped space before the slash is part of the name", rule: `foo\ /`, expected: []string{"/tmp/test/**/foo[ ]/"}},
 		{name: "rule without a slash is unchanged", rule: "foo", expected: []string{"/tmp/test/**/foo"}},
 	}
 	for _, tc := range cases {

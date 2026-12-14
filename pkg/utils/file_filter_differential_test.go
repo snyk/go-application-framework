@@ -127,6 +127,42 @@ func TestGetFilteredFiles_MatchesReference(t *testing.T) {
 			},
 		},
 		{
+			name: "folder-only rule and a file named like it",
+			files: map[string]string{
+				".gitignore": "foo/\n",
+				"foo":        "x",
+				"other/foo":  "x",
+				"sub/foo/x":  "x",
+			},
+		},
+		{
+			name: "folder-only rule and a tracked file named like it",
+			files: map[string]string{
+				".gitignore": "foo/\n",
+				"foo":        "x",
+				"sub/foo/x":  "x",
+			},
+			tracked: []string{"foo"},
+		},
+		{
+			name: "folder allowlist keeps only the files a negation names",
+			files: map[string]string{
+				".gitignore":    "*\n!*/\n!keep.txt\n",
+				"keep.txt":      "x",
+				"sub/keep.txt":  "x",
+				"sub/other.txt": "x",
+				"other.txt":     "x",
+			},
+		},
+		{
+			name: "folder-only rule then folder negation",
+			files: map[string]string{
+				".gitignore": "*/\n!src/\n",
+				"src/a.js":   "x",
+				"top.js":     "x",
+			},
+		},
+		{
 			name: "contents glob then re-include",
 			files: map[string]string{
 				".gitignore":  "X/**\n!X/keep\n",

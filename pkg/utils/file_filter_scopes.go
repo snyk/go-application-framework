@@ -95,10 +95,25 @@ func cutFolderSlash(glob string, gitSemantics bool) (rest string, folderOnly boo
 	if !folderOnly {
 		return glob, false
 	}
+	rest = keepTrailingSpace(rest)
 	if pattern, _ := globPattern(rest); pattern == "" {
 		return glob, false
 	}
 	return rest, true
+}
+
+// keepTrailingSpace turns a space that ends a folder name into "[ ]", since globPattern would trim it. Git keeps
+// the space: "foo /" names the folder "foo ".
+func keepTrailingSpace(name string) string {
+	name, hasSpace := strings.CutSuffix(name, " ")
+	if !hasSpace {
+		return name
+	}
+	backslashes := len(name) - len(strings.TrimRight(name, `\`))
+	if backslashes%2 == 1 {
+		name = name[:len(name)-1] // the space is escaped, so the backslash before it goes
+	}
+	return name + "[ ]"
 }
 
 // scopeOfGlob mirrors how go-gitignore turns a line into a regular expression. It returns the literal

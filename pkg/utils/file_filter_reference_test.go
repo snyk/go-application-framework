@@ -160,11 +160,8 @@ func referenceMatcher(globs []string, gitSemantics bool) func(path string, isFol
 	}
 	var rules []rule
 	for _, glob := range globs {
-		folderOnly := gitSemantics && strings.HasSuffix(glob, "/")
-		if folderOnly {
-			glob = strings.TrimSuffix(glob, "/")
-		}
-		expr, negated := globRegexp(glob)
+		rest, folderOnly := cutFolderSlash(glob, gitSemantics)
+		expr, negated := globRegexp(rest)
 		if gitSemantics {
 			expr = exactExpr(expr)
 		}

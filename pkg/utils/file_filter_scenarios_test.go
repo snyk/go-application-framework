@@ -309,6 +309,20 @@ func buildScenarios(t *testing.T) []scenario {
 			why:     "a tracked file is kept even inside an ignored folder, its untracked sibling is not",
 		},
 		{
+			name:       "dcignore-folder-only-rule-excludes-tracked-file",
+			gitDiffers: true, // special .dcignore handling, and git keeps the tracked file
+			files:      repoFiles(map[string]string{".gitignore": ruleLines("*.log"), ".dcignore": ruleLines("foo/")}, "foo/a.js", "bar.js"),
+			tracked:    []string{"foo/a.js"},
+			want:       []string{".dcignore", ".gitignore", "bar.js"},
+			why:        "a folder-only .dcignore rule excludes a tracked file inside that folder",
+		},
+		{
+			name:  "folder-only-rule-with-space-before-slash",
+			files: repoFiles(map[string]string{".gitignore": ruleLines("foo /")}, "foo/x", "foo /y"),
+			want:  []string{".gitignore", "foo/x"},
+			why:   "git names the folder \"foo \", so the folder foo stays and the folder with the space goes",
+		},
+		{
 			name:       "snyk-dcignore-exclude-tracked-file",
 			gitDiffers: true, // special .dcignore and .snyk handling
 			files: repoFiles(map[string]string{
