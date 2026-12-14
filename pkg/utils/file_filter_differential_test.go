@@ -39,7 +39,8 @@ func assertMatchesReference(t *testing.T, root string, flags map[string]bool, ex
 	fileFilter := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(flags)))
 	rules, err := fileFilter.GetRules(differentialRuleFiles)
 	require.NoError(t, err)
-	globs := slices.Concat(extraRules, rules)
+	// Hand-written marked rules go through the same store GetRules uses, as a producer's output would.
+	globs := slices.Concat(fileFilter.marks.stripAndRecord(extraRules), rules)
 	files := drainFilteredFiles(t, fileFilter.GetAllFiles())
 
 	assert.ElementsMatch(t, fileFilter.referenceFilteredFiles(files, globs), drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(files), globs)))
@@ -478,7 +479,7 @@ func keptPaths(t *testing.T, root string, flags map[string]bool, rules []string)
 	t.Helper()
 	fileFilter := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(flags)))
 	files := drainFilteredFiles(t, fileFilter.GetAllFiles())
-	kept := drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(files), rules))
+	kept := drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(files), fileFilter.marks.stripAndRecord(rules)))
 	var relative []string
 	for _, file := range kept {
 		rel, err := filepath.Rel(root, file)

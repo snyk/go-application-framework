@@ -1,8 +1,6 @@
 package utils
 
 import (
-	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -125,9 +123,9 @@ func referenceInExcludedFolder(root, file string, isExcluded func(file, target s
 	return slices.ContainsFunc(referenceFolders(root, file), func(folder string) bool { return isExcluded(file, folder, true) })
 }
 
-// referenceFilteredFiles returns the files the old full match keeps, in order, minus symlinks and files inside a
-// symlinked folder. With FF_FILE_FILTER_GIT_SEMANTICS it also drops the other deliberate differences: files inside
-// a folder below the filter's path that the rules match, and paths with a .git element.
+// referenceFilteredFiles returns the files the old full match keeps, in order. With FF_FILE_FILTER_GIT_SEMANTICS
+// it also drops the other deliberate differences: files inside a folder below the filter's path that the rules
+// match, and paths with a .git element.
 func (fw *FileFilter) referenceFilteredFiles(files []string, globs []string) []string {
 	// GetRules returns plain globs, so restore their marks as GetFilteredFiles does, or the reference would miss exact semantics.
 	isExcluded := fw.referenceExclusionPredicate(fw.marks.restore(globs))
@@ -135,9 +133,6 @@ func (fw *FileFilter) referenceFilteredFiles(files []string, globs []string) []s
 	var kept []string
 	for _, file := range files {
 		if isExcluded(file, file, false) {
-			continue
-		}
-		if referenceIsLinked(fw.path, file) {
 			continue
 		}
 		if gitSemantics && (referenceInExcludedFolder(fw.path, file, isExcluded) || referenceInGitFolder(file)) {
@@ -150,16 +145,6 @@ func (fw *FileFilter) referenceFilteredFiles(files []string, globs []string) []s
 
 func referenceInGitFolder(file string) bool {
 	return slices.Contains(strings.Split(filepath.ToSlash(file), "/"), ".git")
-}
-
-// referenceIsLinked reports whether file, or a folder between root and file, is a symlink.
-func referenceIsLinked(root, file string) bool {
-	for _, path := range append(referenceFolders(root, file), file) {
-		if info, err := os.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // referenceMatcher reports whether globs ignore a path, or a folder when isFolder is true, with the semantics of

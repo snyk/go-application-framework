@@ -80,10 +80,15 @@ func TestFileFilter_GetAllFiles(t *testing.T) {
 	})
 }
 
-func TestFileFilter_GitSemanticsIsOnByDefault(t *testing.T) {
-	t.Run("no config defaults to gitSemantics on", func(t *testing.T) {
+func TestFileFilter_GitSemanticsIsOffByDefault(t *testing.T) {
+	t.Run("no config leaves gitSemantics off", func(t *testing.T) {
 		fw := NewFileFilter(t.TempDir(), &log.Logger)
-		assert.True(t, fw.gitSemantics())
+		assert.False(t, fw.gitSemantics())
+	})
+
+	t.Run("config without the flag leaves gitSemantics off", func(t *testing.T) {
+		fw := NewFileFilterFromConfig(t.TempDir(), &log.Logger, newTestConfig(map[string]bool{}))
+		assert.False(t, fw.gitSemantics())
 	})
 
 	t.Run("config with flag false disables gitSemantics", func(t *testing.T) {
@@ -104,15 +109,70 @@ func TestFileFilter_GitSemanticsIsOnByDefault(t *testing.T) {
 		assert.True(t, fw.gitSemantics())
 	})
 
-	t.Run("environment variable sets gitSemantics to false", func(t *testing.T) {
+	t.Run("empty environment variable leaves gitSemantics off", func(t *testing.T) {
 		config := configuration.NewWithOpts(configuration.WithAutomaticEnv())
-		t.Setenv("INTERNAL_SNYK_FILE_FILTER_GIT_SEMANTICS_ENABLED", "false")
+		t.Setenv("INTERNAL_SNYK_FILE_FILTER_GIT_SEMANTICS_ENABLED", "")
 		fw := NewFileFilterFromConfig(t.TempDir(), &log.Logger, config)
 		assert.False(t, fw.gitSemantics())
 	})
+
+	t.Run("environment variable set to true enables gitSemantics", func(t *testing.T) {
+		config := configuration.NewWithOpts(configuration.WithAutomaticEnv())
+		t.Setenv("INTERNAL_SNYK_FILE_FILTER_GIT_SEMANTICS_ENABLED", "true")
+		fw := NewFileFilterFromConfig(t.TempDir(), &log.Logger, config)
+		assert.True(t, fw.gitSemantics())
+	})
+}
+
+// A file re-included by a negation below an excluded folder is kept unless git semantics are on.
+func TestFileFilter_ReIncludeBelowExcludedFolderFollowsTheDefault(t *testing.T) {
+	cases := []struct {
+		name   string
+		option FileFilterOption
+		want   []string
+	}{
+		{
+			name:   "no config keeps the re-included file",
+			option: nil,
+			want:   []string{".gitignore", "node_modules/keep.js"},
+		},
+		{
+			name:   "config without the flag keeps the re-included file",
+			option: WithConfig(newTestConfig(map[string]bool{})),
+			want:   []string{".gitignore", "node_modules/keep.js"},
+		},
+		{
+			name:   "flag true drops the re-included file",
+			option: WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})),
+			want:   []string{".gitignore"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			createFileInPath(t, filepath.Join(root, "node_modules", "keep.js"), []byte("x"))
+			createFileInPath(t, filepath.Join(root, ".gitignore"), []byte("node_modules/\n!node_modules/keep.js\n"))
+
+			var options []FileFilterOption
+			if tc.option != nil {
+				options = append(options, tc.option)
+			}
+			fileFilter := NewFileFilter(root, &log.Logger, options...)
+
+			files := filterFiles(t, fileFilter, []string{".gitignore"})
+
+			expected := make([]string, len(tc.want))
+			for i, p := range tc.want {
+				expected[i] = filepath.Join(root, filepath.FromSlash(p))
+			}
+			assert.ElementsMatch(t, expected, files)
+		})
+	}
 }
 
 func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
+	gitSemantics := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
 	// create temp filesystem
 	tempDir := t.TempDir()
 	tempFile1 := filepath.Join(tempDir, "test1.ts")
@@ -122,7 +182,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 
 	t.Run("includes default rules", func(t *testing.T) {
 		// create fileFilter
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
 		actualRules, err := fileFilter.GetRules([]string{})
 		assert.NoError(t, err)
 
@@ -136,7 +196,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 
 		// create fileFilter
 		ruleFiles := []string{".gitignore"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
@@ -162,7 +222,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 
 		// create fileFilter
 		ruleFiles := []string{".gitignore"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
@@ -179,6 +239,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 }
 
 func TestFileFilter_GetRules_dotSnykFormat(t *testing.T) {
+	gitSemantics := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
 	// create temp filesystem
 	tempDir := t.TempDir()
 	tempFile1 := "test1.ts"
@@ -206,7 +267,7 @@ exclude:
 
 		// create fileFilter
 		ruleFiles := []string{".snyk"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
@@ -244,7 +305,7 @@ exclude:
 
 		// create fileFilter
 		ruleFiles := []string{".snyk"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
@@ -261,6 +322,7 @@ exclude:
 }
 
 func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
+	gitSemantics := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
 	tempDir := t.TempDir()
 	codeFile := "code.ts"
 	globalFile := "global.ts"
@@ -329,7 +391,7 @@ func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
 			ignoreFile := filepath.Join(tempDir, ".snyk")
 			createFileInPath(t, ignoreFile, []byte(snykContent))
 
-			fileFilter := NewFileFilter(tempDir, &log.Logger, test.options...)
+			fileFilter := NewFileFilter(tempDir, &log.Logger, append([]FileFilterOption{gitSemantics}, test.options...)...)
 			actualRules, err := fileFilter.GetRules([]string{".snyk"})
 			assert.NoError(t, err)
 
@@ -347,7 +409,7 @@ func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
 		ignoreFile := filepath.Join(tempDir, ".snyk")
 		createFileInPath(t, ignoreFile, []byte(snykContent))
 
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemantics)
 		actualRules, err := fileFilter.GetRules([]string{".snyk"})
 		assert.NoError(t, err)
 
@@ -365,6 +427,7 @@ func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
 // opts into must be ignored entirely. In every case the valid code exclusion
 // must survive.
 func TestFileFilter_GetRules_dotSnykMalformedSection(t *testing.T) {
+	gitSemantics := WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
 	tempDir := t.TempDir()
 	codeFile := "code.ts"
 	createFileInPath(t, filepath.Join(tempDir, codeFile), []byte{})
@@ -405,7 +468,7 @@ func TestFileFilter_GetRules_dotSnykMalformedSection(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			fileFilter := NewFileFilter(tempDir, &log.Logger, test.options...)
+			fileFilter := NewFileFilter(tempDir, &log.Logger, append([]FileFilterOption{gitSemantics}, test.options...)...)
 			actualRules, err := fileFilter.GetRules([]string{".snyk"})
 			assert.NoError(t, err)
 
@@ -1561,6 +1624,62 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			expectedGlobs: []string{"#exact:/tmp/test/a..b/c"},
 		},
 		{
+			name:          "rule with a leading dot segment matches nothing, as in git",
+			rule:          "./foo",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "rule with a dot segment in the middle matches nothing, as in git",
+			rule:          "foo/./bar",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "anchored rule with a dot segment matches nothing, as in git",
+			rule:          "/./baz",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "rule ending in a dot segment matches nothing, as in git",
+			rule:          "foo/.",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "rule that is only a dot matches nothing, as in git",
+			rule:          ".",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "dot-prefixed name is an ordinary name",
+			rule:          ".foo",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/**/.foo"},
+		},
+		{
+			name:          "dot-suffixed name is an ordinary name",
+			rule:          "foo.",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/**/foo."},
+		},
+		{
+			name:          "dot-prefixed name in a folder is an ordinary name",
+			rule:          "a/.b",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/a/.b"},
+		},
+		{
 			name:          "anchored rule under relative root is rooted",
 			rule:          "/doc",
 			baseDir:       ".",
@@ -1675,6 +1794,44 @@ func TestParseIgnoreRuleToGlobs_legacyBehavior(t *testing.T) {
 	}
 }
 
+// TestHasDotSegment pins which rules name a "." or ".." segment. Git matches those names literally, and joining
+// would clean them. A backslash separates segments only when it is the path separator (Windows), so the same
+// rule is an ordinary name elsewhere.
+func TestHasDotSegment(t *testing.T) {
+	testCases := []struct {
+		name               string
+		rule               string
+		backslashSeparates bool
+		expected           bool
+	}{
+		{name: "empty rule has no dot segment", rule: "", backslashSeparates: false, expected: false},
+		{name: "dot-dot after a slash", rule: "../x", backslashSeparates: false, expected: true},
+		{name: "dot-dot in the middle", rule: "a/../b", backslashSeparates: false, expected: true},
+		{name: "dot alone", rule: ".", backslashSeparates: false, expected: true},
+		{name: "dot at the start", rule: "./foo", backslashSeparates: false, expected: true},
+		{name: "dot in the middle", rule: "foo/./bar", backslashSeparates: false, expected: true},
+		{name: "dot at the end", rule: "foo/.", backslashSeparates: false, expected: true},
+		{name: "dot before a trailing slash", rule: "foo/./", backslashSeparates: false, expected: true},
+		{name: "dots inside a segment", rule: "a..b/c", backslashSeparates: false, expected: false},
+		{name: "dot-prefixed segment", rule: "a/.b", backslashSeparates: false, expected: false},
+		{name: "dot-suffixed segment", rule: "foo./bar", backslashSeparates: false, expected: false},
+		{name: "backslash dot-dot is a plain name on slash systems", rule: `/..\x`, backslashSeparates: false, expected: false},
+		{name: "backslash dot is a plain name on slash systems", rule: `a\.\b`, backslashSeparates: false, expected: false},
+		{name: "leading dot-dot after a backslash", rule: `/..\x`, backslashSeparates: true, expected: true},
+		{name: "dot-dot segments after backslashes", rule: `foo/..\..\x`, backslashSeparates: true, expected: true},
+		{name: "dot-dot first with backslash", rule: `..\x`, backslashSeparates: true, expected: true},
+		{name: "backslash dot segment", rule: `a\.\b`, backslashSeparates: true, expected: true},
+		{name: "dot-prefixed segment after a backslash", rule: `a\.b`, backslashSeparates: true, expected: false},
+		{name: "dots inside a segment after a backslash", rule: `a..b\c`, backslashSeparates: true, expected: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, hasDotSegment(tc.rule, tc.backslashSeparates), "Rule: %q, backslashSeparates: %v", tc.rule, tc.backslashSeparates)
+		})
+	}
+}
+
 // windowsStyleJoin simulates legacyExactJoin on Windows, where filepath.Join reads a backslash as a separator.
 // It lets the escape order be tested on any OS.
 func windowsStyleJoin(parts ...string) string {
@@ -1765,12 +1922,14 @@ func TestParseIgnoreRuleToGlobs_WithoutGitSemantics(t *testing.T) {
 			}
 			for _, tc := range cases {
 				t.Run(fmt.Sprintf("%q", tc.rule), func(t *testing.T) {
+					expected := tc.expected
+					// The legacy parser joins with filepath.Join, which reads the backslash as a separator on Windows.
 					if runtime.GOOS == "windows" && !enableMetacharacterFix && strings.Contains(tc.rule, `\`) {
-						t.Skip("the legacy parser joins with filepath.Join, which reads a backslash as a path separator on Windows")
+						expected = []string{"/base/**/trail/ /**", "/base/**/trail/ "}
 					}
 					globs := parseIgnoreRuleToGlobs(tc.rule, baseDir, []string{}, enableMetacharacterFix, false)
-					assert.ElementsMatch(t, tc.expected, globs,
-						"Rule: %q, Expected: %v, Got: %v", tc.rule, tc.expected, globs)
+					assert.ElementsMatch(t, expected, globs,
+						"Rule: %q, Expected: %v, Got: %v", tc.rule, expected, globs)
 				})
 			}
 		})

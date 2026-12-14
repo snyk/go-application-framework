@@ -38,13 +38,17 @@ func (s *ruleMarkStore) stripAndRecord(rules []string) []string {
 	return plain
 }
 
-// restore puts back the marks recorded for globs. A glob with no record is returned unchanged.
+// restore puts back the marks recorded for globs. A glob with no record is returned unchanged, but a glob that
+// carries a mark without a record is dropped: GetRules never returns one, so it matches nothing, as a comment did.
 func (s *ruleMarkStore) restore(globs []string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	restored := make([]string, len(globs))
-	for i, glob := range globs {
-		restored[i] = withRuleMark(glob, s.marks[glob])
+	restored := make([]string, 0, len(globs))
+	for _, glob := range globs {
+		if _, mark := splitRuleMark(glob); mark != "" {
+			continue
+		}
+		restored = append(restored, withRuleMark(glob, s.marks[glob]))
 	}
 	return restored
 }
