@@ -444,7 +444,7 @@ func TestCompileRuleMatcher_isExactOnlyWhenAGlobIsExact(t *testing.T) {
 		gitSemantics bool
 		exact        bool
 	}{
-		{name: "folder-only glob, git semantics on", globs: []string{"/repo/**/dist/"}, gitSemantics: true, exact: false},
+		{name: "folder-only glob, git semantics on", globs: []string{"/repo/**/dist/"}, gitSemantics: true, exact: true},
 		{name: "name glob, git semantics on", globs: []string{"/repo/a/b"}, gitSemantics: true, exact: true},
 		{name: "folder-only and name globs, git semantics on", globs: []string{"/repo/**/dist/", "/repo/a/b"}, gitSemantics: true, exact: true},
 		{name: "name glob, git semantics off", globs: []string{"/repo/a/b"}, gitSemantics: false, exact: false},

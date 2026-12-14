@@ -31,7 +31,7 @@ type scopedGlob struct {
 	regexp     func() *regexp.Regexp // nil result when go-gitignore drops the glob
 	required   []string              // literals that every path the glob matches contains
 	negated    bool
-	folderOnly bool // matches folders only, see folderGlobPrefix
+	folderOnly bool // matches folders only, see cutFolderSlash
 	scopeIndex int  // index into scopes, -1 when the glob can match any path
 }
 
@@ -43,20 +43,22 @@ type scopedGlob struct {
 // glob that has one in its first folder gets no scope and is checked against every path.
 const literalPrefixTerminators = `*?[\+()}$^` + "\uFFFD"
 
-// newScopedMatcher compiles globs. With gitSemantics every glob matches only the path it names (see exactExpr).
+// newScopedMatcher compiles globs. With gitSemantics every glob matches only the path it names (see exactExpr),
+// and a glob ending in "/" matches folders only (see cutFolderSlash).
 func newScopedMatcher(globs []string, gitSemantics bool) *scopedMatcher {
 	m := &scopedMatcher{globs: make([]scopedGlob, len(globs))}
 
 	indexOfScope := map[string]int{}
 	for i, glob := range globs {
-		expr, negated := globRegexp(glob)
+		rest, folderOnly := cutFolderSlash(glob, gitSemantics)
+		expr, negated := globRegexp(rest)
 		required := requiredLiterals(expr)
-		if exactGlob(glob, gitSemantics) {
+		if gitSemantics {
 			expr = exactExpr(expr)
 		}
-		m.globs[i] = scopedGlob{regexp: lazyRegexp(expr), required: required, negated: negated, scopeIndex: -1}
+		m.globs[i] = scopedGlob{regexp: lazyRegexp(expr), required: required, negated: negated, folderOnly: folderOnly, scopeIndex: -1}
 
-		scope := scopeOfGlob(glob)
+		scope := scopeOfGlob(rest)
 		if scope == "" {
 			continue
 		}
@@ -82,11 +84,21 @@ func globPattern(glob string) (pattern string, negated bool) {
 	return strings.CutPrefix(strings.Trim(pattern, " "), "!")
 }
 
-// exactGlob reports whether glob matches only the path it names. With git semantics that is every glob except one
-// ending in "/": a folder-only glob keeps matching the paths below the folder, as it did before git semantics.
-func exactGlob(glob string, gitSemantics bool) bool {
-	pattern, _ := globPattern(glob)
-	return gitSemantics && !strings.HasSuffix(pattern, "/")
+// cutFolderSlash returns glob without the "/" that makes it match folders only, and whether it had one. Only with
+// git semantics: without them a trailing "/" keeps its old meaning. A comment or a bare "/" is returned unchanged.
+func cutFolderSlash(glob string, gitSemantics bool) (rest string, folderOnly bool) {
+	if !gitSemantics {
+		return glob, false
+	}
+	trimmed := strings.TrimRight(strings.TrimRight(glob, "\r"), " ")
+	rest, folderOnly = strings.CutSuffix(trimmed, "/")
+	if !folderOnly {
+		return glob, false
+	}
+	if pattern, _ := globPattern(rest); pattern == "" {
+		return glob, false
+	}
+	return rest, true
 }
 
 // scopeOfGlob mirrors how go-gitignore turns a line into a regular expression. It returns the literal

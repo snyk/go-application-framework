@@ -1398,7 +1398,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "/foo/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"/tmp/test/foo"},
+			expectedGlobs: []string{"/tmp/test/foo/"},
 		},
 		{
 			name:          "non-root directory pattern",
@@ -1412,7 +1412,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "foo/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"/tmp/test/**/foo"},
+			expectedGlobs: []string{"/tmp/test/**/foo/"},
 		},
 		{
 			name:          "rule climbing above base matches nothing, as in git",
@@ -1501,7 +1501,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "!src/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"!/tmp/test/**/src"},
+			expectedGlobs: []string{"!/tmp/test/**/src/"},
 		},
 		{
 			name:          "star inside a folder names only one level",
@@ -1532,18 +1532,18 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			expectedGlobs: []string{"!/tmp/test/foo/*/**"},
 		},
 		{
-			name:          "foo/**/ with trailing slash matches like foo/**",
+			name:          "foo/**/ with trailing slash matches folders only",
 			rule:          "foo/**/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"/tmp/test/foo/*/**"},
+			expectedGlobs: []string{"/tmp/test/foo/*/**/"},
 		},
 		{
-			name:          "!foo/**/ with trailing slash re-includes like !foo/**",
+			name:          "!foo/**/ with trailing slash re-includes folders only",
 			rule:          "!foo/**/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"!/tmp/test/foo/*/**"},
+			expectedGlobs: []string{"!/tmp/test/foo/*/**/"},
 		},
 		{
 			name:          "doc/frotz with an inner slash anchors to its rule file folder",
@@ -1567,11 +1567,11 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			expectedGlobs: []string{"!/tmp/test/doc/frotz"},
 		},
 		{
-			name:          "trailing slash is dropped before the inner slash check",
+			name:          "trailing slash is kept by a rule with an inner slash",
 			rule:          "doc/frotz/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"/tmp/test/doc/frotz"},
+			expectedGlobs: []string{"/tmp/test/doc/frotz/"},
 		},
 		{
 			name:          "rule without an inner slash floats to any depth",
@@ -1588,11 +1588,11 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			expectedGlobs: []string{"/tmp/test/**/*.log"},
 		},
 		{
-			name:          "folder-only rule without an inner slash floats to any depth",
+			name:          "folder-only rule without an inner slash floats to any depth, keeping its slash",
 			rule:          "foo/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"/tmp/test/**/foo"},
+			expectedGlobs: []string{"/tmp/test/**/foo/"},
 		},
 		{
 			name:          "rule with a dot-dot segment matches nothing, as in git",
@@ -3231,6 +3231,12 @@ func TestFileFilter_GetFilteredFiles_freshFilterKeepsWhatGitKeeps(t *testing.T) 
 			files:     []string{"src/main.js", "top.js"},
 			expected:  nil,
 		},
+		{
+			name:      "everything excluded, folders and one file negated",
+			gitignore: "*\n!*/\n!keep.txt\n",
+			files:     []string{"keep.txt", "sub/keep.txt", "other.txt", "sub/other.txt"},
+			expected:  []string{"keep.txt", "sub/keep.txt"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -3245,6 +3251,75 @@ func TestFileFilter_GetFilteredFiles_freshFilterKeepsWhatGitKeeps(t *testing.T) 
 			assert.ElementsMatch(t, tc.expected, keptFiles(t, root, fresh, rules), "fresh filter")
 		})
 	}
+}
+
+// With git semantics a rule ending in "/" keeps its slash in the glob, which then matches folders only.
+func TestParseIgnoreRuleToGlobs_folderOnlyRuleKeepsItsSlash(t *testing.T) {
+	cases := []struct {
+		name     string
+		rule     string
+		expected []string
+	}{
+		{name: "unanchored rule", rule: "foo/", expected: []string{"/tmp/test/**/foo/"}},
+		{name: "anchored rule", rule: "/foo/", expected: []string{"/tmp/test/foo/"}},
+		{name: "rule with an inner slash", rule: "a/b/", expected: []string{"/tmp/test/a/b/"}},
+		{name: "negated rule", rule: "!foo/", expected: []string{"!/tmp/test/**/foo/"}},
+		{name: "negated star rule", rule: "!*/", expected: []string{"!/tmp/test/**/*/"}},
+		{name: "trailing space is trimmed first", rule: "foo/ ", expected: []string{"/tmp/test/**/foo/"}},
+		{name: "rule without a slash is unchanged", rule: "foo", expected: []string{"/tmp/test/**/foo"}},
+	}
+	for _, tc := range cases {
+		for _, metacharFix := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s metachar=%v", tc.name, metacharFix), func(t *testing.T) {
+				assert.Equal(t, tc.expected, parseIgnoreRuleToGlobs(tc.rule, "/tmp/test", nil, metacharFix, true))
+			})
+		}
+	}
+}
+
+// GetRules returns the folder-only glob with its slash, and a filter given that list matches folders only.
+func TestFileFilter_GetRules_folderOnlyRuleKeepsItsSlash(t *testing.T) {
+	root := newRulesTree(t, "foo/\n", nil)
+	fw := NewFileFilter(root, &log.Logger, gitSemanticsOn())
+
+	rules, err := fw.GetRules([]string{".gitignore"})
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"**/.git/**", filepath.ToSlash(root) + "/**/foo/"}, rules)
+}
+
+// A name rule and a folder-only rule with the same name keep their own meanings, as they do in git.
+func TestFileFilter_GetFilteredFiles_plainAndFolderOnlyRulesKeepTheirMeaning(t *testing.T) {
+	files := []string{"foo", "bar/foo", "a/foo/c.js", "dist/b.js", "keep.log", "foo.tmp"}
+	cases := []struct {
+		name      string
+		gitignore string
+		expected  []string
+	}{
+		{name: "a name and a folder with that name", gitignore: "foo\nfoo/\n", expected: []string{".gitignore", "dist/b.js", "foo.tmp", "keep.log"}},
+		{name: "a folder with that name only", gitignore: "foo/\n", expected: []string{".gitignore", "bar/foo", "dist/b.js", "foo", "foo.tmp", "keep.log"}},
+		{name: "a name only", gitignore: "foo\n", expected: []string{".gitignore", "dist/b.js", "foo.tmp", "keep.log"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newRulesTree(t, tc.gitignore, files)
+			fw := NewFileFilter(root, &log.Logger, gitSemanticsOn())
+			rules, err := fw.GetRules([]string{".gitignore"})
+			require.NoError(t, err)
+
+			assert.ElementsMatch(t, tc.expected, keptFiles(t, root, fw, rules))
+		})
+	}
+}
+
+// A double slash does not make a folder rule: git ignores nothing for "foo//", so the filter keeps the same files.
+func TestFileFilter_GetFilteredFiles_doubleSlashRuleKeepsWhatGitKeeps(t *testing.T) {
+	root := newRulesTree(t, "foo//\n", []string{"foo", "a/foo/c.js", "dist/b.js"})
+	fw := NewFileFilter(root, &log.Logger, gitSemanticsOn())
+	rules, err := fw.GetRules([]string{".gitignore"})
+	require.NoError(t, err)
+
+	assert.ElementsMatch(t, []string{".gitignore", "a/foo/c.js", "dist/b.js", "foo"}, keptFiles(t, root, fw, rules))
 }
 
 // A glob starting with "#exact:" is a gitignore comment whatever the flag is, so it filters nothing.

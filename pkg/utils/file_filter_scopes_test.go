@@ -144,7 +144,7 @@ func TestScopedMatcher_MatchesReferenceForGeneratedGlobs(t *testing.T) {
 			reference := referenceMatcher(globs, gitSemantics)
 			actual := newScopedMatcher(globs, gitSemantics)
 			for _, path := range paths {
-				want := reference(path)
+				want := reference(path, false)
 				require.Equal(t, want, actual.MatchesPath(path), "git semantics %v, path %q, globs %q", gitSemantics, path, globs)
 				if want {
 					matched++
@@ -185,7 +185,7 @@ func TestScopedMatcher_MatchesEdgeGlobs(t *testing.T) {
 				scoped := newScopedMatcher(globs, gitSemantics)
 				reference := referenceMatcher(globs, gitSemantics)
 				for _, path := range referencePaths {
-					assert.Equal(t, reference(path), scoped.MatchesPath(path), "git semantics %v, path %q, globs %q", gitSemantics, path, globs)
+					assert.Equal(t, reference(path, false), scoped.MatchesPath(path), "git semantics %v, path %q, globs %q", gitSemantics, path, globs)
 				}
 			}
 		}
@@ -243,7 +243,7 @@ func TestScopedMatcher_MatchesGoGitignoreGolden(t *testing.T) {
 		for _, path := range golden.Paths {
 			want := slices.Contains(tc.Ignored, path)
 			assert.Equal(t, want, scoped.MatchesPath(path), "scoped matcher, path %q, globs %q", path, tc.Globs)
-			assert.Equal(t, want, reference(path), "reference matcher, path %q, globs %q", path, tc.Globs)
+			assert.Equal(t, want, reference(path, false), "reference matcher, path %q, globs %q", path, tc.Globs)
 		}
 	}
 }
@@ -328,11 +328,10 @@ func TestScopedMatcher_GitSemanticsMatchesOnlyTheNamedPath(t *testing.T) {
 			kept:         []string{"/repo/a/keep"},
 		},
 		{
-			name:         "folder-only glob keeps matching below the folder, git semantics on",
+			name:         "folder-only glob matches no file, git semantics on",
 			gitSemantics: true,
 			globs:        []string{"/repo/**/dist/"},
-			ignored:      []string{"/repo/dist/b.js", "/repo/sub/dist/x.js"},
-			kept:         []string{"/repo/dist"},
+			kept:         []string{"/repo/dist", "/repo/dist/b.js", "/repo/sub/dist/x.js"},
 		},
 		{
 			name:         "folder-only glob keeps matching below the folder, git semantics off",
@@ -359,8 +358,8 @@ func TestScopedMatcher_GitSemanticsMatchesOnlyTheNamedPath(t *testing.T) {
 			name:         "exact and folder-only globs in one list, git semantics on",
 			gitSemantics: true,
 			globs:        []string{"/repo/a/b", "/repo/**/dist/"},
-			ignored:      []string{"/repo/a/b", "/repo/dist/b.js"},
-			kept:         []string{"/repo/a/b/c", "/repo/dist"},
+			ignored:      []string{"/repo/a/b"},
+			kept:         []string{"/repo/a/b/c", "/repo/dist", "/repo/dist/b.js"},
 		},
 		{
 			name:         "unanchored name matches below it, git semantics off",
@@ -382,12 +381,52 @@ func TestScopedMatcher_GitSemanticsMatchesOnlyTheNamedPath(t *testing.T) {
 			reference := referenceMatcher(tc.globs, tc.gitSemantics)
 			for _, path := range tc.ignored {
 				assert.True(t, matcher.MatchesPath(path), "path %q should be ignored", path)
-				assert.True(t, reference(path), "reference: path %q should be ignored", path)
+				assert.True(t, reference(path, false), "reference: path %q should be ignored", path)
 			}
 			for _, path := range tc.kept {
 				assert.False(t, matcher.MatchesPath(path), "path %q should be kept", path)
-				assert.False(t, reference(path), "reference: path %q should be kept", path)
+				assert.False(t, reference(path, false), "reference: path %q should be kept", path)
 			}
+		})
+	}
+}
+
+// With git semantics a glob ending in "/" matches the folder it names and never a file of that name. The
+// files below the folder are left to the folder pass. Without git semantics the glob keeps its old meaning.
+func TestScopedMatcher_FolderOnlyGlobMatchesFoldersOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		gitSemantics bool
+		glob         string
+		path         string
+		isFolder     bool
+		ignored      bool
+	}{
+		{name: "folder with the name, git semantics on", gitSemantics: true, glob: "/repo/**/dist/", path: "/repo/dist", isFolder: true, ignored: true},
+		{name: "folder deeper with the name, git semantics on", gitSemantics: true, glob: "/repo/**/dist/", path: "/repo/sub/dist", isFolder: true, ignored: true},
+		{name: "file with the name, git semantics on", gitSemantics: true, glob: "/repo/**/dist/", path: "/repo/dist", ignored: false},
+		{name: "file with the name deeper, git semantics on", gitSemantics: true, glob: "/repo/**/dist/", path: "/repo/sub/dist", ignored: false},
+		{name: "file below the folder, git semantics on", gitSemantics: true, glob: "/repo/**/dist/", path: "/repo/dist/b.js", ignored: false},
+		{name: "folder below the folder, git semantics on", gitSemantics: true, glob: "/repo/**/dist/", path: "/repo/dist/x", isFolder: true, ignored: false},
+		{name: "longer name, git semantics on", gitSemantics: true, glob: "/repo/**/dist/", path: "/repo/distx", isFolder: true, ignored: false},
+		{name: "unanchored folder-only glob, git semantics on", gitSemantics: true, glob: "foo/", path: "a/foo", isFolder: true, ignored: true},
+		{name: "unanchored folder-only glob names a file, git semantics on", gitSemantics: true, glob: "foo/", path: "a/foo", ignored: false},
+		{name: "anchored folder-only glob, git semantics on", gitSemantics: true, glob: "/repo/a/b/", path: "/repo/a/b", isFolder: true, ignored: true},
+		{name: "anchored folder-only glob names a file, git semantics on", gitSemantics: true, glob: "/repo/a/b/", path: "/repo/a/b", ignored: false},
+		{name: "file below the folder, git semantics off", gitSemantics: false, glob: "/repo/**/dist/", path: "/repo/dist/b.js", ignored: true},
+		{name: "file deeper below the folder, git semantics off", gitSemantics: false, glob: "/repo/**/dist/", path: "/repo/sub/dist/x.js", ignored: true},
+		{name: "file with the name, git semantics off", gitSemantics: false, glob: "/repo/**/dist/", path: "/repo/dist", ignored: false},
+		{name: "folder with the name, git semantics off", gitSemantics: false, glob: "/repo/**/dist/", path: "/repo/dist", isFolder: true, ignored: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			matcher := newScopedMatcher([]string{tc.glob}, tc.gitSemantics)
+			reference := referenceMatcher([]string{tc.glob}, tc.gitSemantics)
+			got := matcher.MatchesPath(tc.path)
+			if tc.isFolder {
+				got = matcher.MatchesFolder(tc.path)
+			}
+			assert.Equal(t, tc.ignored, got, "scopedMatcher: path %q, isFolder %v", tc.path, tc.isFolder)
+			assert.Equal(t, tc.ignored, reference(tc.path, tc.isFolder), "reference: path %q, isFolder %v", tc.path, tc.isFolder)
 		})
 	}
 }
