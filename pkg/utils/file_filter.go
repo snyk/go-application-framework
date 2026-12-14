@@ -876,7 +876,7 @@ func parseIgnoreRuleToGlobs(rule string, filePath string, invalidRules []string,
 	}
 
 	if gitSemantics {
-		return exactRuleGlobs(joinGlob, prefix, baseDir, rule, escapeIgnoreRuleMetaChars)
+		return exactRuleGlobs(joinGlob, prefix, baseDir, rule, escapeIgnoreRuleMetaChars, false)
 	}
 
 	startingSlash := strings.HasPrefix(rule, slash)
@@ -939,14 +939,19 @@ func gitSemanticsGlobstar(rule string) string {
 }
 
 // exactRuleGlobs returns the one glob of a rule with git semantics on. The glob names only the path the rule
-// names: under baseDir if the rule starts with "/" or "**", else under any folder below it.
+// names: under baseDir if the rule starts with "/" or "**" or has a slash inside, else under any folder below it.
 // Metacharacter fix: the caller escapes baseDir and passes escapeIgnoreRuleMetaChars as escape.
 // Legacy: baseDir and rule are raw, escape is identity, and join escapes the joined path, so no
 // escaping sees a backslash-separated path (filepath.Join on Windows).
-func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule string, escape func(string) string) []string {
+// backslashSeparates is set only where join reads a backslash as a separator (the legacy join on Windows).
+func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule string, escape func(string) string, backslashSeparates bool) []string {
 	const all = "**"
 	const slash = "/"
-	anchored := strings.HasPrefix(rule, slash) || strings.HasPrefix(rule, all)
+	// Git compares ".." literally, so such a rule matches nothing; joining would clean it and reach outside the folder.
+	if hasDotDotSegment(rule, backslashSeparates) {
+		return nil
+	}
+	anchored := strings.HasPrefix(rule, slash) || strings.HasPrefix(rule, all) || hasInnerSlash(rule)
 	rule = gitSemanticsGlobstar(strings.TrimSuffix(rule, slash))
 	if rule == slash {
 		return nil
@@ -979,6 +984,24 @@ func hasDriveLetter(glob string) bool {
 	return letter >= 'a' && letter <= 'z'
 }
 
+// hasInnerSlash reports whether a rule still contains a slash after one leading and one trailing slash are removed.
+func hasInnerSlash(rule string) bool {
+	return strings.Contains(strings.TrimSuffix(strings.TrimPrefix(rule, "/"), "/"), "/")
+}
+
+// hasDotDotSegment reports whether a path segment of the rule is exactly "..". Git matches that name literally,
+// and joining would clean it. "a..b" and ".b" are ordinary names. A backslash separates segments only when it
+// is the path separator, so backslashSeparates is set on Windows.
+func hasDotDotSegment(rule string, backslashSeparates bool) bool {
+	separators := func(r rune) bool { return r == '/' }
+	if backslashSeparates {
+		separators = func(r rune) bool { return r == '/' || r == '\\' }
+	}
+	return slices.ContainsFunc(strings.FieldsFunc(rule, separators), func(segment string) bool {
+		return segment == ".."
+	})
+}
+
 // parseIgnoreRuleToGlobsLegacy to be removed in future releases.
 func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics bool) (globs []string) {
 	prefix := ""
@@ -998,7 +1021,7 @@ func parseIgnoreRuleToGlobsLegacy(rule string, filePath string, gitSemantics boo
 	}
 
 	if gitSemantics {
-		return exactRuleGlobs(legacyExactJoin, prefix, baseDir, rule, identityEscape)
+		return exactRuleGlobs(legacyExactJoin, prefix, baseDir, rule, identityEscape, filepath.Separator == '\\')
 	}
 
 	startingSlash := strings.HasPrefix(rule, slash)
