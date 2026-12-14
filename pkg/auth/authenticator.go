@@ -73,7 +73,8 @@ func CreateAuthenticator(config configuration.Configuration, httpClient *http.Cl
 		}
 	case CredentialKindNone:
 	}
-	// an HTTP client keeps its authenticator, so the choice is read again for every request
+	// read again for every request, so a PAT or API token stored later is sent. A later OAuth login or
+	// enrolment needs a new authenticator.
 	return NewTokenAuthenticator(func() string {
 		if CredentialKind(config.GetString(CONFIG_KEY_ACTIVE_CREDENTIAL)) != CredentialKindUser {
 			return ""
