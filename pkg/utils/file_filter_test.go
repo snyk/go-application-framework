@@ -1690,12 +1690,14 @@ func TestParseIgnoreRuleToGlobs_WithoutGitSemantics(t *testing.T) {
 			}
 			for _, tc := range cases {
 				t.Run(fmt.Sprintf("%q", tc.rule), func(t *testing.T) {
+					expected := tc.expected
+					// The legacy parser joins with filepath.Join, which reads the backslash as a separator on Windows.
 					if runtime.GOOS == "windows" && !enableMetacharacterFix && strings.Contains(tc.rule, `\`) {
-						t.Skip("the legacy parser joins with filepath.Join, which reads a backslash as a path separator on Windows")
+						expected = []string{"/base/**/trail/ /**", "/base/**/trail/ "}
 					}
 					globs := parseIgnoreRuleToGlobs(tc.rule, baseDir, []string{}, enableMetacharacterFix, false)
-					assert.ElementsMatch(t, tc.expected, globs,
-						"Rule: %q, Expected: %v, Got: %v", tc.rule, tc.expected, globs)
+					assert.ElementsMatch(t, expected, globs,
+						"Rule: %q, Expected: %v, Got: %v", tc.rule, expected, globs)
 				})
 			}
 		})
