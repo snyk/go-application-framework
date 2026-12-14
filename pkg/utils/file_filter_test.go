@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
@@ -31,6 +32,11 @@ func newTestConfig(flags map[string]bool) configuration.Configuration {
 		config.Set(key, value)
 	}
 	return config
+}
+
+// gitSemanticsOn is the file filter option with FF_FILE_FILTER_GIT_SEMANTICS enabled.
+func gitSemanticsOn() FileFilterOption {
+	return WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true}))
 }
 
 type fileFilterTestCase struct {
@@ -143,7 +149,7 @@ func TestFileFilter_ReIncludeBelowExcludedFolderFollowsTheDefault(t *testing.T) 
 		},
 		{
 			name:   "flag true drops the re-included file",
-			option: WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})),
+			option: gitSemanticsOn(),
 			want:   []string{".gitignore"},
 		},
 	}
@@ -181,7 +187,7 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 
 	t.Run("includes default rules", func(t *testing.T) {
 		// create fileFilter
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemanticsOn())
 		actualRules, err := fileFilter.GetRules([]string{})
 		assert.NoError(t, err)
 
@@ -195,15 +201,14 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 
 		// create fileFilter
 		ruleFiles := []string{".gitignore"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemanticsOn())
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
 		// create expected rules
 		expectedRules := append(
 			[]string{
-				fmt.Sprintf("%s/**/test1.ts/**", filepath.ToSlash(tempDir)), // apply ignore in subDirs
-				fmt.Sprintf("%s/**/test1.ts", filepath.ToSlash(tempDir)),    // apply ignore in curDir
+				fmt.Sprintf("%s/**/test1.ts", filepath.ToSlash(tempDir)),
 			},
 			fileFilter.defaultRules...,
 		)
@@ -222,15 +227,14 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 
 		// create fileFilter
 		ruleFiles := []string{".gitignore"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemanticsOn())
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
 		// create expected rules
 		expectedRules := append(
 			[]string{
-				fmt.Sprintf("%s/**/test1.ts/**", filepath.ToSlash(tempDir)), // apply ignore in subDirs
-				fmt.Sprintf("%s/**/test1.ts", filepath.ToSlash(tempDir)),    // apply ignore in curDir
+				fmt.Sprintf("%s/**/test1.ts", filepath.ToSlash(tempDir)),
 			},
 			fileFilter.defaultRules...,
 		)
@@ -267,16 +271,14 @@ exclude:
 
 		// create fileFilter
 		ruleFiles := []string{".snyk"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemanticsOn())
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
 		// create expected rules
 		expectedRules := append(
 			[]string{
-				fmt.Sprintf("%s/**/%s/**", filepath.ToSlash(tempDir), tempFile1),
 				fmt.Sprintf("%s/**/%s", filepath.ToSlash(tempDir), tempFile1),
-				fmt.Sprintf("%s/**/%s/**", filepath.ToSlash(tempDir), tempFile2),
 				fmt.Sprintf("%s/**/%s", filepath.ToSlash(tempDir), tempFile2),
 			},
 			fileFilter.defaultRules...,
@@ -307,14 +309,13 @@ exclude:
 
 		// create fileFilter
 		ruleFiles := []string{".snyk"}
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemanticsOn())
 		actualRules, err := fileFilter.GetRules(ruleFiles)
 		assert.NoError(t, err)
 
 		// create expected rules
 		expectedRules := append(
 			[]string{
-				fmt.Sprintf("%s/**/test1.ts/**", filepath.ToSlash(tempDir)),
 				fmt.Sprintf("%s/**/test1.ts", filepath.ToSlash(tempDir)),
 			},
 			fileFilter.defaultRules...,
@@ -351,7 +352,6 @@ func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
 	// globsFor returns the expected glob patterns for a given filename.
 	globsFor := func(file string) []string {
 		return []string{
-			fmt.Sprintf("%s/**/%s/**", filepath.ToSlash(tempDir), file),
 			fmt.Sprintf("%s/**/%s", filepath.ToSlash(tempDir), file),
 		}
 	}
@@ -394,7 +394,7 @@ func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
 			ignoreFile := filepath.Join(tempDir, ".snyk")
 			createFileInPath(t, ignoreFile, []byte(snykContent))
 
-			fileFilter := NewFileFilter(tempDir, &log.Logger, test.options...)
+			fileFilter := NewFileFilter(tempDir, &log.Logger, append([]FileFilterOption{gitSemanticsOn()}, test.options...)...)
 			actualRules, err := fileFilter.GetRules([]string{".snyk"})
 			assert.NoError(t, err)
 
@@ -412,7 +412,7 @@ func TestFileFilter_GetRules_dotSnykSections(t *testing.T) {
 		ignoreFile := filepath.Join(tempDir, ".snyk")
 		createFileInPath(t, ignoreFile, []byte(snykContent))
 
-		fileFilter := NewFileFilter(tempDir, &log.Logger)
+		fileFilter := NewFileFilter(tempDir, &log.Logger, gitSemanticsOn())
 		actualRules, err := fileFilter.GetRules([]string{".snyk"})
 		assert.NoError(t, err)
 
@@ -447,7 +447,6 @@ func TestFileFilter_GetRules_dotSnykMalformedSection(t *testing.T) {
 	// globsFor returns the expected glob patterns for a given filename.
 	globsFor := func(file string) []string {
 		return []string{
-			fmt.Sprintf("%s/**/%s/**", filepath.ToSlash(tempDir), file),
 			fmt.Sprintf("%s/**/%s", filepath.ToSlash(tempDir), file),
 		}
 	}
@@ -471,7 +470,7 @@ func TestFileFilter_GetRules_dotSnykMalformedSection(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			fileFilter := NewFileFilter(tempDir, &log.Logger, test.options...)
+			fileFilter := NewFileFilter(tempDir, &log.Logger, append([]FileFilterOption{gitSemanticsOn()}, test.options...)...)
 			actualRules, err := fileFilter.GetRules([]string{".snyk"})
 			assert.NoError(t, err)
 
@@ -1356,14 +1355,11 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			expectedGlobs: []string{},
 		},
 		{
-			name:         "handles special characters",
-			rule:         "*$",
-			baseDir:      "/tmp/test",
-			invalidRules: []string{},
-			expectedGlobs: []string{
-				"/tmp/test/**/*\\$",
-				"/tmp/test/**/*\\$/**",
-			},
+			name:          "handles special characters",
+			rule:          "*$",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/**/*\\$"},
 		},
 		{
 			name:          "single slash has no effect",
@@ -1380,75 +1376,56 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			expectedGlobs: []string{},
 		},
 		{
-			name:         "slash with star ignores everything",
-			rule:         "/*",
-			baseDir:      "/tmp/test",
-			invalidRules: []string{},
-			expectedGlobs: []string{
-				"/tmp/test/*/**",
-				"/tmp/test/*",
-			},
+			name:          "slash with star ignores everything",
+			rule:          "/*",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/*"},
 		},
 		{
-			name:         "root directory pattern",
-			rule:         "/foo",
-			baseDir:      "/tmp/test",
-			invalidRules: []string{},
-			expectedGlobs: []string{
-				"/tmp/test/foo/**",
-				"/tmp/test/foo",
-			},
+			name:          "root directory pattern",
+			rule:          "/foo",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/foo"},
 		},
 		{
-			name:         "root directory with trailing slash",
-			rule:         "/foo/",
-			baseDir:      "/tmp/test",
-			invalidRules: []string{},
-			expectedGlobs: []string{
-				"/tmp/test/foo/**",
-			},
+			name:          "root directory with trailing slash",
+			rule:          "/foo/",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/foo"},
 		},
 		{
-			name:         "non-root directory pattern",
-			rule:         "foo",
-			baseDir:      "/tmp/test",
-			invalidRules: []string{},
-			expectedGlobs: []string{
-				"/tmp/test/**/foo/**",
-				"/tmp/test/**/foo",
-			},
+			name:          "non-root directory pattern",
+			rule:          "foo",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/**/foo"},
 		},
 		{
-			name:         "non-root directory with trailing slash",
-			rule:         "foo/",
-			baseDir:      "/tmp/test",
-			invalidRules: []string{},
-			expectedGlobs: []string{
-				"/tmp/test/**/foo/**",
-			},
+			name:          "non-root directory with trailing slash",
+			rule:          "foo/",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/**/foo"},
 		},
 		{
 			// A rule with enough "../" climbs above baseDir once filepath.Join cleans it, so the
 			// base is no longer a prefix and buildGlob takes the fallback path. The base content
 			// is gone at that point, so the remaining glob wildcards must be preserved.
-			name:         "rule climbing above base uses fallback",
-			rule:         "../../../../../../foo",
-			baseDir:      "/tmp/test",
-			invalidRules: []string{},
-			expectedGlobs: []string{
-				"/foo/**",
-				"/foo",
-			},
+			name:          "rule climbing above base uses fallback",
+			rule:          "../../../../../../foo",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/foo"},
 		},
 		{
-			name:         "base path with metacharacters uses native separator",
-			rule:         "node_modules",
-			baseDir:      filepath.Join(os.TempDir(), "OneDrive - Foobar (Team1)", "project"),
-			invalidRules: []string{},
-			expectedGlobs: []string{
-				path.Join(filepath.ToSlash(os.TempDir()), "OneDrive - Foobar \\(Team1\\)", "project") + "/**/node_modules/**",
-				path.Join(filepath.ToSlash(os.TempDir()), "OneDrive - Foobar \\(Team1\\)", "project") + "/**/node_modules",
-			},
+			name:          "base path with metacharacters uses native separator",
+			rule:          "node_modules",
+			baseDir:       filepath.Join(os.TempDir(), "OneDrive - Foobar (Team1)", "project"),
+			invalidRules:  []string{},
+			expectedGlobs: []string{path.Join(filepath.ToSlash(os.TempDir()), "OneDrive - Foobar \\(Team1\\)", "project") + "/**/node_modules"},
 		},
 		{
 			// UNC paths (\\server\share) are Windows-only. filepath.Join preserves the \\
@@ -1458,40 +1435,28 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			baseDir:        filepath.Join("\\\\server", "share", "OneDrive - Foobar (Team1)", "project"),
 			invalidRules:   []string{},
 			skipNonWindows: true,
-			expectedGlobs: []string{
-				"//server/" + path.Join("share", "OneDrive - Foobar \\(Team1\\)", "project", "**", "node_modules", "**"),
-				"//server/" + path.Join("share", "OneDrive - Foobar \\(Team1\\)", "project", "**", "node_modules"),
-			},
+			expectedGlobs:  []string{"//server/" + path.Join("share", "OneDrive - Foobar \\(Team1\\)", "project", "**", "node_modules")},
 		},
 		{
-			name:         "Windows drive letter path",
-			rule:         "node_modules",
-			baseDir:      filepath.Join("C:", string(filepath.Separator), "Users", "someone", "project"),
-			invalidRules: []string{},
-			expectedGlobs: []string{
-				path.Join(filepath.ToSlash(filepath.Join("C:", string(filepath.Separator), "Users", "someone", "project")), "**", "node_modules", "**"),
-				path.Join(filepath.ToSlash(filepath.Join("C:", string(filepath.Separator), "Users", "someone", "project")), "**", "node_modules"),
-			},
+			name:          "Windows drive letter path",
+			rule:          "node_modules",
+			baseDir:       filepath.Join("C:", string(filepath.Separator), "Users", "someone", "project"),
+			invalidRules:  []string{},
+			expectedGlobs: []string{"C:/Users/someone/project/**/node_modules"},
 		},
 		{
-			name:         "Windows drive letter path with metacharacters",
-			rule:         "node_modules",
-			baseDir:      filepath.Join("C:", string(filepath.Separator), "Users", "someone", "OneDrive - Foobar (Team1)", "project"),
-			invalidRules: []string{},
-			expectedGlobs: []string{
-				path.Join(filepath.ToSlash(filepath.Join("C:", string(filepath.Separator), "Users")), "someone", "OneDrive - Foobar \\(Team1\\)", "project", "**", "node_modules", "**"),
-				path.Join(filepath.ToSlash(filepath.Join("C:", string(filepath.Separator), "Users")), "someone", "OneDrive - Foobar \\(Team1\\)", "project", "**", "node_modules"),
-			},
+			name:          "Windows drive letter path with metacharacters",
+			rule:          "node_modules",
+			baseDir:       filepath.Join("C:", string(filepath.Separator), "Users", "someone", "OneDrive - Foobar (Team1)", "project"),
+			invalidRules:  []string{},
+			expectedGlobs: []string{"C:/Users/someone/OneDrive - Foobar \\(Team1\\)/project/**/node_modules"},
 		},
 		{
-			name:         "base path with trailing slash",
-			rule:         "node_modules",
-			baseDir:      filepath.Join(os.TempDir(), "test") + string(filepath.Separator),
-			invalidRules: []string{},
-			expectedGlobs: []string{
-				path.Join(filepath.ToSlash(filepath.Join(os.TempDir(), "test")), "**", "node_modules", "**"),
-				path.Join(filepath.ToSlash(filepath.Join(os.TempDir(), "test")), "**", "node_modules"),
-			},
+			name:          "base path with trailing slash",
+			rule:          "node_modules",
+			baseDir:       filepath.Join(os.TempDir(), "test") + string(filepath.Separator),
+			invalidRules:  []string{},
+			expectedGlobs: []string{path.Join(filepath.ToSlash(os.TempDir()), "test") + "/**/node_modules"},
 		},
 		{
 			// Root Local Device path (NT namespace, \??\C:\...). On Windows filepath.ToSlash turns it into
@@ -1502,10 +1467,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			baseDir:        filepath.Join("\\??", "C:", string(filepath.Separator), "Users", "someone", "project"),
 			invalidRules:   []string{},
 			skipNonWindows: true,
-			expectedGlobs: []string{
-				"/??/C:/Users/someone/project/**/node_modules/**",
-				"/??/C:/Users/someone/project/**/node_modules",
-			},
+			expectedGlobs:  []string{"/??/C:/Users/someone/project/**/node_modules"},
 		},
 		{
 			// Extended-length path (\\?\C:\...). Windows-only because filepath.Join keeps the
@@ -1517,10 +1479,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			baseDir:        filepath.Join("\\\\?", "C:", string(filepath.Separator), "Users", "someone", "project"),
 			invalidRules:   []string{},
 			skipNonWindows: true,
-			expectedGlobs: []string{
-				"//?/C:/Users/someone/project/**/node_modules/**",
-				"//?/C:/Users/someone/project/**/node_modules",
-			},
+			expectedGlobs:  []string{"//?/C:/Users/someone/project/**/node_modules"},
 		},
 		{
 			name:          "foo/** excludes contents, not foo itself",
@@ -1535,6 +1494,20 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
 			expectedGlobs: []string{"/tmp/test/foo/*/**"},
+		},
+		{
+			name:          "negated folder names only that folder",
+			rule:          "!src/",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"!/tmp/test/**/src"},
+		},
+		{
+			name:          "star inside a folder names only one level",
+			rule:          "src/*",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/**/src/*"},
 		},
 		{
 			name:          "**/foo/** floating contents, not foo itself",
@@ -1556,6 +1529,62 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
 			expectedGlobs: []string{"!/tmp/test/**/foo/*/**"},
+		},
+		{
+			name:          "foo/**/ with trailing slash matches like foo/**",
+			rule:          "foo/**/",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/**/foo/*/**"},
+		},
+		{
+			name:          "!foo/**/ with trailing slash re-includes like !foo/**",
+			rule:          "!foo/**/",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"!/tmp/test/**/foo/*/**"},
+		},
+		{
+			name:          "anchored rule under relative root is rooted",
+			rule:          "/doc",
+			baseDir:       ".",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/doc"},
+		},
+		{
+			name:          "unanchored rule under relative root keeps its any-depth globstar",
+			rule:          "frotz",
+			baseDir:       ".",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"**/frotz"},
+		},
+		{
+			name:          "anchored rule under relative nested folder is rooted",
+			rule:          "/frotz",
+			baseDir:       "sub",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/sub/frotz"},
+		},
+		{
+			name:          "unanchored rule under relative nested folder is rooted",
+			rule:          "frotz",
+			baseDir:       "sub",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/sub/**/frotz"},
+		},
+		{
+			name:          "double slash rule matches nothing",
+			rule:          "//",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "negated double slash rule matches nothing",
+			rule:          "!//",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
 		},
 	}
 
@@ -1584,33 +1613,24 @@ func TestParseIgnoreRuleToGlobs_legacyBehavior(t *testing.T) {
 		{
 			// Only "$" is escaped in the legacy path; other regex metacharacters are left as-is
 			// and can be misinterpreted by the regex-based matcher.
-			name:    "only dollar sign is escaped",
-			rule:    "*$",
-			baseDir: "/tmp/test",
-			expectedGlobs: []string{
-				"/tmp/test/**/*\\$",
-				"/tmp/test/**/*\\$/**",
-			},
+			name:          "only dollar sign is escaped",
+			rule:          "*$",
+			baseDir:       "/tmp/test",
+			expectedGlobs: []string{"/tmp/test/**/*\\$"},
 		},
 		{
 			// Parentheses are regex metacharacters that the legacy path does not escape, so a
 			// path/rule containing them can silently fail to match as expected.
-			name:    "parentheses are not escaped",
-			rule:    "node_modules",
-			baseDir: "/tmp/OneDrive - Foobar (Team1)/project",
-			expectedGlobs: []string{
-				"/tmp/OneDrive - Foobar (Team1)/project/**/node_modules/**",
-				"/tmp/OneDrive - Foobar (Team1)/project/**/node_modules",
-			},
+			name:          "parentheses are not escaped",
+			rule:          "node_modules",
+			baseDir:       "/tmp/OneDrive - Foobar (Team1)/project",
+			expectedGlobs: []string{"/tmp/OneDrive - Foobar (Team1)/project/**/node_modules"},
 		},
 		{
-			name:    "root directory pattern",
-			rule:    "/foo",
-			baseDir: "/tmp/test",
-			expectedGlobs: []string{
-				"/tmp/test/foo/**",
-				"/tmp/test/foo",
-			},
+			name:          "root directory pattern",
+			rule:          "/foo",
+			baseDir:       "/tmp/test",
+			expectedGlobs: []string{"/tmp/test/foo"},
 		},
 		{
 			name:          "foo/** excludes contents, not foo itself",
@@ -1649,6 +1669,59 @@ func TestParseIgnoreRuleToGlobs_legacyBehavior(t *testing.T) {
 			globs := parseIgnoreRuleToGlobs(tc.rule, tc.baseDir, []string{}, false, true)
 			assert.ElementsMatch(t, tc.expectedGlobs, globs,
 				"Test Name: %s, Rule: %q, Expected: %v, Got: %v", tc.name, tc.rule, tc.expectedGlobs, globs)
+		})
+	}
+}
+
+// windowsStyleJoin simulates legacyExactJoin on Windows, where filepath.Join reads a backslash as a separator.
+// It lets the escape order be tested on any OS.
+func windowsStyleJoin(parts ...string) string {
+	normalized := make([]string, len(parts))
+	for i, p := range parts {
+		normalized[i] = strings.ReplaceAll(p, `\`, "/")
+	}
+	return escapeSpecialGlobCharsLegacy(joinGlob(normalized...))
+}
+
+// TestExactRuleGlobs_legacyEscapesAfterJoin pins that the legacy path escapes the joined glob once, so a
+// backslash-separating join never sees an escape backslash.
+func TestExactRuleGlobs_legacyEscapesAfterJoin(t *testing.T) {
+	testCases := []struct {
+		name     string
+		rule     string
+		baseDir  string
+		expected string
+	}{
+		{
+			name:     "unanchored dollar in rule is escaped once",
+			rule:     "*$",
+			baseDir:  "/tmp/a$b",
+			expected: `/tmp/a\$b/**/*\$`,
+		},
+		{
+			name:     "anchored dollar in rule is escaped once",
+			rule:     "/*$",
+			baseDir:  "/tmp/a$b",
+			expected: `/tmp/a\$b/*\$`,
+		},
+		{
+			name:     "UNC admin share keeps its escape",
+			rule:     "node_modules",
+			baseDir:  `//server/C$/work`,
+			expected: `//server/C\$/work/**/node_modules`,
+		},
+		{
+			name:     "escaped trailing space becomes a character class",
+			rule:     `foo\ `,
+			baseDir:  "/tmp/a$b",
+			expected: `/tmp/a\$b/**/foo[ ]`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			globs := exactRuleGlobs(windowsStyleJoin, "", tc.baseDir, tc.rule, identityEscape)
+			assert.Equal(t, []string{tc.expected}, globs, "Rule: %q, BaseDir: %q", tc.rule, tc.baseDir)
 		})
 	}
 }
@@ -1763,9 +1836,11 @@ func TestParseIgnoreRuleToGlobs_TrailingWhitespaceLikeGit(t *testing.T) {
 		})
 	}
 
-	t.Run("an escaped trailing space is kept", func(t *testing.T) {
-		globs := parseIgnoreRuleToGlobs(`trail\  `, "/base", []string{}, true, true)
-		assert.Equal(t, []string{`/base/**/trail\ /**`, `/base/**/trail\ `}, globs)
+	t.Run("an escaped trailing space is written as a character class", func(t *testing.T) {
+		for _, enableMetacharacterFix := range []bool{false, true} {
+			globs := parseIgnoreRuleToGlobs(`trail\  `, "/base", []string{}, enableMetacharacterFix, true)
+			assert.Equal(t, []string{"/base/**/trail[ ]"}, globs, "metacharacter fix %v", enableMetacharacterFix)
+		}
 	})
 
 	t.Run("a trailing backslash without a space is kept", func(t *testing.T) {
@@ -2402,6 +2477,52 @@ func TestFileFilter_GetFilteredFiles_keepsTrackedFilesInLinkedWorktree(t *testin
 	})
 }
 
+// TestFileFilter_GetFilteredFiles_relativeRootAnchorsRules pins that a relative scan root keeps anchored rules
+// anchored to the rule file's folder, as git does.
+func TestFileFilter_GetFilteredFiles_relativeRootAnchorsRules(t *testing.T) {
+	ruleFiles := map[string]string{
+		".gitignore":     "/doc\n",
+		"sub/.gitignore": "/frotz\n",
+	}
+	files := []string{"doc/x", "a/doc/x", "sub/frotz", "sub/a/frotz", "x/sub/frotz"}
+	expected := []string{"a/doc/x", "sub/a/frotz", "x/sub/frotz"}
+
+	testCases := []struct {
+		name string
+		root func(dir string) string
+	}{
+		{name: "relative root", root: func(string) string { return "." }},
+		{name: "absolute root", root: func(dir string) string { return dir }},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			for name, content := range ruleFiles {
+				createFileInPath(t, filepath.Join(dir, name), []byte(content))
+			}
+			for _, name := range files {
+				createFileInPath(t, filepath.Join(dir, name), []byte("content"))
+			}
+
+			root := tc.root(dir)
+			config := newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})
+			filtered := runFileFilter(t, NewFileFilter(root, &log.Logger, WithConfig(config)), ".gitignore")
+
+			kept := make([]string, 0, len(filtered))
+			for _, file := range filtered {
+				if strings.HasPrefix(filepath.Base(file), ".gitignore") {
+					continue
+				}
+				relativePath, err := filepath.Rel(root, file)
+				require.NoError(t, err)
+				kept = append(kept, filepath.ToSlash(relativePath))
+			}
+			assert.ElementsMatch(t, expected, kept)
+		})
+	}
+}
+
 func setupGitTrackedFilesTestCase(t *testing.T, testCase gitTrackedFilesTestCase) (string, *git.Worktree) {
 	t.Helper()
 
@@ -2753,5 +2874,191 @@ func TestGetFilteredFiles_FolderOnlyGlobsKeepTheSameFilesWithGitSemantics(t *tes
 				})
 			}
 		}
+	}
+}
+
+// rulesTreeFiles are the files of the tree the GetRules tests filter. Paths are relative to the tree root.
+var rulesTreeFiles = []string{
+	"node_modules/a.js", "dist/b.js", "x.log", "keep.log", "src/gen/c.js", "src/main.js", "src/sub/d.ts",
+	"src/x.log", "foo/e.js", "foo/bar/f.js", "bar/foo", "docs/readme.md", "keep.txt",
+}
+
+const rulesTreeGitignore = "node_modules\ndist/\n*.log\n!keep.log\nsrc/gen\n"
+
+// newRulesTree writes files under a new root, and gitignore as the .gitignore at the root.
+func newRulesTree(t *testing.T, gitignore string, files []string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, file := range files {
+		createFileInPath(t, filepath.Join(root, file), []byte("x"))
+	}
+	createFileInPath(t, filepath.Join(root, ".gitignore"), []byte(gitignore))
+	return root
+}
+
+// keptFiles returns the files of fw's root that GetFilteredFiles keeps for globs, relative to the root, sorted.
+func keptFiles(t *testing.T, root string, fw *FileFilter, globs []string) []string {
+	t.Helper()
+	var kept []string
+	for file := range fw.GetFilteredFiles(fw.GetAllFiles(), globs) {
+		rel, err := filepath.Rel(root, file)
+		require.NoError(t, err)
+		kept = append(kept, filepath.ToSlash(rel))
+	}
+	slices.Sort(kept)
+	return kept
+}
+
+// plainMatcherIgnores reports whether a plain gitignore matcher built from rules ignores rel the way git does:
+// a file is ignored when it or one of its folders is ignored, as git does not enter an ignored folder.
+func plainMatcherIgnores(t *testing.T, rules []string, root, rel string) bool {
+	t.Helper()
+	patterns := make([]gitignore.Pattern, 0, len(rules))
+	for _, rule := range rules {
+		patterns = append(patterns, gitignore.ParsePattern(rule, nil))
+	}
+	matcher := gitignore.NewMatcher(patterns)
+
+	segments := strings.Split(strings.TrimPrefix(filepath.ToSlash(filepath.Join(root, rel)), "/"), "/")
+	for i := 1; i <= len(segments); i++ {
+		isDir := i < len(segments)
+		if matcher.Match(segments[:i], isDir) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestFileFilter_GetRules_flagOffGlobsAreReadableByPlainGitignoreMatcher(t *testing.T) {
+	root := newRulesTree(t, rulesTreeGitignore, rulesTreeFiles)
+	fw := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: false})))
+
+	rules, err := fw.GetRules([]string{".gitignore"})
+	require.NoError(t, err)
+	for _, rule := range rules {
+		assert.False(t, strings.HasPrefix(rule, "#"), "rule %q is not a plain glob", rule)
+	}
+
+	var ignored, kept []string
+	for _, file := range rulesTreeFiles {
+		if plainMatcherIgnores(t, rules, root, file) {
+			ignored = append(ignored, file)
+		} else {
+			kept = append(kept, file)
+		}
+	}
+	assert.ElementsMatch(t, []string{"node_modules/a.js", "dist/b.js", "x.log", "src/gen/c.js", "src/x.log"}, ignored)
+	assert.ElementsMatch(t, []string{"keep.log", "src/main.js", "src/sub/d.ts", "foo/e.js", "foo/bar/f.js", "bar/foo", "docs/readme.md", "keep.txt"}, kept)
+}
+
+// GetRules output given to GetFilteredFiles of the same FileFilter keeps the same files as before.
+func TestFileFilter_GetFilteredFiles_roundTripKeepsFilesOfGetRules(t *testing.T) {
+	cases := []struct {
+		name      string
+		gitignore string
+		expected  []string
+	}{
+		{
+			name:      "excludes, a negation and a folder",
+			gitignore: rulesTreeGitignore,
+			expected:  []string{".gitignore", "bar/foo", "docs/readme.md", "foo/bar/f.js", "foo/e.js", "keep.log", "keep.txt", "src/main.js", "src/sub/d.ts"},
+		},
+		{
+			name:      "ignore everything except a folder and its contents",
+			gitignore: "*\n!src/\n!src/**\n",
+			expected:  []string{"src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log"},
+		},
+		{
+			// git drops bar/foo; folder-only rules keep their slash in the later PR, which flips this
+			name:      "name excluded everywhere, with a folder negation",
+			gitignore: "foo\n!foo/\n",
+			expected:  []string{".gitignore", "bar/foo", "dist/b.js", "docs/readme.md", "foo/bar/f.js", "foo/e.js", "keep.log", "keep.txt", "node_modules/a.js", "src/gen/c.js", "src/main.js", "src/sub/d.ts", "src/x.log", "x.log"},
+		},
+	}
+
+	for _, tc := range cases {
+		for name, option := range gitSemanticsStates() {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				root := newRulesTree(t, tc.gitignore, rulesTreeFiles)
+				fw := NewFileFilter(root, &log.Logger, option)
+
+				rules, err := fw.GetRules([]string{".gitignore"})
+				require.NoError(t, err)
+
+				assert.Equal(t, tc.expected, keptFiles(t, root, fw, rules))
+			})
+		}
+	}
+}
+
+// A second FileFilter with git semantics on, which never saw the rules, keeps the files the producer keeps, and
+// the files git keeps. The expected lists are written by hand and checked against git 2.47.
+func TestFileFilter_GetFilteredFiles_freshFilterKeepsWhatGitKeeps(t *testing.T) {
+	cases := []struct {
+		name      string
+		gitignore string
+		files     []string
+		expected  []string
+	}{
+		{
+			name:      "name excluded, with a folder negation",
+			gitignore: "foo\n!foo/\n",
+			files:     []string{"foo/x", "foo/y/z"},
+			expected:  []string{".gitignore", "foo/x", "foo/y/z"},
+		},
+		{
+			name:      "folder excluded, a file in it negated",
+			gitignore: "build\n!build/\n!build/out.js\n",
+			files:     []string{"build/out.js", "build/b.js"},
+			expected:  []string{".gitignore", "build/b.js", "build/out.js"},
+		},
+		{
+			name:      "glob in a folder, the folder negated",
+			gitignore: "src/*\n!src/lib/\n",
+			files:     []string{"src/lib/a.js", "src/other.js"},
+			expected:  []string{".gitignore", "src/lib/a.js"},
+		},
+		{
+			name:      "everything excluded, a folder negated",
+			gitignore: "*\n!src/\n",
+			files:     []string{"src/main.js", "top.js"},
+			expected:  nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newRulesTree(t, tc.gitignore, tc.files)
+			producer := NewFileFilter(root, &log.Logger, gitSemanticsOn())
+			rules, err := producer.GetRules([]string{".gitignore"})
+			require.NoError(t, err)
+
+			assert.ElementsMatch(t, tc.expected, keptFiles(t, root, producer, rules), "producer")
+			fresh := NewFileFilter(root, &log.Logger, gitSemanticsOn())
+			assert.ElementsMatch(t, tc.expected, keptFiles(t, root, fresh, rules), "fresh filter")
+		})
+	}
+}
+
+func TestFileFilter_GetFilteredFiles_secondGetRulesKeepsFilesOfFirst(t *testing.T) {
+	for _, flag := range []bool{false, true} {
+		t.Run(fmt.Sprintf("trackedFiles=%t", flag), func(t *testing.T) {
+			root := newRulesTree(t, rulesTreeGitignore, rulesTreeFiles)
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".dcignore"), []byte("foo\nsrc/gen\n"), 0o600))
+			config := newTestConfig(map[string]bool{FF_GITIGNORE_RESPECT_TRACKED_FILES: flag})
+
+			alone := NewFileFilter(root, &log.Logger, WithConfig(config))
+			aloneRules, err := alone.GetRules([]string{".gitignore"})
+			require.NoError(t, err)
+			want := keptFiles(t, root, alone, aloneRules)
+
+			fw := NewFileFilter(root, &log.Logger, WithConfig(config))
+			firstRules, err := fw.GetRules([]string{".gitignore"})
+			require.NoError(t, err)
+			_, err = fw.GetRules([]string{".dcignore"})
+			require.NoError(t, err)
+
+			assert.Equal(t, want, keptFiles(t, root, fw, firstRules))
+		})
 	}
 }

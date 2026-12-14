@@ -273,7 +273,7 @@ func TestGetFilteredFiles_MatchesReferenceOnRandomTrees(t *testing.T) {
 	t.Parallel()
 	folderNames := []string{"node_modules", "dist", "src", "a", "X", "keep", "a(b)", "ab"}
 	fileNames := []string{"a.js", "keep.js", "b.log", "c.tmp", "keep", "x.config.js"}
-	ruleLines := []string{"node_modules/", "dist/", "*.log", "!keep.js", "!*.log", "X/**", "!X/keep", "!node_modules/", "/a", "!keep", "**/dist/**", "*.tmp", "!a/keep.js", "ab/"}
+	ruleLines := []string{"node_modules/", "dist/", "*.log", "!keep.js", "!*.log", "X/**", "!X/keep", "!node_modules/", "/a", "!keep", "**/dist/**", "*.tmp", "!a/keep.js", "ab/", "!src", "src/*", "!a/"}
 
 	// every tree has its own seed, so a failing tree can be rebuilt from its index
 	randomTree := func(seed uint64) map[string]string {
