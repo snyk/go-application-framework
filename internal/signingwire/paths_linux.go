@@ -1,14 +1,18 @@
+//go:build linux
+
 package signingwire
 
-// The production paths, compiled in and not configurable. Enrolment tooling writes the key file and the marker
-// onto fleets, so a change to any of them is a change to the frozen contract; the tests pin their values.
+// The compiled-in production paths on Linux. Enrolment tooling writes the key file and the marker onto fleets,
+// so a change to any of them is a change to the frozen contract; the tests pin their values.
 const (
-	// SocketPath is where the signing daemon listens. Clients look for it there. The version in the name is
-	// the compatibility version of the protocol.
-	SocketPath = "/run/snyk/signing.v1.sock"
-	// MarkerPath is the marker that makes a machine managed. Its owner is the uid the daemon must run as, and
-	// the client trusts the daemon only when its peer has that uid.
-	MarkerPath = "/etc/snyk/managed"
-	// KeyPath is the key file the daemon signs with. Only the daemon's uid may read it.
-	KeyPath = "/etc/snyk/signing/key.json"
+	defaultSocketPath = "/run/snyk/signing.v1.sock"
+	defaultMarkerPath = "/etc/snyk/managed"
+	defaultKeyPath    = "/etc/snyk/signing/key.json"
+
+	// socketPathLimit is the size of sockaddr_un.sun_path on Linux, the terminating NUL included. A socket path
+	// must be shorter than it.
+	socketPathLimit = 108
+
+	// serviceDirectorySupported reports whether a service directory can be used on this platform.
+	serviceDirectorySupported = true
 )

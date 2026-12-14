@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/internal/machinesourcetest"
 	"github.com/snyk/go-application-framework/internal/signingclient"
+	"github.com/snyk/go-application-framework/internal/signingwire"
 )
 
 const signingTestAudience = "https://api.example.test/oauth2/token"
@@ -148,4 +150,65 @@ func TestRun_RefusesAKeyFileThatIsNotMode0600(t *testing.T) {
 	assert.Contains(t, err.Error(), "mode 0600")
 	assert.Zero(t, bound, "a refused daemon must not bind the socket")
 	assert.Empty(t, stderr.String())
+}
+
+// serviceDirectoryFixture lays a daemon out under one service directory, owned by the test user, with the
+// marker, the key directory and key file, and the socket directory. It returns the directory.
+func serviceDirectoryFixture(t *testing.T) string {
+	t.Helper()
+	dir := machinesourcetest.ShortDir(t)
+	locations, err := signingwire.Resolve(dir)
+	require.NoError(t, err)
+	require.NoError(t, os.Mkdir(filepath.Dir(locations.Key), 0o700))
+	require.NoError(t, os.WriteFile(locations.Marker, nil, 0o600))
+	writeSigningTestKeyFile(t, locations.Key, signingTestAudience)
+	return dir
+}
+
+// Run serves from the service directory: the socket, marker and key are the ones under it, and a client using
+// those paths gets an assertion. Canceling the context stops the daemon and removes its socket.
+func TestRun_ServesFromTheServiceDirectory(t *testing.T) {
+	dir := serviceDirectoryFixture(t)
+	locations, err := signingwire.Resolve(dir)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	served := make(chan error, 1)
+	go func() { served <- Run(ctx, WithDirectory(dir)) }()
+	require.Eventually(t, func() bool {
+		_, statErr := os.Lstat(locations.Socket)
+		return statErr == nil
+	}, 10*time.Second, 10*time.Millisecond, "the daemon must bind the socket under the directory")
+
+	client := signingclient.New(signingclient.Config{SocketPath: locations.Socket, MarkerPath: locations.Marker})
+	answer, err := client.SignClientAssertion(context.Background(), signingTestAudience)
+	require.NoError(t, err)
+	assert.Equal(t, "test-client", answer.ClientID)
+
+	cancel()
+	select {
+	case err := <-served:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "the daemon did not stop after its context was canceled")
+	}
+	_, statErr := os.Stat(locations.Socket)
+	assert.True(t, errors.Is(statErr, fs.ErrNotExist), "the socket must be removed on shutdown, got %v", statErr)
+}
+
+// A directory that cannot be used is refused before anything is bound, and the error names the cause.
+func TestRun_RefusesAServiceDirectoryThatIsNotUsable(t *testing.T) {
+	cases := map[string]string{
+		"relative": "relative/snyk",
+		"too long": "/" + strings.Repeat("d", 200),
+	}
+	for name, dir := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := Run(context.Background(), WithDirectory(dir))
+
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "listening")
+		})
+	}
 }

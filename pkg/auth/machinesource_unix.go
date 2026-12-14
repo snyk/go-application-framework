@@ -10,6 +10,7 @@ import (
 
 	"github.com/snyk/go-application-framework/internal/signingclient"
 	"github.com/snyk/go-application-framework/internal/signingwire"
+	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
 // assertionAsker is the daemon client the system source asks. It is an interface so that the source's own rules
@@ -20,8 +21,20 @@ type assertionAsker interface {
 
 // DetectSystemMachineSource reports whether this machine is managed, and if so returns the source that asks the
 // signing daemon for assertions. An unmanaged machine gets a zero value.
-func DetectSystemMachineSource() SystemMachineSource {
-	return detectSystemMachineSource([]string{signingwire.MarkerPath}, signingwire.SocketPath)
+//
+// The marker and the socket are the compiled-in ones, or the ones under the service directory that config names
+// with the internal key signingwire.ServiceDirConfigKey. The key is read on each call and is not cached. The
+// directory is a location only: the daemon is still trusted only when its peer runs as the marker's owner.
+//
+// A directory that cannot be used (relative, or with a socket path too long for this platform) is a configuration
+// error. The machine is then reported as managed, and every request fails with that error, so the request does not
+// fall through to other credentials. Detection itself never returns an error.
+func DetectSystemMachineSource(config configuration.Configuration) SystemMachineSource {
+	locations, err := signingwire.Resolve(config.GetString(signingwire.ServiceDirConfigKey))
+	if err != nil {
+		return SystemMachineSource{Source: &unusableDirectorySource{err: err}, Managed: true}
+	}
+	return detectSystemMachineSource([]string{locations.Marker}, locations.Socket)
 }
 
 // detectSystemMachineSource is DetectSystemMachineSource with the paths injected. The daemon is trusted
@@ -37,6 +50,19 @@ func detectSystemMachineSource(markerPaths []string, socketPath string) SystemMa
 			socketPath, markerPath, machineSourceFailureTTL,
 		),
 		Managed: true,
+	}
+}
+
+// unusableDirectorySource is the source of a managed machine whose service directory cannot be used. It fails every
+// request with ErrMachineSourceUnavailable and the configuration error, which names no secret.
+type unusableDirectorySource struct {
+	err error
+}
+
+func (s *unusableDirectorySource) ClientAssertion(context.Context, string) (MachineAssertion, error) {
+	return MachineAssertion{}, &sourceError{
+		msg:      "machine credential service directory is not usable: " + s.err.Error() + ". " + machineCredentialRemedy,
+		sentinel: ErrMachineSourceUnavailable,
 	}
 }
 

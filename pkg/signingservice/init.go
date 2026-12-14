@@ -7,6 +7,8 @@ import (
 
 	"github.com/spf13/pflag"
 
+	"github.com/snyk/go-application-framework/internal/signingwire"
+	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/workflow"
 )
 
@@ -35,7 +37,19 @@ func Init(engine workflow.Engine) error {
 // entryPoint is the thin callback: it runs the daemon until the invocation is canceled or the process gets SIGINT
 // or SIGTERM. It returns no data; the daemon's output is its stderr line and its error.
 func entryPoint(invocation workflow.InvocationContext, _ []workflow.Data) ([]workflow.Data, error) {
-	return nil, runUntilSignal(invocation.Context(), Run)
+	return nil, runWithConfiguration(invocation.Context(), invocation.GetConfiguration(), Run)
+}
+
+// runFunc is the signature of Run. It is a parameter so that the wiring from configuration can be tested without a
+// daemon.
+type runFunc func(context.Context, ...Option) error
+
+// runWithConfiguration reads the service directory from config, the internal key signingwire.ServiceDirConfigKey, and
+// runs the daemon with it until parent is done or the process gets SIGINT or SIGTERM. An unset key runs the daemon
+// with the compiled-in paths. The error from run is returned unchanged.
+func runWithConfiguration(parent context.Context, config configuration.Configuration, run runFunc) error {
+	dir := config.GetString(signingwire.ServiceDirConfigKey)
+	return runUntilSignal(parent, func(ctx context.Context) error { return run(ctx, WithDirectory(dir)) })
 }
 
 // runUntilSignal calls run with a context that is canceled when parent is done or the process gets SIGINT or

@@ -27,9 +27,10 @@ type settings struct {
 	stderr io.Writer
 }
 
-// Run serves the signing daemon on the compiled-in socket, with the compiled-in key file and marker. It returns
-// when ctx is done, and returns an error when the daemon cannot start or the listener fails. The error text names
-// a path or an operating system error and never contains key material; the caller prints it.
+// Run serves the signing daemon on the compiled-in socket, with the compiled-in key file and marker, or on the files
+// under the directory given with WithDirectory. It returns when ctx is done, and returns an error when the directory
+// cannot be used, the daemon cannot start, or the listener fails. The error text names a path or an operating system
+// error and never contains key material; the caller prints it.
 //
 // Run does not install signal handlers. A host that stops the daemon on SIGINT or SIGTERM passes a context
 // that is canceled by those signals, for example one from signal.NotifyContext.
@@ -37,11 +38,15 @@ type settings struct {
 // The daemon refuses to start unless the process runs as the owner of the managed marker, the key directory is
 // owned by that user or by root and not writable by others, and the key file is mode 0600, owned by that user, and
 // loads. On a successful start it prints exactly one line to stderr.
-func Run(ctx context.Context) error {
+func Run(ctx context.Context, opts ...Option) error {
+	locations, err := signingwire.Resolve(newOptions(opts...).directory)
+	if err != nil {
+		return err
+	}
 	return run(ctx, settings{
-		socketPath: signingwire.SocketPath,
-		keyPath:    signingwire.KeyPath,
-		markerPath: signingwire.MarkerPath,
+		socketPath: locations.Socket,
+		keyPath:    locations.Key,
+		markerPath: locations.Marker,
 		euid:       uint32(os.Geteuid()),
 		listen:     signingd.Listen,
 		stderr:     os.Stderr,

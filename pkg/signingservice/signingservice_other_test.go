@@ -20,7 +20,7 @@ func TestRun_UnsupportedPlatformWrapsErrUnsupported(t *testing.T) {
 
 // The workflow surfaces the same error on an unsupported platform, through the normal CLI error path.
 func TestRunUntilSignal_UnsupportedPlatformWrapsErrUnsupported(t *testing.T) {
-	err := runUntilSignal(context.Background(), Run)
+	err := runUntilSignal(context.Background(), func(ctx context.Context) error { return Run(ctx) })
 
 	assert.True(t, errors.Is(err, errors.ErrUnsupported), "got %v", err)
 }
