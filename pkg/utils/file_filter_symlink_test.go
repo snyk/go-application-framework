@@ -175,7 +175,7 @@ func TestGetFilteredFiles_ExcludesSymlinks(t *testing.T) {
 				if tc.kept {
 					expected = append(expected, tc.input)
 				}
-				t.Run(filepath.Base(tc.input), func(t *testing.T) {
+				t.Run(strings.TrimPrefix(tc.input, root+string(filepath.Separator)), func(t *testing.T) {
 					got := drainFilteredFiles(t, perCase.GetFilteredFiles(filesChannel([]string{tc.input}), globs))
 					assert.Equal(t, tc.kept, len(got) == 1, "%s returned %q", tc.input, got)
 				})
@@ -245,6 +245,33 @@ func TestLegacyBehaviour(t *testing.T) {
 
 		got := drainFilteredFiles(t, ff.GetFilteredFiles(ff.GetAllFiles(), globs))
 		assert.ElementsMatch(t, []string{filepath.Join(root, ".gitignore"), filepath.Join(root, "b.go")}, got)
+	})
+
+	t.Run("flag on fails on unreadable symlinked rule file", func(t *testing.T) {
+		cases := map[string]func(t *testing.T, root string) string{
+			"broken link": func(t *testing.T, root string) string {
+				t.Helper()
+				return filepath.Join(root, "missing")
+			},
+			"link to a folder": func(t *testing.T, root string) string {
+				t.Helper()
+				folder := filepath.Join(root, "folder")
+				require.NoError(t, os.Mkdir(folder, 0o755))
+				return folder
+			},
+		}
+
+		for name, target := range cases {
+			t.Run(name, func(t *testing.T) {
+				root := t.TempDir()
+				createSymlink(t, target(t, root), filepath.Join(root, ".gitignore"))
+
+				ff := NewFileFilter(root, &log.Logger, WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_LEGACY_BEHAVIOUR: true})))
+				_, err := ff.GetRules([]string{".gitignore"})
+
+				assert.Error(t, err)
+			})
+		}
 	})
 
 	t.Run("flag on still skips excluded folders", func(t *testing.T) {
