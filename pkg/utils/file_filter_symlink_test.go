@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rs/zerolog/log"
@@ -45,19 +46,25 @@ func gitSemanticsStates() map[string]FileFilterOption {
 	}
 }
 
-func TestGetAllFiles_SkipsSymlinks(t *testing.T) {
+func TestGetAllFiles_ListsSymlinkEntriesWithoutFollowingThem(t *testing.T) {
 	for name, option := range gitSemanticsStates() {
 		t.Run(name, func(t *testing.T) {
 			root := createSymlinkTree(t)
 
 			files := drainFilteredFiles(t, NewFileFilter(root, &log.Logger, option).GetAllFiles())
 
-			assert.ElementsMatch(t, []string{filepath.Join(root, "real.js"), filepath.Join(root, "real-dir", "file.js")}, files)
+			assert.ElementsMatch(t, []string{
+				filepath.Join(root, "real.js"),
+				filepath.Join(root, "real-dir", "file.js"),
+				filepath.Join(root, "inside-link.js"),
+				filepath.Join(root, "linked-dir"),
+				filepath.Join(root, "linked_vuln.js"),
+			}, files)
 		})
 	}
 }
 
-func TestGetRules_IgnoresSymlinkedRuleFile(t *testing.T) {
+func TestGetRules_ReadsSymlinkedRuleFile(t *testing.T) {
 	for name, option := range gitSemanticsStates() {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -65,50 +72,69 @@ func TestGetRules_IgnoresSymlinkedRuleFile(t *testing.T) {
 			createFileInPath(t, rules, []byte("*.js\n"))
 			symlinkOrSkip(t, rules, filepath.Join(root, ".gitignore"))
 			createFileInPath(t, filepath.Join(root, "a.js"), []byte("x"))
+			createFileInPath(t, filepath.Join(root, "b.txt"), []byte("x"))
 			fileFilter := NewFileFilter(root, &log.Logger, option)
 
 			globs, err := fileFilter.GetRules([]string{".gitignore"})
 			require.NoError(t, err)
 
-			assert.Equal(t, []string{"**/.git/**"}, globs)
-			assert.Equal(t, []string{filepath.Join(root, "a.js")}, drainFilteredFiles(t, fileFilter.GetFilteredFiles(fileFilter.GetAllFiles(), globs)))
+			assert.ElementsMatch(t, []string{filepath.Join(root, ".gitignore"), filepath.Join(root, "b.txt")},
+				drainFilteredFiles(t, fileFilter.GetFilteredFiles(fileFilter.GetAllFiles(), globs)))
 		})
 	}
 }
 
-func TestGetFilteredFiles_ExcludesSymlinks(t *testing.T) {
+func TestGetRules_FailsOnUnreadableSymlinkedRuleFile(t *testing.T) {
+	cases := map[string]func(t *testing.T, root string) string{
+		"broken link": func(t *testing.T, root string) string {
+			t.Helper()
+			return filepath.Join(root, "missing")
+		},
+		"link to a folder": func(t *testing.T, root string) string {
+			t.Helper()
+			folder := filepath.Join(root, "folder")
+			require.NoError(t, os.Mkdir(folder, 0o755))
+			return folder
+		},
+	}
+
+	for name, target := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			symlinkOrSkip(t, target(t, root), filepath.Join(root, ".gitignore"))
+
+			_, err := NewFileFilter(root, &log.Logger).GetRules([]string{".gitignore"})
+
+			assert.Error(t, err)
+		})
+	}
+}
+
+func TestGetFilteredFiles_KeepsSymlinkEntries(t *testing.T) {
 	for name, option := range gitSemanticsStates() {
 		t.Run(name, func(t *testing.T) {
 			root := createSymlinkTree(t)
 			fileFilter := NewFileFilter(root, &log.Logger, option)
 			globs := []string{"**/.git/**"}
 
-			cases := []struct {
-				input string
-				kept  bool
-			}{
-				{input: filepath.Join(root, "real.js"), kept: true},
-				{input: filepath.Join(root, "real-dir", "file.js"), kept: true},
-				{input: filepath.Join(root, "linked_vuln.js")},
-				{input: filepath.Join(root, "inside-link.js")},
-				{input: filepath.Join(root, "linked-dir")},
-				{input: filepath.Join(root, "linked-dir", "file.js")},
-				{input: filepath.Join(root, "missing.js"), kept: true},
+			inputs := []string{
+				filepath.Join(root, "real.js"),
+				filepath.Join(root, "real-dir", "file.js"),
+				filepath.Join(root, "linked_vuln.js"),
+				filepath.Join(root, "inside-link.js"),
+				filepath.Join(root, "linked-dir"),
+				filepath.Join(root, "linked-dir", "file.js"),
+				filepath.Join(root, "missing.js"),
 			}
 
-			var inputs, expected []string
-			for _, tc := range cases {
-				inputs = append(inputs, tc.input)
-				if tc.kept {
-					expected = append(expected, tc.input)
-				}
-				t.Run(filepath.Base(tc.input), func(t *testing.T) {
-					got := drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel([]string{tc.input}), globs))
-					assert.Equal(t, tc.kept, len(got) == 1, "%s returned %q", tc.input, got)
+			for _, input := range inputs {
+				t.Run(strings.TrimPrefix(input, root+string(filepath.Separator)), func(t *testing.T) {
+					got := drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel([]string{input}), globs))
+					assert.Equal(t, []string{input}, got)
 				})
 			}
 
-			assert.ElementsMatch(t, expected, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), globs)))
+			assert.ElementsMatch(t, inputs, drainFilteredFiles(t, fileFilter.GetFilteredFiles(filesChannel(inputs), globs)))
 		})
 	}
 }

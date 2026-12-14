@@ -80,10 +80,15 @@ func TestFileFilter_GetAllFiles(t *testing.T) {
 	})
 }
 
-func TestFileFilter_GitSemanticsIsOnByDefault(t *testing.T) {
-	t.Run("no config defaults to gitSemantics on", func(t *testing.T) {
+func TestFileFilter_GitSemanticsIsOffByDefault(t *testing.T) {
+	t.Run("no config leaves gitSemantics off", func(t *testing.T) {
 		fw := NewFileFilter(t.TempDir(), &log.Logger)
-		assert.True(t, fw.gitSemantics())
+		assert.False(t, fw.gitSemantics())
+	})
+
+	t.Run("config without the flag leaves gitSemantics off", func(t *testing.T) {
+		fw := NewFileFilterFromConfig(t.TempDir(), &log.Logger, newTestConfig(map[string]bool{}))
+		assert.False(t, fw.gitSemantics())
 	})
 
 	t.Run("config with flag false disables gitSemantics", func(t *testing.T) {
@@ -104,12 +109,66 @@ func TestFileFilter_GitSemanticsIsOnByDefault(t *testing.T) {
 		assert.True(t, fw.gitSemantics())
 	})
 
-	t.Run("environment variable sets gitSemantics to false", func(t *testing.T) {
+	t.Run("empty environment variable leaves gitSemantics off", func(t *testing.T) {
 		config := configuration.NewWithOpts(configuration.WithAutomaticEnv())
-		t.Setenv("INTERNAL_SNYK_FILE_FILTER_GIT_SEMANTICS_ENABLED", "false")
+		t.Setenv("INTERNAL_SNYK_FILE_FILTER_GIT_SEMANTICS_ENABLED", "")
 		fw := NewFileFilterFromConfig(t.TempDir(), &log.Logger, config)
 		assert.False(t, fw.gitSemantics())
 	})
+
+	t.Run("environment variable set to true enables gitSemantics", func(t *testing.T) {
+		config := configuration.NewWithOpts(configuration.WithAutomaticEnv())
+		t.Setenv("INTERNAL_SNYK_FILE_FILTER_GIT_SEMANTICS_ENABLED", "true")
+		fw := NewFileFilterFromConfig(t.TempDir(), &log.Logger, config)
+		assert.True(t, fw.gitSemantics())
+	})
+}
+
+// A file re-included by a negation below an excluded folder is kept unless git semantics are on.
+func TestFileFilter_ReIncludeBelowExcludedFolderFollowsTheDefault(t *testing.T) {
+	cases := []struct {
+		name   string
+		option FileFilterOption
+		want   []string
+	}{
+		{
+			name:   "no config keeps the re-included file",
+			option: nil,
+			want:   []string{".gitignore", "node_modules/keep.js"},
+		},
+		{
+			name:   "config without the flag keeps the re-included file",
+			option: WithConfig(newTestConfig(map[string]bool{})),
+			want:   []string{".gitignore", "node_modules/keep.js"},
+		},
+		{
+			name:   "flag true drops the re-included file",
+			option: WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})),
+			want:   []string{".gitignore"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			createFileInPath(t, filepath.Join(root, "node_modules", "keep.js"), []byte("x"))
+			createFileInPath(t, filepath.Join(root, ".gitignore"), []byte("node_modules/\n!node_modules/keep.js\n"))
+
+			var options []FileFilterOption
+			if tc.option != nil {
+				options = append(options, tc.option)
+			}
+			fileFilter := NewFileFilter(root, &log.Logger, options...)
+
+			files := filterFiles(t, fileFilter, []string{".gitignore"})
+
+			expected := make([]string, len(tc.want))
+			for i, p := range tc.want {
+				expected[i] = filepath.Join(root, filepath.FromSlash(p))
+			}
+			assert.ElementsMatch(t, expected, files)
+		})
+	}
 }
 
 func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
