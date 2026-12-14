@@ -3,7 +3,9 @@
 package signingd
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -347,4 +350,63 @@ func TestFileStore_RefusesAClientIDOutsideThePredicate(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "client id is not valid")
+}
+
+func writeValidKeyFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "key.json")
+	keyPEM, err := machineenrollment.EncodeKeyPEM(machinesourcetest.NewKey(t))
+	require.NoError(t, err)
+	data, err := json.Marshal(map[string]any{
+		"version": 1, "client_id": "client-1", "token_urls": []string{allowedAudience}, "private_key_pem": string(keyPEM),
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	require.NoError(t, os.Chmod(path, 0o600))
+	return path
+}
+
+// A read that does not return must not hold Load once the context is done, and the descriptor must still be
+// closed when the read finally returns.
+func TestFileStore_LoadReturnsWhenTheContextEndsDuringARead(t *testing.T) {
+	store := NewFileStore(writeValidKeyFile(t), testUID())
+	opened := make(chan *os.File, 1)
+	release := make(chan struct{})
+	store.read = func(handle *os.File) ([]byte, error) {
+		opened <- handle
+		<-release
+		return nil, errors.New("read abandoned")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := store.Load(ctx)
+		done <- err
+	}()
+	handle := <-opened
+
+	cancel()
+
+	select {
+	case err := <-done:
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrNotEnrolled)
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "Load did not return after its context ended")
+	}
+	close(release)
+	require.Eventually(t, func() bool {
+		_, err := handle.Stat()
+		return errors.Is(err, os.ErrClosed)
+	}, 2*time.Second, time.Millisecond, "the key file descriptor must be closed once the read returns")
+}
+
+func TestFileStore_LoadWithAnEndedContextDoesNotRead(t *testing.T) {
+	store := NewFileStore(writeValidKeyFile(t), testUID())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, _, err := store.Load(ctx)
+
+	require.Error(t, err)
 }

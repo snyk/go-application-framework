@@ -7,6 +7,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+
+	"github.com/snyk/go-application-framework/internal/peercred"
 )
 
 // groupOrWorldWrite is the set of permission bits that let someone other than the owner change a file.
@@ -72,23 +74,5 @@ func (c *Client) ownedByMarkerOwnerOrRoot(info fs.FileInfo, markerOwner uint32) 
 	return ok && (owner == markerOwner || owner == rootUID)
 }
 
-// peerUID returns the uid of the process at the other end of conn, as the kernel reports it on the
-// connected socket. The system call is per OS; see fdPeerUID.
-func peerUID(conn net.Conn) (uint32, error) {
-	unixConn, ok := conn.(*net.UnixConn)
-	if !ok {
-		return 0, errNotUnix
-	}
-	raw, err := unixConn.SyscallConn()
-	if err != nil {
-		return 0, err
-	}
-	var uid uint32
-	var uidErr error
-	if err = raw.Control(func(fd uintptr) {
-		uid, uidErr = fdPeerUID(fd)
-	}); err != nil {
-		return 0, err
-	}
-	return uid, uidErr
-}
+// peerUID returns the uid of the process at the other end of conn, as the kernel reports it.
+func peerUID(conn net.Conn) (uint32, error) { return peercred.UID(conn) }

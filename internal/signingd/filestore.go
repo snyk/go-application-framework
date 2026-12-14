@@ -24,6 +24,8 @@ const maxKeyFileBytes = 64 * 1024
 type FileStore struct {
 	path     string
 	ownerUID uint32
+	// read replaces the bounded file read in tests.
+	read func(*os.File) ([]byte, error)
 }
 
 // NewFileStore returns a FileStore for the key file at path.
@@ -43,7 +45,37 @@ type keyFile struct {
 // special file. The owner, mode and size checks run on that descriptor, and the same descriptor is read, so
 // the file that is checked is the file that is used. Errors other than a missing file carry fixed text: they
 // are never shown to clients, and the file contents are never echoed.
-func (s *FileStore) Load(_ context.Context) (machinecredential.Credential, []string, error) {
+func (s *FileStore) Load(ctx context.Context) (machinecredential.Credential, []string, error) {
+	if ctx.Err() != nil {
+		return machinecredential.Credential{}, nil, errors.New("key file read was canceled")
+	}
+	type result struct {
+		credential machinecredential.Credential
+		audiences  []string
+		err        error
+	}
+	// The read runs in its own goroutine so a read that does not return cannot hold the caller past ctx. That
+	// goroutine owns the descriptor and closes it when the read returns, so nothing is leaked.
+	done := make(chan result, 1)
+	go func() {
+		defer func() {
+			if recover() != nil {
+				done <- result{err: errors.New("key file cannot be read")}
+			}
+		}()
+		credential, audiences, err := s.load()
+		done <- result{credential, audiences, err}
+	}()
+	select {
+	case r := <-done:
+		return r.credential, r.audiences, r.err
+	case <-ctx.Done():
+		return machinecredential.Credential{}, nil, errors.New("key file read was canceled")
+	}
+}
+
+// load opens, checks and parses the key file. It does not take a context; Load bounds it.
+func (s *FileStore) load() (machinecredential.Credential, []string, error) {
 	handle, err := os.OpenFile(s.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return machinecredential.Credential{}, nil, ErrNotEnrolled
@@ -64,7 +96,11 @@ func (s *FileStore) Load(_ context.Context) (machinecredential.Credential, []str
 		return machinecredential.Credential{}, nil, errors.New("key file is too large")
 	}
 
-	data, err := io.ReadAll(io.LimitReader(handle, maxKeyFileBytes+1))
+	readFile := s.read
+	if readFile == nil {
+		readFile = func(f *os.File) ([]byte, error) { return io.ReadAll(io.LimitReader(f, maxKeyFileBytes+1)) }
+	}
+	data, err := readFile(handle)
 	if err != nil {
 		return machinecredential.Credential{}, nil, errors.New("key file cannot be read")
 	}

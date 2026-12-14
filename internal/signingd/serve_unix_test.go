@@ -163,19 +163,22 @@ func TestServe_ConnectionBeyondTheLimitIsClosedAndSlotsAreFreed(t *testing.T) {
 	timings := serveTimings{request: 10 * time.Second, exchange: 10 * time.Second}
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
-	go func() { served <- serve(ctx, listener, store, timings, io.Discard) }()
+	// Each connection is a different user, so only the global cap is under test.
+	var nextUID atomic.Uint32
+	nextConn := func(server net.Conn) net.Conn { return &uidConn{Conn: server, uid: nextUID.Add(1)} }
+	go func() { served <- serve(ctx, listener, store, timings, io.Discard, withPeerUID(peerUIDOfUIDConn)) }()
 
 	held := make([]net.Conn, 0, maxConcurrentConns)
 	for range maxConcurrentConns {
 		client, server := net.Pipe()
 		held = append(held, client)
-		listener.conns <- server
+		listener.conns <- nextConn(server)
 		<-listener.accepted
 	}
 
 	extraClient, extraServer := net.Pipe()
 	defer func() { _ = extraClient.Close() }()
-	listener.conns <- extraServer
+	listener.conns <- nextConn(extraServer)
 	<-listener.accepted
 	request := requestPayload(t, signingwire.Version, signingwire.OpSignClientAssertion, allowedAudience)
 
@@ -195,7 +198,7 @@ func TestServe_ConnectionBeyondTheLimitIsClosedAndSlotsAreFreed(t *testing.T) {
 	for {
 		require.True(t, time.Now().Before(deadline), "no connection was served after the held ones closed")
 		client, server := net.Pipe()
-		listener.conns <- server
+		listener.conns <- nextConn(server)
 		<-listener.accepted
 		accepted++
 		// Both calls fail only when the daemon has already closed this connection at accept, because its slot

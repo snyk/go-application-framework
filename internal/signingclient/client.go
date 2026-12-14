@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/snyk/go-application-framework/internal/fileowner"
+	"github.com/snyk/go-application-framework/internal/peercred"
 	"github.com/snyk/go-application-framework/internal/signingwire"
 )
 
@@ -21,7 +22,7 @@ import (
 const defaultTimeout = 2 * time.Second
 
 // errNotUnix is returned when the connection is not a Unix socket, which the peer check requires.
-var errNotUnix = errors.New("connection is not a unix socket")
+var errNotUnix = peercred.ErrNotUnix
 
 // Config is where the daemon is and which machine marker vouches for it.
 type Config struct {
