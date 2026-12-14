@@ -194,6 +194,15 @@ func ruleParsingCases() []scenario {
 			wantWithoutGitSemantics: []string{".gitignore"},
 		},
 		{
+			name:                            "Dot-segment rule matches nothing",
+			why:                             "a rule with a dot segment matches nothing, as in git, so it must not exclude foo",
+			worksWithMetacharacterFixAsWell: true,
+			files:                           repoFiles(map[string]string{".gitignore": ruleLines("./foo")}, "foo/a.js", "src/a.js"),
+			want:                            []string{".gitignore", "foo/a.js", "src/a.js"},
+			// Known gap outside this change: without git semantics the legacy path still cleans "./foo" and excludes foo/a.js.
+			wantWithoutGitSemantics: []string{".gitignore", "src/a.js"},
+		},
+		{
 			name:                            "Anchoring in a nested rule file",
 			why:                             "a rule with a slash inside is relative to the folder of the rule file that names it",
 			worksWithMetacharacterFixAsWell: true,

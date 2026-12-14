@@ -1617,6 +1617,62 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			expectedGlobs: []string{"#exact:/tmp/test/a..b/c"},
 		},
 		{
+			name:          "rule with a leading dot segment matches nothing, as in git",
+			rule:          "./foo",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "rule with a dot segment in the middle matches nothing, as in git",
+			rule:          "foo/./bar",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "anchored rule with a dot segment matches nothing, as in git",
+			rule:          "/./baz",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "rule ending in a dot segment matches nothing, as in git",
+			rule:          "foo/.",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "rule that is only a dot matches nothing, as in git",
+			rule:          ".",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "dot-prefixed name is an ordinary name",
+			rule:          ".foo",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/**/.foo"},
+		},
+		{
+			name:          "dot-suffixed name is an ordinary name",
+			rule:          "foo.",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/**/foo."},
+		},
+		{
+			name:          "dot-prefixed name in a folder is an ordinary name",
+			rule:          "a/.b",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"#exact:/tmp/test/a/.b"},
+		},
+		{
 			name:          "anchored rule under relative root is rooted",
 			rule:          "/doc",
 			baseDir:       ".",
@@ -1727,6 +1783,34 @@ func TestParseIgnoreRuleToGlobs_legacyBehavior(t *testing.T) {
 			globs := parseIgnoreRuleToGlobs(tc.rule, tc.baseDir, []string{}, false, true)
 			assert.ElementsMatch(t, tc.expectedGlobs, globs,
 				"Test Name: %s, Rule: %q, Expected: %v, Got: %v", tc.name, tc.rule, tc.expectedGlobs, globs)
+		})
+	}
+}
+
+// TestHasDotSegment pins which rules name a "." or ".." segment. Git matches those names literally, and joining
+// would clean them.
+func TestHasDotSegment(t *testing.T) {
+	testCases := []struct {
+		name     string
+		rule     string
+		expected bool
+	}{
+		{name: "empty rule has no dot segment", rule: "", expected: false},
+		{name: "dot-dot after a slash", rule: "../x", expected: true},
+		{name: "dot-dot in the middle", rule: "a/../b", expected: true},
+		{name: "dot alone", rule: ".", expected: true},
+		{name: "dot at the start", rule: "./foo", expected: true},
+		{name: "dot in the middle", rule: "foo/./bar", expected: true},
+		{name: "dot at the end", rule: "foo/.", expected: true},
+		{name: "dot before a trailing slash", rule: "foo/./", expected: true},
+		{name: "dots inside a segment", rule: "a..b/c", expected: false},
+		{name: "dot-prefixed segment", rule: "a/.b", expected: false},
+		{name: "dot-suffixed segment", rule: "foo./bar", expected: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, hasDotSegment(tc.rule), "Rule: %q", tc.rule)
 		})
 	}
 }

@@ -955,8 +955,8 @@ func gitSemanticsGlobstar(rule string) string {
 func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule string, escape func(string) string) []string {
 	const all = "**"
 	const slash = "/"
-	// Git compares ".." literally, so such a rule matches nothing; joining would clean it and reach outside the folder.
-	if hasDotDotSegment(rule) {
+	// Git compares "." and ".." literally, so such a rule matches nothing; joining would clean it.
+	if hasDotSegment(rule) {
 		return nil
 	}
 	anchored := strings.HasPrefix(rule, slash) || strings.HasPrefix(rule, all) || hasInnerSlash(rule)
@@ -997,9 +997,12 @@ func hasInnerSlash(rule string) bool {
 	return strings.Contains(strings.TrimSuffix(strings.TrimPrefix(rule, "/"), "/"), "/")
 }
 
-// hasDotDotSegment reports whether a path segment of the rule is exactly "..". "a..b" is an ordinary name.
-func hasDotDotSegment(rule string) bool {
-	return slices.Contains(strings.Split(rule, "/"), "..")
+// hasDotSegment reports whether a path segment of the rule is exactly "." or "..". Git matches those names
+// literally, and joining would clean them. "a..b" and ".b" are ordinary names.
+func hasDotSegment(rule string) bool {
+	return slices.ContainsFunc(strings.Split(rule, "/"), func(segment string) bool {
+		return segment == "." || segment == ".."
+	})
 }
 
 // parseIgnoreRuleToGlobsLegacy to be removed in future releases.
