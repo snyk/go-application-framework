@@ -180,6 +180,16 @@ func Test_GetTargetId(t *testing.T) {
 		assert.Error(t, err)
 		assert.Empty(t, targetId)
 	})
+
+	t.Run("configured broken repo url with credentials does not leak them in the error", func(t *testing.T) {
+		config := configuration.NewInMemory()
+		config.Set(RemoteRepoUrlFlagname, "https://user:secret@host:port8080/org/repo.git")
+
+		tempDir := clone(t)
+		_, err := GetTargetId(tempDir, AutoDetectedTargetId, WithConfiguredRepository(config))
+		assert.Error(t, err)
+		assert.NotContains(t, err.Error(), "secret")
+	})
 }
 
 func Test_GetTargetId_linkedWorktree(t *testing.T) {

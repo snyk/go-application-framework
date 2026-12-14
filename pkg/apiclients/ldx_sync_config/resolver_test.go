@@ -753,6 +753,60 @@ func TestGetMergedConfigForFolder(t *testing.T) {
 	}
 }
 
+func TestGetMergedConfigForFolder_StripsRemoteUrlCredentials(t *testing.T) {
+	origNewClient := newClient
+	defer func() { newClient = origNewClient }()
+
+	tests := []struct {
+		name     string
+		remote   string
+		expected string
+	}{
+		{"https with token", "https://ghp_abc123@github.com/test/repo.git", "https://github.com/test/repo.git"},
+		{"https with user and password", "https://user:pass@github.com/test/repo.git", "https://github.com/test/repo.git"},
+		{"scp-style is unchanged", "git@github.com:test/repo.git", "git@github.com:test/repo.git"},
+		{"plain https is unchanged", "https://github.com/test/repo.git", "https://github.com/test/repo.git"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			dir := t.TempDir()
+			for _, args := range [][]string{{"init"}, {"remote", "add", "origin", tt.remote}} {
+				cmd := exec.Command("git", args...)
+				cmd.Dir = dir
+				require.NoError(t, cmd.Run())
+			}
+
+			logger := zerolog.Nop()
+			mockEngine := mocks.NewMockEngine(ctrl)
+			mockEngine.EXPECT().GetConfiguration().Return(configuration.NewWithOpts()).AnyTimes()
+			mockEngine.EXPECT().GetLogger().Return(&logger).AnyTimes()
+
+			var sentRemoteUrl string
+			mockLdxClient := ldx_mocks.NewMockClientWithResponsesInterface(ctrl)
+			mockLdxClient.EXPECT().GetUserConfigWithResponse(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, params *v20241015.GetUserConfigParams, _ ...v20241015.RequestEditorFn) (*v20241015.GetUserConfigResponse, error) {
+					require.NotNil(t, params.RemoteUrl)
+					sentRemoteUrl = *params.RemoteUrl
+					return &v20241015.GetUserConfigResponse{
+						HTTPResponse: &http.Response{StatusCode: http.StatusOK},
+						JSON200:      makeUserConfigResponse(nil),
+					}, nil
+				})
+			newClient = func(_ workflow.Engine, _ configuration.Configuration) (v20241015.ClientWithResponsesInterface, error) {
+				return mockLdxClient, nil
+			}
+
+			result := GetMergedConfigForFolder(t.Context(), mockEngine, dir, "")
+
+			require.NoError(t, result.Error)
+			assert.Equal(t, tt.expected, sentRemoteUrl)
+			assert.Equal(t, tt.expected, result.RemoteUrl)
+		})
+	}
+}
+
 func TestNewClientImpl_UsesCredentialsOfGivenConfiguration(t *testing.T) {
 	authHeaders := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
