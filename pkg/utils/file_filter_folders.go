@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -10,6 +12,7 @@ import (
 type excludedFolder struct {
 	byAll   bool
 	byOther bool
+	linked  bool // the folder, or a folder above it below root, is a symlink
 }
 
 // folderExclusions memoizes which folders below root the rules exclude, so each folder is matched once,
@@ -18,17 +21,19 @@ type excludedFolder struct {
 // that end before a "/", which is what the rules see when they match the path as a string, also for paths
 // that are not clean.
 type folderExclusions struct {
-	predicate  *exclusionPredicate
-	rootPrefix string
-	mu         sync.Mutex
-	folders    map[string]func() excludedFolder
+	predicate       *exclusionPredicate
+	rootPrefix      string
+	legacyBehaviour bool
+	mu              sync.Mutex
+	folders         map[string]func() excludedFolder
 }
 
 func (fw *FileFilter) newFolderExclusions(rules []string) *folderExclusions {
 	return &folderExclusions{
-		predicate:  fw.newExclusionPredicate(rules),
-		rootPrefix: folderRootPrefix(fw.path),
-		folders:    map[string]func() excludedFolder{},
+		predicate:       fw.newExclusionPredicate(rules),
+		rootPrefix:      folderRootPrefix(fw.path),
+		legacyBehaviour: fw.legacyBehaviour(),
+		folders:         map[string]func() excludedFolder{},
 	}
 }
 
@@ -77,14 +82,15 @@ func (e *folderExclusions) excludedByFolder(file string) bool {
 	if !ok {
 		return false
 	}
-	return e.predicate.excludedByFolder(file, e.of(dir))
+	folder := e.of(dir)
+	return folder.linked || e.predicate.excludedByFolder(file, folder)
 }
 
 func (e *folderExclusions) isExcluded(file string) bool {
 	if e.predicate.gitSemantics && inGitFolder(filepath.ToSlash(file)) {
 		return true
 	}
-	return e.excludedByFolder(file) || e.predicate.isExcluded(file)
+	return e.excludedByFolder(file) || e.predicate.isExcluded(file) || (!e.legacyBehaviour && isSymlink(file))
 }
 
 // inGitFolder reports whether a path element of slashPath is .git.
@@ -93,6 +99,13 @@ func inGitFolder(slashPath string) bool {
 		strings.HasPrefix(slashPath, gitFolderName+"/") ||
 		strings.HasSuffix(slashPath, "/"+gitFolderName) ||
 		strings.Contains(slashPath, "/"+gitFolderName+"/")
+}
+
+// isSymlink covers callers that pass their own file channel, since GetAllFiles skips symlinks by default. A path
+// that cannot be stat'ed is not reported as a symlink.
+func isSymlink(file string) bool {
+	info, err := os.Lstat(file)
+	return err == nil && info.Mode()&fs.ModeSymlink != 0
 }
 
 func (e *folderExclusions) of(slashDir string) excludedFolder {
@@ -104,7 +117,9 @@ func (e *folderExclusions) of(slashDir string) excludedFolder {
 			if parentDir, ok := e.parentFolder(slashDir); ok {
 				parent = e.of(parentDir)
 			}
-			return e.predicate.folderState(slashDir, parent)
+			state := e.predicate.folderState(slashDir, parent)
+			state.linked = !e.legacyBehaviour && (parent.linked || isSymlink(filepath.FromSlash(slashDir)))
+			return state
 		})
 		e.folders[slashDir] = folder
 	}

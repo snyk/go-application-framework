@@ -230,7 +230,10 @@ func TestFileFilter_ContentsGlobThenReIncludeIsKept(t *testing.T) {
 	createFileInPath(t, filepath.Join(root, "X", "drop.txt"), []byte("x"))
 	createFileInPath(t, filepath.Join(root, "src", "main.go"), []byte("x"))
 
-	config := newTestConfig(map[string]bool{FF_FILE_FILTER_METACHARACTER_FIX: true})
+	config := newTestConfig(map[string]bool{
+		FF_FILE_FILTER_METACHARACTER_FIX: true,
+		FF_FILE_FILTER_GIT_SEMANTICS:     true,
+	})
 	fileFilter := NewFileFilter(root, &log.Logger, WithConfig(config))
 
 	files := filterFiles(t, fileFilter, []string{".gitignore"})
