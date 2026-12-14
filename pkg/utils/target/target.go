@@ -165,7 +165,7 @@ func gitBaseIdFromRemote(repoUrl string) (string, error) {
 		return formattedString, nil
 	}
 
-	return "", fmt.Errorf("unknown repoUrl format %s", repoUrl)
+	return "", fmt.Errorf("unknown repoUrl format %s", git.StripSchemeCredentials(repoUrl))
 }
 
 func filesystemBaseId(path string) (*url.URL, error) {

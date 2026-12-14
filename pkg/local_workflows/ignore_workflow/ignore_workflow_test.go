@@ -1967,28 +1967,6 @@ func Test_ignoreCreateWorkflowEntryPoint_codeRepoUrlSendsNoCredentials(t *testin
 	}
 }
 
-func Test_stripSchemeUrlCredentials(t *testing.T) {
-	password, credentialedUrl := credentialedRepoUrl()
-	tokenOnlyUrl := (&url.URL{Scheme: "https", User: url.User(password), Host: "github.com", Path: "/org/repo.git"}).String()
-	testCases := []struct {
-		name     string
-		input    string
-		expected string
-	}{
-		{name: "user and password", input: credentialedUrl, expected: testCleanRepoUrl},
-		{name: "token as user", input: tokenOnlyUrl, expected: testCleanRepoUrl},
-		{name: "SCP-style is unchanged", input: "git@github.com:org/repo.git", expected: "git@github.com:org/repo.git"},
-		{name: "no credentials is unchanged", input: testCleanRepoUrl, expected: testCleanRepoUrl},
-		{name: "empty is unchanged", input: "", expected: ""},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expected, stripSchemeUrlCredentials(tc.input))
-		})
-	}
-}
-
 func credentialedRepoUrl() (password string, repoUrl string) {
 	password = "test-" + strconv.Itoa(12345)
 	repoUrl = (&url.URL{Scheme: "https", User: url.UserPassword("user", password), Host: "github.com", Path: "/org/repo.git"}).String()

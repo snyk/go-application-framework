@@ -220,7 +220,7 @@ func ignoreCreateWorkflowEntryPoint(invocationCtx workflow.InvocationContext, _ 
 		}
 	}
 
-	repoUrl = stripSchemeUrlCredentials(repoUrl)
+	repoUrl = git.StripSchemeCredentials(repoUrl)
 
 	openSource := isOpenSourceIssueId(findingsId)
 	if openSource {
