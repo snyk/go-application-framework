@@ -299,8 +299,7 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 		// we don't want to use the cache here, so this is a workaround
 		whoamiConfig.Set(configuration.FLAG_EXPERIMENTAL, true)
 		whoamiConfig.Set(configuration.AUTHENTICATION_TOKEN, pat)
-		// with the OAuth flow off the active credential is the PAT, never the enrolled machine
-		whoamiConfig.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, false)
+		auth.UseUserCredential(whoamiConfig)
 		_, whoamiErr := engine.InvokeWithConfig(workflow.NewWorkflowIdentifier("whoami"), whoamiConfig)
 		if whoamiErr != nil {
 			// reset config file
@@ -324,8 +323,7 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 		config.Set(configuration.RAW_CMD_ARGS, os.Args[1:])
 		config.Set(configuration.WORKFLOW_USE_STDIO, true)
 		config.Set(configuration.AUTHENTICATION_TOKEN, "") // clear token to avoid using it during authentication
-		// keeps the enrolled machine's token off the requests of the legacy login
-		config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, false)
+		auth.UseUserCredential(config)
 
 		_, legacyCLIError := engine.InvokeWithConfig(workflow.NewWorkflowIdentifier("legacycli"), config)
 		if legacyCLIError != nil {

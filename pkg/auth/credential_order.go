@@ -55,3 +55,12 @@ func activeCredential(config configuration.Configuration) CredentialKind {
 	}
 	return CredentialKindNone
 }
+
+// UseUserCredential makes config authenticate with its user token, whatever else is stored. It applies to config
+// and its clones only, because Clone copies default value functions into the clone's own map.
+func UseUserCredential(config configuration.Configuration) {
+	config.AddDefaultValue(CONFIG_KEY_ACTIVE_CREDENTIAL, func(configuration.Configuration, any) (any, error) {
+		return string(CredentialKindUser), nil
+	})
+	config.ClearCache()
+}

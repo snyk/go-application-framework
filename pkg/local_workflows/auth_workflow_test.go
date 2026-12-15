@@ -540,8 +540,10 @@ func newEnrolledAuthEnv(t *testing.T, authType string) *enrolledAuthEnv {
 		require.NoError(t, machinecredential.Save(t.Context(), config, machinecredential.Credential{ClientID: "client-1", Key: key}))
 	}
 	env.localConfig.Set(AuthTypeParameter, authType)
-	// the app's default, under which the enrolled machine is the active credential
-	env.localConfig.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	// a host default that ignores Set, like the CLI's, under which the enrolled machine is the active credential
+	env.localConfig.AddDefaultValue(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, func(configuration.Configuration, any) (any, error) { return true, nil })
+	// the enrolled machine's cached access token sits under the user OAuth token key
+	env.localConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, `{"access_token":"machine-access-token","token_type":"Bearer","expiry":"2999-01-01T00:00:00Z"}`)
 	if authType == auth.AUTH_TYPE_PAT {
 		env.localConfig.Set(ConfigurationNewAuthenticationToken, "snyk_uat.12345678.abcdefg-hijklmnop.qrstuvwxyz-123456")
 	}
@@ -592,6 +594,24 @@ func Test_AuthEntryPointDI_FailedPATValidationKeepsTheMachineCredential(t *testi
 	err := env.run()
 
 	require.ErrorIs(t, err, validationErr)
+	env.assertCredentialKept(t)
+}
+
+func Test_AuthEntryPointDI_FailedLegacyLoginKeepsTheMachineCredential(t *testing.T) {
+	env := newEnrolledAuthEnv(t, auth.AUTH_TYPE_TOKEN)
+	legacyErr := errors.New("legacy login failed")
+	env.engine.EXPECT().InvokeWithConfig(workflow.NewWorkflowIdentifier("legacycli"), gomock.Any()).
+		DoAndReturn(func(_ workflow.Identifier, legacyConfig configuration.Configuration) ([]workflow.Data, error) {
+			req, reqErr := http.NewRequest(http.MethodGet, "http://localhost/rest/self", http.NoBody)
+			require.NoError(t, reqErr)
+			require.NoError(t, auth.CreateAuthenticator(legacyConfig, http.DefaultClient).AddAuthenticationHeader(req))
+			assert.Empty(t, req.Header.Get("Authorization"), "the legacy login sends no machine token")
+			return nil, legacyErr
+		})
+
+	err := env.run()
+
+	require.ErrorIs(t, err, legacyErr)
 	env.assertCredentialKept(t)
 }
 
