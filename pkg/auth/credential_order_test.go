@@ -30,7 +30,10 @@ var configSources = []configSource{
 		t.Helper()
 		config := configuration.NewWithOpts()
 		for key, value := range values {
-			if value != nil {
+			if value == nil {
+				config.Set(key, "deleted-value")
+				config.Unset(key)
+			} else {
 				config.Set(key, value)
 			}
 		}
@@ -45,6 +48,7 @@ var configSources = []configSource{
 		for key, value := range values {
 			writer.PersistInStorage(key)
 			if value == nil {
+				writer.Set(key, "deleted-value")
 				writer.Unset(key)
 			} else {
 				writer.Set(key, value)
@@ -79,7 +83,7 @@ func oauthTokenValue(t *testing.T, accessToken string, expiry time.Time) string 
 
 type credentialOrderCase struct {
 	name string
-	// stored is what the user's file holds. A nil value deletes the key.
+	// stored is what the user's file holds. A nil value is written, then deleted.
 	stored func(t *testing.T, server *fakeapi.Server) map[string]any
 	// env is set in memory only, as the CLI does for environment variables and the OAuth flag.
 	env      map[string]any
@@ -184,6 +188,16 @@ func Test_CredentialOrder(t *testing.T) {
 			check:    sendsHeader(""),
 		},
 		{
+			name: "bearer token with the OAuth flag off: sent instead of the machine credential",
+			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server)}
+			},
+			env:      map[string]any{configuration.FF_OAUTH_AUTH_FLOW_ENABLED: false, configuration.AUTHENTICATION_BEARER_TOKEN: "env-bearer"},
+			wantKind: auth.CredentialKindUser,
+			check:    sendsHeader("Bearer env-bearer"),
+		},
+		{
 			name: "enroll: machine credential mints a machine token",
 			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
 				t.Helper()
@@ -285,10 +299,13 @@ func Test_CredentialOrder(t *testing.T) {
 			check:    failsWithoutHeader("machine authentication failed, the stored machine credential cannot be used"),
 		},
 		{
-			name: "expiry: OAuth token that cannot refresh fails and never sends a machine token",
+			name: "expiry: OAuth token that cannot refresh fails and never sends the API token or a machine token",
 			stored: func(t *testing.T, _ *fakeapi.Server) map[string]any {
 				t.Helper()
-				return map[string]any{auth.CONFIG_KEY_OAUTH_TOKEN: oauthTokenValue(t, "expired-user", expired)}
+				return map[string]any{
+					auth.CONFIG_KEY_OAUTH_TOKEN:        oauthTokenValue(t, "expired-user", expired),
+					configuration.AUTHENTICATION_TOKEN: "old-api-token",
+				}
 			},
 			env:      flagOn,
 			wantKind: auth.CredentialKindUser,
@@ -296,6 +313,7 @@ func Test_CredentialOrder(t *testing.T) {
 				t.Helper()
 				require.Error(t, err)
 				assert.Empty(t, req.Header.Values("Authorization"))
+				assert.Empty(t, req.Header.Values("Session-Token"))
 				assert.Zero(t, server.TokenRequests, "no machine token is minted")
 			},
 		},
