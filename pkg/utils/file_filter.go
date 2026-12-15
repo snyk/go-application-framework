@@ -95,7 +95,7 @@ const (
 
 	metricRulesBuildDurationMs = "rules.durationMs" // sum, across all GetRules calls for the variant, of elapsed time for directory walk, ignore discovery, and buildGlobs
 
-	metricSkippedSymlinkCount = "symlinks.skippedCount" // sum, across all FileFilters for the variant, of skipped symlinks reported
+	metricSkippedSymlinkCount = "symlinks.skippedCount" // sum, across all GetAllFiles and GetFilteredFiles runs for the variant, of skipped symlinks reported; deduplicated per run, so rescans count the same symlink again
 
 	// Record feature flags alongside the variant so consumers need not decode its name.
 	metricFeatureMetacharFix  = "feature.metaCharFix"    // whether FF_FILE_FILTER_METACHARACTER_FIX applied to the run
