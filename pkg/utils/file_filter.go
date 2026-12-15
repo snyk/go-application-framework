@@ -94,6 +94,8 @@ const (
 
 	metricRulesBuildDurationMs = "rules.durationMs" // sum, across all GetRules calls for the variant, of elapsed time for directory walk, ignore discovery, and buildGlobs
 
+	metricSkippedSymlinkCount = "symlinks.skippedCount" // sum, across all GetAllFiles and GetFilteredFiles runs for the variant, of skipped symlinks reported; deduplicated per run, so rescans count the same symlink again
+
 	// Record feature flags alongside the variant so consumers need not decode its name.
 	metricFeatureMetacharFix  = "feature.metaCharFix"    // whether FF_FILE_FILTER_METACHARACTER_FIX applied to the run
 	metricFeatureTrackedFiles = "feature.includeTracked" // whether FF_GITIGNORE_RESPECT_TRACKED_FILES applied to the run
@@ -191,6 +193,10 @@ func (fw *FileFilter) recordBool(variant, key string, getMetric func() bool) {
 	}
 }
 
+func (fw *FileFilter) logSkippedSymlink(path string) {
+	fw.logger.Debug().Str("path", filepath.Clean(path)).Msg("skipping symbolic link")
+}
+
 func (fw *FileFilter) recordSumLazy(variant, key string, getMetric func() int) {
 	if fw.metrics.IsRecording() {
 		fw.metrics.AddToSum(buildMetricKey(variant, key), getMetric())
@@ -237,13 +243,26 @@ func NewFileFilterFromConfig(path string, logger *zerolog.Logger, config configu
 
 // GetAllFiles traverses a given dir path and fetches all filesToFilter in the directory.
 // Symlinks are never followed or returned unless FF_FILE_FILTER_LEGACY_BEHAVIOUR is enabled, in which case symlinks are emitted as paths without descending into them.
+// Skipped symlinks are logged and counted by WithMetrics.
 // With FF_FILE_FILTER_GIT_SEMANTICS, folders named .git are not entered.
 //
 //nolint:misspell // matches backend feature flag name
 func (fw *FileFilter) GetAllFiles() chan string {
+	return fw.walkFiles(true)
+}
+
+// walkFiles walks fw.path and streams non-directory paths on the returned channel.
+// GetRules calls it with reportSymlinks=false, as the GetAllFiles walk that follows reports the same ones.
+func (fw *FileFilter) walkFiles(reportSymlinks bool) chan string {
 	var filesCh = make(chan string)
 	go func() {
+		skipped := 0
 		defer close(filesCh)
+		defer func() {
+			if skipped > 0 {
+				fw.metrics.AddToSum(buildMetricKey(fw.metricVariant(), metricSkippedSymlinkCount), skipped)
+			}
+		}()
 
 		gitSemantics := fw.gitSemantics()
 		legacyBehaviour := fw.legacyBehaviour()
@@ -253,6 +272,12 @@ func (fw *FileFilter) GetAllFiles() chan string {
 			}
 
 			if !legacyBehaviour && d.Type()&fs.ModeSymlink != 0 {
+				if reportSymlinks {
+					fw.logSkippedSymlink(path)
+					if fw.metrics.IsRecording() {
+						skipped++
+					}
+				}
 				// WalkDir does not enter symlinks and treats them differently: SkipDir on a symlink would skip
 				// the rest of its parent folder, so return nil.
 				return nil
@@ -287,7 +312,7 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 		return int(time.Since(start).Milliseconds())
 	})
 
-	files := fw.GetAllFiles()
+	files := fw.walkFiles(false)
 
 	// iterate filesToFilter channel and find ignore filesToFilter
 	var ignoreFiles = make([]string, 0)
@@ -314,8 +339,10 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 // GetFilteredFiles returns a filtered channel of filepaths from a given channel of filespaths and glob patterns to filter on.
 // With FF_FILE_FILTER_GIT_SEMANTICS, which is off unless the configuration sets it to true, a file inside an excluded
 // folder below the FileFilter's path is filtered out even if a later negation matches it, as in git, and paths with a
-// .git element are filtered out whatever the rules say. Symlinks, and files inside a symlinked folder below the
-// FileFilter's path, are filtered out unless FF_FILE_FILTER_LEGACY_BEHAVIOUR is enabled.
+// .git element are filtered out whatever the rules say. Unless FF_FILE_FILTER_LEGACY_BEHAVIOUR is enabled, symlinks
+// and files inside a symlinked folder below the FileFilter's path are filtered out. Each skipped symlink is logged and
+// counted by WithMetrics once per run; for a file below a symlinked folder, the topmost symlinked folder below the
+// FileFilter's path is reported.
 //
 //nolint:misspell // matches backend feature flag name
 func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan string {
@@ -331,15 +358,15 @@ func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan
 		var matching sync.WaitGroup
 		defer close(filteredFilesCh)
 		defer matching.Wait()
-		fw.filterFiles(folders.matchAhead(filesCh, fw.max_threads, &matching), folders.isExcluded, filteredFilesCh, start)
+		fw.filterFiles(folders.matchAhead(filesCh, fw.max_threads, &matching), folders, filteredFilesCh, start)
 	}()
 
 	return filteredFilesCh
 }
 
-// filterFiles consumes files from filesCh, filters them using isExcluded, and sends
+// filterFiles consumes files from filesCh, filters them using folders, and sends
 // non-excluded files to filteredFilesCh. It records metrics.
-func (fw *FileFilter) filterFiles(filesCh <-chan string, isExcluded func(string) bool, filteredFilesCh chan<- string, start time.Time) {
+func (fw *FileFilter) filterFiles(filesCh <-chan string, folders *folderExclusions, filteredFilesCh chan<- string, start time.Time) {
 	ctx := context.Background()
 	availableThreads := semaphore.NewWeighted(fw.max_threads)
 	variant := fw.metricVariant()
@@ -354,7 +381,7 @@ func (fw *FileFilter) filterFiles(filesCh <-chan string, isExcluded func(string)
 		}
 		go func(f string) {
 			defer availableThreads.Release(1)
-			if !isExcluded(f) {
+			if !folders.isExcluded(f) {
 				filteredFilesCh <- f
 				resolvedFileCount.Add(1)
 			}
@@ -368,6 +395,9 @@ func (fw *FileFilter) filterFiles(filesCh <-chan string, isExcluded func(string)
 	}
 
 	// Record metrics
+	if count := folders.skippedCount.Load(); count > 0 {
+		fw.metrics.AddToSum(buildMetricKey(variant, metricSkippedSymlinkCount), int(count))
+	}
 	fw.recordSumLazy(variant, metricFilterInputFileCount, func() int {
 		return candidateFileCount
 	})
