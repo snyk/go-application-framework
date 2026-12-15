@@ -320,12 +320,13 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 			logger.Debug().Err(err).Msg("Failed to output authenticated message")
 		}
 	} else { // LEGACY flow
-		config.Set(configuration.RAW_CMD_ARGS, os.Args[1:])
-		config.Set(configuration.WORKFLOW_USE_STDIO, true)
-		config.Set(configuration.AUTHENTICATION_TOKEN, "") // clear token to avoid using it during authentication
-		auth.UseUserCredential(config)
+		legacyConfig := config.Clone()
+		legacyConfig.Set(configuration.RAW_CMD_ARGS, os.Args[1:])
+		legacyConfig.Set(configuration.WORKFLOW_USE_STDIO, true)
+		legacyConfig.Set(configuration.AUTHENTICATION_TOKEN, "") // clear token to avoid using it during authentication
+		auth.UseUserCredential(legacyConfig)
 
-		_, legacyCLIError := engine.InvokeWithConfig(workflow.NewWorkflowIdentifier("legacycli"), config)
+		_, legacyCLIError := engine.InvokeWithConfig(workflow.NewWorkflowIdentifier("legacycli"), legacyConfig)
 		if legacyCLIError != nil {
 			return legacyCLIError
 		}

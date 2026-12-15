@@ -540,8 +540,14 @@ func newEnrolledAuthEnv(t *testing.T, authType string) *enrolledAuthEnv {
 		require.NoError(t, machinecredential.Save(t.Context(), config, machinecredential.Credential{ClientID: "client-1", Key: key}))
 	}
 	env.localConfig.Set(AuthTypeParameter, authType)
-	// a host default that ignores Set, like the CLI's, under which the enrolled machine is the active credential
-	env.localConfig.AddDefaultValue(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, func(configuration.Configuration, any) (any, error) { return true, nil })
+	// assertCredentialKept reads the active credential from both configurations, as the app registers it
+	for _, config := range []configuration.Configuration{env.localConfig, env.globalConfig} {
+		require.NoError(t, auth.RegisterActiveCredential(config))
+	}
+	for _, config := range []configuration.Configuration{env.localConfig, env.globalConfig} {
+		// a host default that ignores Set, like the CLI's, under which the enrolled machine is the active credential
+		config.AddDefaultValue(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, func(configuration.Configuration, any) (any, error) { return true, nil })
+	}
 	// the enrolled machine's cached access token sits under the user OAuth token key
 	env.localConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, `{"access_token":"machine-access-token","token_type":"Bearer","expiry":"2999-01-01T00:00:00Z"}`)
 	if authType == auth.AUTH_TYPE_PAT {
@@ -575,7 +581,8 @@ func (e *enrolledAuthEnv) assertCredentialKept(t *testing.T) {
 	assert.NoError(t, loadStoredCredential(t, e.globalStorage), "global storage")
 	for name, config := range map[string]configuration.Configuration{"local": e.localConfig, "global": e.globalConfig} {
 		_, err := machinecredential.Load(config)
-		assert.NoError(t, err, "%s configuration still authenticates as the machine", name)
+		assert.NoError(t, err, "%s configuration still holds the machine credential", name)
+		assert.Equal(t, string(auth.CredentialKindMachine), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL), "%s configuration still authenticates as the machine", name)
 	}
 }
 
