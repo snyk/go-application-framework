@@ -54,9 +54,9 @@ type Configuration interface {
 	// storage error and leaves memory unchanged on failure. A persisted key without a storage returns ErrNoStorage.
 	// It must not be called while holding the storage lock, which is not re-entrant.
 	SetWithError(ctx context.Context, key string, value interface{}) error
-	// UnsetWithError is like Unset, and like Unset it marks key and its alternative keys for PersistInStorage. It
-	// writes under the storage lock, returns the storage error and leaves memory unchanged on failure. Without a
-	// storage it returns ErrNoStorage.
+	// UnsetWithError deletes key and its alternative keys from the storage and from memory. Unlike Unset, it does
+	// not mark them for PersistInStorage. It writes under the storage lock, returns the storage error and leaves
+	// memory unchanged on failure. Without a storage it returns ErrNoStorage.
 	// It must not be called while holding the storage lock, which is not re-entrant.
 	UnsetWithError(ctx context.Context, key string) error
 	IsSet(key string) bool
@@ -831,14 +831,7 @@ func (ev *extendedViper) SetWithError(ctx context.Context, key string, value int
 
 // UnsetWithError implements Configuration.UnsetWithError.
 func (ev *extendedViper) UnsetWithError(ctx context.Context, key string) error {
-	keys := append([]string{key}, ev.GetAlternativeKeys(key)...)
-	if err := ev.persistThenApply(ctx, keys, keyDeleted); err != nil {
-		return err
-	}
-	for _, k := range keys {
-		ev.PersistInStorage(k)
-	}
-	return nil
+	return ev.persistThenApply(ctx, append([]string{key}, ev.GetAlternativeKeys(key)...), keyDeleted)
 }
 
 func (ev *extendedViper) persistThenApply(ctx context.Context, keys []string, value interface{}) error {

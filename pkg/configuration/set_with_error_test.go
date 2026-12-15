@@ -118,13 +118,14 @@ func Test_SetWithError_KeyNotPersistedSetsMemoryAndLeavesTheFileUnchanged(t *tes
 	assert.Equal(t, map[string]any{"stored-key": "stored"}, readStoredValues(t, path))
 }
 
-func Test_UnsetWithError_MarksTheKeyPersistedLikeUnset(t *testing.T) {
+func Test_UnsetWithError_LeavesTheKeyUnpersisted(t *testing.T) {
 	config, path := fileBackedConfig(t)
 
 	require.NoError(t, config.UnsetWithError(t.Context(), "some-key"))
-	require.NoError(t, config.SetWithError(t.Context(), "some-key", "some-value"))
+	config.Set("some-key", "some-value")
 
-	assert.Equal(t, "some-value", readStoredValues(t, path)["some-key"])
+	assert.Equal(t, "some-value", config.GetString("some-key"))
+	assert.NotContains(t, readStoredValues(t, path), "some-key")
 }
 
 func Test_UnsetWithError_FailedWriteLeavesTheKeyUnpersisted(t *testing.T) {
