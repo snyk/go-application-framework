@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/rs/zerolog"
+	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/local_workflows/connectivity_check_extension/connectivity"
 	"github.com/snyk/go-application-framework/pkg/networking"
@@ -50,9 +52,12 @@ func TestProxyDetectionWithNetworkAccess(t *testing.T) {
 }
 
 func TestJSONOutputWithOrganizations(t *testing.T) {
+	var orgsAuthorization atomic.Value
+	orgsAuthorization.Store("")
 	// Create test server that returns organizations
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/rest/orgs") {
+			orgsAuthorization.Store(r.Header.Get("Authorization"))
 			// Return mock organizations
 			response := `{
 				"data": [
@@ -81,6 +86,9 @@ func TestJSONOutputWithOrganizations(t *testing.T) {
 
 	// Create configuration with token
 	config := configuration.New()
+	if err := auth.RegisterActiveCredential(config); err != nil {
+		t.Fatal(err)
+	}
 	config.Set("insecure", true)
 	config.Set(configuration.AUTHENTICATION_TOKEN, "test-token")
 	config.Set(configuration.API_URL, server.URL)
@@ -108,6 +116,10 @@ func TestJSONOutputWithOrganizations(t *testing.T) {
 	// Verify token is detected
 	if !result.TokenPresent {
 		t.Error("Expected token to be present")
+	}
+
+	if got := orgsAuthorization.Load(); got != "token test-token" {
+		t.Errorf("Expected the orgs request to carry 'token test-token', got %q", got)
 	}
 
 	// Verify organizations were fetched

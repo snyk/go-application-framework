@@ -174,6 +174,16 @@ func Test_CredentialOrder(t *testing.T) {
 			check:    sendsHeader("token api-token"),
 		},
 		{
+			name: "login with the OAuth flag off and only an OAuth token: nothing is active and no header is sent",
+			stored: func(t *testing.T, _ *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{auth.CONFIG_KEY_OAUTH_TOKEN: oauthTokenValue(t, "user-access", valid)}
+			},
+			env:      flagOff,
+			wantKind: auth.CredentialKindNone,
+			check:    sendsHeader(""),
+		},
+		{
 			name: "enroll: machine credential mints a machine token",
 			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
 				t.Helper()
@@ -349,6 +359,21 @@ func Test_CreateAuthenticator_CreatedBeforeALoginSendsTheTokenOfTheLogin(t *test
 	require.NoError(t, err)
 	require.NoError(t, authenticator.AddAuthenticationHeader(req))
 	assert.Equal(t, "token api-token", req.Header.Get("Authorization"))
+}
+
+func Test_CreateAuthenticator_CreatedBeforeAnEnrolmentStopsSendingTheUserToken(t *testing.T) {
+	config := withActiveCredential(t, configuration.NewWithOpts())
+	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	config.Set(configuration.AUTHENTICATION_TOKEN, "api-token")
+	authenticator := auth.CreateAuthenticator(config, http.DefaultClient)
+
+	value, _ := machineCredentialValue(t)
+	config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
+
+	req, err := http.NewRequest(http.MethodGet, "http://localhost/", http.NoBody)
+	require.NoError(t, err)
+	require.NoError(t, authenticator.AddAuthenticationHeader(req))
+	assert.Empty(t, req.Header.Values("Authorization"), "the user token is not sent once the machine is the active credential")
 }
 
 func Test_CreateAuthenticator_WithoutTheActiveCredentialAddsNoHeader(t *testing.T) {

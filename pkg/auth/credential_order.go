@@ -40,10 +40,15 @@ func RegisterActiveCredential(config configuration.Configuration) error {
 func activeCredential(config configuration.Configuration) CredentialKind {
 	// the CLI turns the flag off for SNYK_TOKEN and SNYK_OAUTH_TOKEN, so an env token wins over the machine.
 	// Inside the user scope the machine wins a tie: its cached token sits under CONFIG_KEY_OAUTH_TOKEN.
-	if config.GetBool(configuration.FF_OAUTH_AUTH_FLOW_ENABLED) && config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE) != "" {
+	oauthEnabled := config.GetBool(configuration.FF_OAUTH_AUTH_FLOW_ENABLED)
+	if oauthEnabled && config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE) != "" {
 		return CredentialKindMachine
 	}
 	for _, key := range userTokenKeys {
+		// with the OAuth flow off the stored OAuth token is never sent
+		if key == CONFIG_KEY_OAUTH_TOKEN && !oauthEnabled {
+			continue
+		}
 		if config.GetString(key) != "" {
 			return CredentialKindUser
 		}
