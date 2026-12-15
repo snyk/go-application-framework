@@ -819,13 +819,14 @@ func (ev *extendedViper) Unset(key string) {
 
 // SetWithError implements Configuration.SetWithError.
 func (ev *extendedViper) SetWithError(ctx context.Context, key string, value interface{}) error {
-	ev.mutex.RLock()
-	isPersisted := ev.persistedKeys[key]
-	ev.mutex.RUnlock()
-	if !isPersisted {
-		ev.Set(key, value)
+	ev.mutex.Lock()
+	if !ev.persistedKeys[key] {
+		ev.viper.Set(key, value)
+		ev.clearCache(key)
+		ev.mutex.Unlock()
 		return nil
 	}
+	ev.mutex.Unlock()
 	return ev.persistThenApply(ctx, []string{key}, value)
 }
 
