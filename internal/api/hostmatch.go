@@ -5,33 +5,46 @@ import (
 	"strings"
 )
 
-// MatchesOrigin reports whether u has the scheme and host of base and no userinfo.
-// Hosts are compared as written; one trailing dot on u is ignored. The port is compared only when base names one; a default port counts as explicit.
+// origin is the comparable form of a URL, built the same way for the request and the base.
+type origin struct {
+	scheme, host, port, path string
+	portExplicit             bool
+}
+
+func parseOrigin(u *url.URL) origin {
+	port := u.Port()
+	o := origin{
+		scheme:       u.Scheme,
+		host:         strings.TrimSuffix(u.Hostname(), "."),
+		port:         port,
+		path:         strings.TrimSuffix(u.Path, "/"),
+		portExplicit: port != "",
+	}
+	if !o.portExplicit {
+		switch u.Scheme {
+		case "http":
+			o.port = "80"
+		case "https":
+			o.port = "443"
+		}
+	}
+	return o
+}
+
+// MatchesOrigin reports whether u has the scheme and host of base, and no userinfo.
+// Hosts are case-sensitive on purpose, so the check cannot disagree with the dialer. One trailing dot is ignored on both sides.
+// A base without a port matches any port; an explicit base port, even a default one, must equal the effective port of u.
 func MatchesOrigin(u, base *url.URL) bool {
-	if u.User != nil || !strings.EqualFold(u.Scheme, base.Scheme) {
+	if u.User != nil {
 		return false
 	}
-	if strings.TrimSuffix(u.Hostname(), ".") != base.Hostname() {
-		return false
-	}
-	return base.Port() == "" || effectivePort(u) == base.Port()
+	o, b := parseOrigin(u), parseOrigin(base)
+	return o.scheme == b.scheme && o.host == b.host && (!b.portExplicit || o.port == b.port)
 }
 
 // HasPathPrefix reports whether the path of u is the path of base or lies below it on a segment boundary.
+// It checks only the path, so callers must also call MatchesOrigin. One trailing slash is trimmed on both sides; a base without a path matches any path.
 func HasPathPrefix(u, base *url.URL) bool {
-	prefix := strings.TrimSuffix(base.Path, "/")
-	return prefix == "" || u.Path == prefix || strings.HasPrefix(u.Path, prefix+"/")
-}
-
-func effectivePort(u *url.URL) string {
-	if port := u.Port(); port != "" {
-		return port
-	}
-	switch u.Scheme {
-	case "http":
-		return "80"
-	case "https":
-		return "443"
-	}
-	return ""
+	o, b := parseOrigin(u), parseOrigin(base)
+	return b.path == "" || o.path == b.path || strings.HasPrefix(o.path, b.path+"/")
 }

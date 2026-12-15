@@ -38,7 +38,15 @@ func TestMatchesOrigin(t *testing.T) {
 		{name: "IPv6 host with port matches the same host", u: "http://[::1]:8080/x", base: "http://[::1]:8080", want: true},
 		{name: "trailing dot on the host is ignored", u: "https://api.snyk.io./", base: "https://api.snyk.io", want: true},
 		{name: "two trailing dots on the host do not match", u: "https://api.snyk.io../", base: "https://api.snyk.io", want: false},
-		{name: "trailing dot on the base host is not ignored", u: "https://api.snyk.io/", base: "https://api.snyk.io.", want: false},
+		{name: "trailing dot on the base host is ignored", u: "https://api.snyk.io/", base: "https://api.snyk.io.", want: true},
+		{name: "identical double trailing dots on both hosts match (malformed base, accepted)", u: "https://api.snyk.io../", base: "https://api.snyk.io..", want: true},
+		{name: "request trailing dot with explicit port matches base with port", u: "https://api.snyk.io.:8443/", base: "https://api.snyk.io:8443", want: true},
+		{name: "base trailing dot with explicit port matches request with port", u: "https://api.snyk.io:8443/", base: "https://api.snyk.io.:8443", want: true},
+		{name: "trailing dot on both sides matches", u: "https://api.snyk.io./", base: "https://api.snyk.io.", want: true},
+		{name: "request trailing dot with default port matches base without port", u: "https://api.snyk.io.:443/", base: "https://api.snyk.io", want: true},
+		{name: "extra trailing dot on request host does not match base with one fewer", u: "https://api.snyk.io.../", base: "https://api.snyk.io..", want: false},
+		{name: "non-http scheme with base port matches the same port", u: "ws://x:9000/", base: "ws://x:9000", want: true},
+		{name: "non-http scheme without port does not match base port", u: "ws://x/", base: "ws://x:9000", want: false},
 		{name: "non-ASCII lookalike host does not match", u: "https://api.dİgital.com/", base: "https://api.digital.com", want: false},
 		{name: "bracketed IPv6 host matches the same address", u: "http://[::1]/", base: "http://[::1]", want: true},
 	}
@@ -67,6 +75,10 @@ func TestHasPathPrefix(t *testing.T) {
 		{name: "trailing slash on base is ignored for the exact path", u: "https://extension.example/code", base: "https://extension.example/code/", want: true},
 		{name: "trailing slash on base is ignored for a deeper path", u: "https://extension.example/code/build", base: "https://extension.example/code/", want: true},
 		{name: "trailing slash on base does not match a longer segment", u: "https://extension.example/codex", base: "https://extension.example/code/", want: false},
+		{name: "double trailing slash on base does not match the single-slash path (malformed base, accepted)", u: "https://extension.example/code/", base: "https://extension.example/code//", want: false},
+		{name: "path with one trailing slash matches base path", u: "https://extension.example/code/", base: "https://extension.example/code", want: true},
+		{name: "path with double trailing slash matches base path", u: "https://extension.example/code//", base: "https://extension.example/code", want: true},
+		{name: "root request path does not match a base path", u: "https://extension.example/", base: "https://extension.example/code", want: false},
 	}
 
 	for _, tc := range cases {
