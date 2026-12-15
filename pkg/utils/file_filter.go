@@ -122,12 +122,15 @@ func WithDotSnykSections(sections []DotSnykExcludeSectionName) FileFilterOption 
 	}
 }
 
-// WithConfig supplies the loaded configuration; feature flag values are read when the option is applied;
-// if config is nil the default config will be applied
+// WithConfig supplies the loaded configuration; feature flag values are read when the option is applied.
+// If config is nil, the metacharacter fix and tracked-file filtering default to on; git semantics stays off.
 func WithConfig(config configuration.Configuration) FileFilterOption {
 	return func(filter *FileFilter) error {
 		if config == nil {
-			filter.config = configuration.NewWithOpts()
+			fallback := configuration.NewWithOpts()
+			fallback.AddDefaultValue(FF_FILE_FILTER_METACHARACTER_FIX, configuration.StandardDefaultValueFunction(true))
+			fallback.AddDefaultValue(FF_GITIGNORE_RESPECT_TRACKED_FILES, configuration.StandardDefaultValueFunction(true))
+			filter.config = fallback
 			return nil
 		}
 		filter.config = config
@@ -198,7 +201,7 @@ func buildMetricKey(variant, key string) string {
 }
 
 // NewFileFilter creates a FileFilter rooted at path. Without WithConfig, FF_FILE_FILTER_METACHARACTER_FIX and
-// FF_GITIGNORE_RESPECT_TRACKED_FILES default to disabled (legacy) and FF_FILE_FILTER_GIT_SEMANTICS to disabled.
+// FF_GITIGNORE_RESPECT_TRACKED_FILES default to enabled and FF_FILE_FILTER_GIT_SEMANTICS to disabled.
 func NewFileFilter(path string, logger *zerolog.Logger, options ...FileFilterOption) *FileFilter {
 	filter := &FileFilter{
 		path:            path,

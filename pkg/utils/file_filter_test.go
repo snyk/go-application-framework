@@ -80,6 +80,60 @@ func TestFileFilter_GetAllFiles(t *testing.T) {
 	})
 }
 
+func TestFileFilter_FixFlagsDefaultOnWithoutConfig(t *testing.T) {
+	cases := []struct {
+		name   string
+		option FileFilterOption
+		flags  map[string]bool
+		want   map[string]bool
+	}{
+		{
+			name:   "no WithConfig enables both fixes and leaves git semantics off",
+			option: nil,
+			want: map[string]bool{
+				FF_FILE_FILTER_METACHARACTER_FIX:   true,
+				FF_GITIGNORE_RESPECT_TRACKED_FILES: true,
+				FF_FILE_FILTER_GIT_SEMANTICS:       false,
+			},
+		},
+		{
+			name:   "WithConfig(nil) enables both fixes and leaves git semantics off",
+			option: WithConfig(nil),
+			want: map[string]bool{
+				FF_FILE_FILTER_METACHARACTER_FIX:   true,
+				FF_GITIGNORE_RESPECT_TRACKED_FILES: true,
+				FF_FILE_FILTER_GIT_SEMANTICS:       false,
+			},
+		},
+		{
+			name:  "explicit false on a config still disables the fix",
+			flags: map[string]bool{FF_FILE_FILTER_METACHARACTER_FIX: false},
+			want: map[string]bool{
+				FF_FILE_FILTER_METACHARACTER_FIX:   false,
+				FF_GITIGNORE_RESPECT_TRACKED_FILES: false,
+				FF_FILE_FILTER_GIT_SEMANTICS:       false,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			options := []FileFilterOption{}
+			if tc.option != nil {
+				options = append(options, tc.option)
+			}
+			if tc.flags != nil {
+				options = append(options, WithConfig(newTestConfig(tc.flags)))
+			}
+			fw := NewFileFilter(t.TempDir(), &log.Logger, options...)
+
+			for key, want := range tc.want {
+				assert.Equal(t, want, fw.config.GetBool(key), key)
+			}
+		})
+	}
+}
+
 func TestFileFilter_GitSemanticsIsOffByDefault(t *testing.T) {
 	t.Run("no config leaves gitSemantics off", func(t *testing.T) {
 		fw := NewFileFilter(t.TempDir(), &log.Logger)
@@ -202,8 +256,8 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 		// create expected rules
 		expectedRules := append(
 			[]string{
-				fmt.Sprintf("%s/**/test1.ts/**", filepath.ToSlash(tempDir)), // apply ignore in subDirs
-				fmt.Sprintf("%s/**/test1.ts", filepath.ToSlash(tempDir)),    // apply ignore in curDir
+				fmt.Sprintf("%s%s/**/test1.ts/**", gitIgnoreGlobPrefix, filepath.ToSlash(tempDir)), // apply ignore in subDirs
+				fmt.Sprintf("%s%s/**/test1.ts", gitIgnoreGlobPrefix, filepath.ToSlash(tempDir)),    // apply ignore in curDir
 			},
 			fileFilter.defaultRules...,
 		)
@@ -229,8 +283,8 @@ func TestFileFilter_GetRules_gitignoreFormat(t *testing.T) {
 		// create expected rules
 		expectedRules := append(
 			[]string{
-				fmt.Sprintf("%s/**/test1.ts/**", filepath.ToSlash(tempDir)), // apply ignore in subDirs
-				fmt.Sprintf("%s/**/test1.ts", filepath.ToSlash(tempDir)),    // apply ignore in curDir
+				fmt.Sprintf("%s%s/**/test1.ts/**", gitIgnoreGlobPrefix, filepath.ToSlash(tempDir)), // apply ignore in subDirs
+				fmt.Sprintf("%s%s/**/test1.ts", gitIgnoreGlobPrefix, filepath.ToSlash(tempDir)),    // apply ignore in curDir
 			},
 			fileFilter.defaultRules...,
 		)
@@ -1773,14 +1827,14 @@ func TestFileFilter_MetacharacterFixToggle(t *testing.T) {
 			"flag on: node_modules must be excluded even though the base path has metacharacters")
 	})
 
-	t.Run("no config keeps the fix disabled", func(t *testing.T) {
+	t.Run("no config enables the fix", func(t *testing.T) {
 		base, nodeModulesFile, appFile := setup(t)
 		fileFilter := NewFileFilter(base, &log.Logger)
 
 		filtered := filterFiles(t, fileFilter)
 		assert.Contains(t, filtered, appFile, "app.js should be scanned")
-		assert.Contains(t, filtered, nodeModulesFile,
-			"without a config the fix defaults to disabled, reproducing the legacy behavior")
+		assert.NotContains(t, filtered, nodeModulesFile,
+			"without a config the fix defaults to enabled, so node_modules is excluded")
 	})
 }
 
@@ -2584,7 +2638,7 @@ func TestFileFilter_Metrics(t *testing.T) {
 				}
 				wg.Wait()
 
-				variant := recordedMetrics(t, recorder)[metricVariantLegacy]
+				variant := recordedMetrics(t, recorder)[metricVariantBothFixes]
 				// **/.git/** excludes none of newRepo's three files
 				assert.Equal(t, concurrentRuns*3, variant.ints[metricFilterInputFileCount])
 				assert.Equal(t, concurrentRuns*3, variant.ints[metricFilterOutputFileCount])
