@@ -32,10 +32,10 @@ type folderExclusions struct {
 	skippedCount    atomic.Int64
 }
 
-func (fw *FileFilter) newFolderExclusions(rules []string) *folderExclusions {
+func (fw *FileFilter) newFolderExclusions(root string, rules []string) *folderExclusions {
 	return &folderExclusions{
-		predicate:       fw.newExclusionPredicate(rules),
-		rootPrefix:      folderRootPrefix(fw.path),
+		predicate:       fw.newExclusionPredicate(root, rules),
+		rootPrefix:      folderRootPrefix(root),
 		filter:          fw,
 		legacyBehaviour: fw.legacyBehaviour(),
 		folders:         map[string]func() excludedFolder{},
