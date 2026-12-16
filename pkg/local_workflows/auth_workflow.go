@@ -233,7 +233,8 @@ func deleteMachineCredentials(configs map[string]configuration.Configuration, na
 		}
 	}
 	for name, c := range configs {
-		if !c.IsSet(auth.CONFIG_KEY_MACHINE_TOKEN) {
+		// another process holding the machine credential may have minted a token this process never read
+		if len(names) == 0 && !c.IsSet(auth.CONFIG_KEY_MACHINE_TOKEN) {
 			continue
 		}
 		err := c.UnsetWithError(ctx, auth.CONFIG_KEY_MACHINE_TOKEN)

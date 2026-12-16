@@ -536,6 +536,11 @@ type enrolledAuthEnv struct {
 // The local configuration is file-backed, so its clones re-read the file.
 func newEnrolledAuthEnv(t *testing.T, authType string) *enrolledAuthEnv {
 	t.Helper()
+	return newEnrolledAuthEnvWithMachineToken(t, authType, true)
+}
+
+func newEnrolledAuthEnvWithMachineToken(t *testing.T, authType string, machineTokenCached bool) *enrolledAuthEnv {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -567,7 +572,9 @@ func newEnrolledAuthEnv(t *testing.T, authType string) *enrolledAuthEnv {
 	}
 	for _, config := range []configuration.Configuration{env.localConfig, env.globalConfig} {
 		config.PersistInStorage(auth.CONFIG_KEY_MACHINE_TOKEN)
-		config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, `{"access_token":"machine-access-token","token_type":"Bearer","expiry":"2999-01-01T00:00:00Z"}`)
+		if machineTokenCached {
+			config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, `{"access_token":"machine-access-token","token_type":"Bearer","expiry":"2999-01-01T00:00:00Z"}`)
+		}
 	}
 	if authType == auth.AUTH_TYPE_PAT {
 		env.localConfig.Set(ConfigurationNewAuthenticationToken, "snyk_uat.12345678.abcdefg-hijklmnop.qrstuvwxyz-123456")
@@ -606,12 +613,12 @@ func (e *enrolledAuthEnv) assertCredentialKept(t *testing.T) {
 	}
 }
 
-// storedValue reads key from storage alone, ignoring any in-memory view.
-func storedValue(t *testing.T, storage configuration.Storage, key string) string {
+// storedMachineToken reads the machine token from storage alone, ignoring any in-memory view.
+func storedMachineToken(t *testing.T, storage configuration.Storage) string {
 	t.Helper()
 	fresh := configuration.NewWithOpts()
-	require.NoError(t, storage.Refresh(fresh, key))
-	return fresh.GetString(key)
+	require.NoError(t, storage.Refresh(fresh, auth.CONFIG_KEY_MACHINE_TOKEN))
+	return fresh.GetString(auth.CONFIG_KEY_MACHINE_TOKEN)
 }
 
 func Test_AuthEntryPointDI_FailedPATValidationKeepsTheMachineCredential(t *testing.T) {
@@ -702,12 +709,27 @@ func Test_AuthEntryPointDI_SuccessfulLoginDeletesTheMachineCredential(t *testing
 
 			assert.ErrorIs(t, loadStoredCredential(t, env.localStorage), machinecredential.ErrNotEnrolled, "local storage")
 			assert.ErrorIs(t, loadStoredCredential(t, env.globalStorage), machinecredential.ErrNotEnrolled, "global storage")
-			assert.Empty(t, storedValue(t, env.localStorage, auth.CONFIG_KEY_MACHINE_TOKEN), "local storage machine token")
-			assert.Empty(t, storedValue(t, env.globalStorage, auth.CONFIG_KEY_MACHINE_TOKEN), "global storage machine token")
+			assert.Empty(t, storedMachineToken(t, env.localStorage), "local storage machine token")
+			assert.Empty(t, storedMachineToken(t, env.globalStorage), "global storage machine token")
 			assert.Empty(t, env.localConfig.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "local configuration machine token")
 			assert.Empty(t, env.globalConfig.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "global configuration machine token")
 		})
 	}
+}
+
+func Test_AuthEntryPointDI_SuccessfulLoginDeletesAMachineTokenStoredByAnotherProcess(t *testing.T) {
+	env := newEnrolledAuthEnvWithMachineToken(t, auth.AUTH_TYPE_OAUTH, false)
+	mintedElsewhere := `{"access_token":"minted-elsewhere","token_type":"Bearer","expiry":"2999-01-01T00:00:00Z"}`
+	env.authenticator.EXPECT().Authenticate().DoAndReturn(func() error {
+		require.NoError(t, env.localStorage.Set(auth.CONFIG_KEY_MACHINE_TOKEN, mintedElsewhere))
+		require.NoError(t, env.globalStorage.Set(auth.CONFIG_KEY_MACHINE_TOKEN, mintedElsewhere))
+		return nil
+	})
+
+	require.NoError(t, env.run())
+
+	assert.Empty(t, storedMachineToken(t, env.localStorage), "local storage machine token")
+	assert.Empty(t, storedMachineToken(t, env.globalStorage), "global storage machine token")
 }
 
 func Test_AuthEntryPointDI_OAuthLoginRunsAsTheUserOnAnEnrolledMachine(t *testing.T) {
