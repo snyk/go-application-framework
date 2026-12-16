@@ -84,11 +84,7 @@ func newEnrollEnvWithRuntimeInfo(t *testing.T, withRuntimeInfo bool) *enrollEnv 
 }
 
 func openFileBackedConfig(opts ...configuration.Opts) configuration.Configuration {
-	config := configuration.NewWithOpts(append([]configuration.Opts{configuration.WithFiles("snyk")}, opts...)...)
-	if err := auth.RegisterActiveCredential(config); err != nil {
-		panic(err)
-	}
-	return config
+	return configuration.NewWithOpts(append([]configuration.Opts{configuration.WithFiles("snyk")}, opts...)...)
 }
 
 func (e *enrollEnv) enroll(flags map[string]string) error {

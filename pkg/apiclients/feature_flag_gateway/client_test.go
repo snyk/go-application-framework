@@ -11,7 +11,6 @@ import (
 
 	"github.com/golang/mock/gomock"
 	"github.com/google/uuid"
-	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/workflow"
 	"github.com/stretchr/testify/assert"
@@ -152,7 +151,6 @@ func Test_newClientImpl_UsesCredentialsAndHostOfTheGivenConfiguration(t *testing
 
 	// the engine knows another account and another host than the configuration the flags are resolved for
 	engineConfig := configuration.NewWithOpts()
-	require.NoError(t, auth.RegisterActiveCredential(engineConfig))
 	engineConfig.Set(configuration.API_URL, engineServer.URL)
 	engineConfig.Set(configuration.AUTHENTICATION_TOKEN, "99999999-8888-4777-8666-555555555555")
 	engine := workflow.NewWorkFlowEngine(engineConfig)

@@ -26,7 +26,6 @@ import (
 
 	"github.com/snyk/go-application-framework/internal/contributors"
 	"github.com/snyk/go-application-framework/pkg/analytics"
-	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
 	"github.com/snyk/go-application-framework/pkg/mocks"
@@ -156,7 +155,6 @@ func (env *hookEnv) addProfileWith(name string, flagOn bool, extra map[string]an
 func (env *hookEnv) newEngine(name string) workflow.Engine {
 	env.t.Helper()
 	base := configuration.NewWithOpts()
-	require.NoError(env.t, auth.RegisterActiveCredential(base))
 	base.Set(configuration.API_URL, env.defaultAPI.server.URL)
 	base.Set(configuration.ORGANIZATION, testOrg)
 	base.Set(profile.DirKey, env.dir)
