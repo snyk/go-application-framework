@@ -30,6 +30,6 @@ func DefaultUi() UserInterface {
 	return consoleui.New(
 		consoleui.WithInput(os.Stdin),
 		consoleui.WithOutput(os.Stdout),
-		consoleui.WithErrorOutput(os.Stdout),
+		consoleui.WithErrorOutput(os.Stderr),
 		consoleui.WithProgressWriter(os.Stderr))
 }
