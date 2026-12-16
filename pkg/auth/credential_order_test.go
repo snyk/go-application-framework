@@ -394,14 +394,48 @@ func Test_CreateAuthenticator_CreatedBeforeAnEnrolmentStopsSendingTheUserToken(t
 	assert.Empty(t, req.Header.Values("Authorization"), "the user token is not sent once the machine is the active credential")
 }
 
-func Test_CreateAuthenticator_WithoutTheActiveCredentialAddsNoHeader(t *testing.T) {
-	config := configuration.NewWithOpts()
-	config.Set(configuration.AUTHENTICATION_TOKEN, "api-token")
+func Test_CreateAuthenticator_WithoutTheActiveCredentialComputesItWithoutChangingTheConfiguration(t *testing.T) {
+	cases := []struct {
+		name   string
+		values func(t *testing.T, server *fakeapi.Server) map[string]any
+		check  func(t *testing.T, server *fakeapi.Server, req *http.Request, err error)
+	}{
+		{
+			name: "API token: sent",
+			values: func(*testing.T, *fakeapi.Server) map[string]any {
+				return map[string]any{configuration.AUTHENTICATION_TOKEN: "api-token"}
+			},
+			check: sendsHeader("token api-token"),
+		},
+		{
+			name: "machine credential with the OAuth flag on: machine token sent",
+			values: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
+					configuration.FF_OAUTH_AUTH_FLOW_ENABLED:              true,
+				}
+			},
+			check: sendsMachineToken,
+		},
+	}
 
-	req, err := http.NewRequest(http.MethodGet, "http://localhost/", http.NoBody)
-	require.NoError(t, err)
-	require.NoError(t, auth.CreateAuthenticator(config, http.DefaultClient).AddAuthenticationHeader(req))
-	assert.Empty(t, req.Header.Values("Authorization"))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := fakeapi.NewServer(t)
+			config := configuration.NewWithOpts()
+			config.Set(configuration.API_URL, server.URL)
+			for key, value := range tc.values(t, server) {
+				config.Set(key, value)
+			}
+
+			req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
+			require.NoError(t, err)
+			err = auth.CreateAuthenticator(config, server.Client()).AddAuthenticationHeader(req)
+			tc.check(t, server, req, err)
+			assert.Empty(t, config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL), "the configuration is not changed")
+		})
+	}
 }
 
 func Test_ActiveCredential_IgnoresAValueSetFromOutside(t *testing.T) {

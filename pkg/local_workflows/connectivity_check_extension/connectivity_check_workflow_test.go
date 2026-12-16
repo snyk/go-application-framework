@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/rs/zerolog"
-	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/local_workflows/connectivity_check_extension/connectivity"
 	"github.com/snyk/go-application-framework/pkg/networking"
@@ -86,9 +85,6 @@ func TestJSONOutputWithOrganizations(t *testing.T) {
 
 	// Create configuration with token
 	config := configuration.New()
-	if err := auth.RegisterActiveCredential(config); err != nil {
-		t.Fatal(err)
-	}
 	config.Set("insecure", true)
 	config.Set(configuration.AUTHENTICATION_TOKEN, "test-token")
 	config.Set(configuration.API_URL, server.URL)

@@ -8,7 +8,8 @@ import (
 )
 
 // CONFIG_KEY_ACTIVE_CREDENTIAL returns the CredentialKind requests are authenticated with. It is computed by
-// the default value function that RegisterActiveCredential adds, and cannot be set.
+// the default value function that RegisterActiveCredential adds, and cannot be set. Without that function the
+// key reads empty, and CreateAuthenticator computes the credential itself.
 const CONFIG_KEY_ACTIVE_CREDENTIAL = "internal_active_credential"
 
 // CredentialKind names the source of the credential requests are authenticated with.
@@ -22,8 +23,8 @@ const (
 
 var userTokenKeys = []string{configuration.AUTHENTICATION_BEARER_TOKEN, configuration.AUTHENTICATION_TOKEN, CONFIG_KEY_OAUTH_TOKEN}
 
-// RegisterActiveCredential adds the default value function of CONFIG_KEY_ACTIVE_CREDENTIAL to config.
-// Without it the key is empty, and CreateAuthenticator adds no authentication header.
+// RegisterActiveCredential adds the default value function of CONFIG_KEY_ACTIVE_CREDENTIAL to config, so the
+// key can be read and, with caching enabled, is cached until one of its inputs changes.
 func RegisterActiveCredential(config configuration.Configuration) error {
 	var errs []error
 	for _, key := range append([]string{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, configuration.FF_OAUTH_AUTH_FLOW_ENABLED}, userTokenKeys...) {
