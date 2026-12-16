@@ -102,7 +102,8 @@ func (c *Checker) DetectProxyConfig() ProxyConfig {
 
 // CheckOrganizations checks if authentication token is configured and fetches organizations
 func (c *Checker) CheckOrganizations(limit int) ([]Organization, error) {
-	if !c.checkAuthentication() {
+	// a machine token cannot list orgs
+	if c.activeCredential() != auth.CredentialKindUser {
 		return nil, nil
 	}
 
@@ -146,11 +147,11 @@ func (c *Checker) updateProgress(progressBar ui.ProgressBar, progress float64, t
 	}
 }
 
-// checkAuthentication reports whether requests are sent with a credential.
-func (c *Checker) checkAuthentication() bool {
+// activeCredential returns the credential requests are sent with.
+func (c *Checker) activeCredential() auth.CredentialKind {
 	kind := auth.CurrentCredential(c.config)
 	c.logger.Info().Msgf("Active credential: %s", kind)
-	return kind != auth.CredentialKindNone
+	return kind
 }
 
 // CheckConnectivity performs connectivity checks to all Snyk endpoints
@@ -193,10 +194,11 @@ func (c *Checker) CheckConnectivity() (*ConnectivityCheckResult, error) {
 	c.updateProgress(progressBar, currentStep/totalSteps, "Checking authentication...")
 	currentStep++
 
-	result.TokenPresent = c.checkAuthentication()
+	kind := c.activeCredential()
+	result.TokenPresent = kind != auth.CredentialKindNone
 
-	// Step 4: Check organizations (if authenticated)
-	if result.TokenPresent {
+	// Step 4: Check organizations (if authenticated as a user)
+	if kind == auth.CredentialKindUser {
 		c.updateProgress(progressBar, currentStep/totalSteps, "Fetching organizations...")
 
 		// Get the organization limit from configuration, default to 100

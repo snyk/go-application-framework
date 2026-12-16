@@ -958,12 +958,12 @@ func TestCheckConnectivityReportsATokenOnAnEnrolledMachine(t *testing.T) {
 	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
 	config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, `{"client_id":"c","private_key_pem":"k"}`)
 	mockNA.EXPECT().GetUnauthorizedHttpClient().Return(server.Client()).AnyTimes()
-	mockApiClient.EXPECT().GetOrganizations(gomock.Any(), 100).Return(createTestOrgResponse(), nil)
-	mockApiClient.EXPECT().GetDefaultOrgId(gomock.Any()).Return("org-1", nil)
+	// no org expectations: the API answers a machine token's org listing with a 500
 
 	result, err := NewCheckerWithApiClient(mockNA, &logger, config, mockApiClient).CheckConnectivity()
 
 	require.NoError(t, err)
 	assert.True(t, result.TokenPresent, "the machine credential authenticates")
-	verifyOrganizations(t, result.Organizations, 2, true)
+	assert.Empty(t, result.Organizations)
+	assert.NoError(t, result.OrgCheckError)
 }
