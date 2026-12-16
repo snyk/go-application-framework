@@ -51,6 +51,9 @@ const (
 	//nolint:gosec // not a token value, but a configuration key
 	CONFIG_KEY_ALLOWED_HOSTS        = "INTERNAL_OAUTH_ALLOWED_HOST_DOMAINS"
 	CONFIG_KEY_OAUTH_TOKEN   string = "INTERNAL_OAUTH_TOKEN_STORAGE"
+	// CONFIG_KEY_MACHINE_TOKEN holds the token minted from a client assertion, so it is never read as a user token.
+	//nolint:gosec // not a token value, but a configuration key
+	CONFIG_KEY_MACHINE_TOKEN string = "INTERNAL_MACHINE_TOKEN_STORAGE"
 	OAUTH_CLIENT_ID          string = "b56d4c2e-b9e1-4d27-8773-ad47eafb0956"
 	CALLBACK_HOSTNAME        string = "127.0.0.1"
 	CALLBACK_PATH            string = "/authorization-code/callback"
@@ -81,6 +84,7 @@ type oAuth2Authenticator struct {
 	config          configuration.Configuration
 	oauthConfig     *oauth2.Config
 	token           *oauth2.Token
+	tokenKey        string
 	headless        bool
 	grantType       GrantType
 	logger          *zerolog.Logger
@@ -216,9 +220,14 @@ func randIndex(limit int) (int, error) {
 	return int(n.Int64()), nil
 }
 
-// GetOAuthToken extracts an oauth2.Token from the given configuration instance if available
+// GetOAuthToken extracts the user's oauth2.Token from the given configuration instance if available
 func GetOAuthToken(config configuration.Configuration) (*oauth2.Token, error) {
-	oauthTokenString := config.GetString(CONFIG_KEY_OAUTH_TOKEN)
+	return GetOAuthTokenFromKey(config, CONFIG_KEY_OAUTH_TOKEN)
+}
+
+// GetOAuthTokenFromKey returns the oauth2.Token stored under key, or nil if none is stored.
+func GetOAuthTokenFromKey(config configuration.Configuration, key string) (*oauth2.Token, error) {
+	oauthTokenString := config.GetString(key)
 	if len(oauthTokenString) > 0 {
 		token := &oauth2.Token{}
 		err := json.Unmarshal([]byte(oauthTokenString), token)
@@ -272,9 +281,6 @@ func NewOAuth2AuthenticatorWithOpts(config configuration.Configuration, opts ...
 
 	o.logger = &nopLogger
 	o.config = config
-	//nolint:errcheck // breaking api change needed to fix this
-	o.token, _ = GetOAuthToken(config)
-	config.PersistInStorage(CONFIG_KEY_OAUTH_TOKEN)
 
 	// set defaults
 	o.httpClient = http.DefaultClient
@@ -294,6 +300,15 @@ func NewOAuth2AuthenticatorWithOpts(config configuration.Configuration, opts ...
 	for _, opt := range opts {
 		opt(o)
 	}
+
+	// only the options tell whether tokens are minted from a client assertion
+	o.tokenKey = CONFIG_KEY_OAUTH_TOKEN
+	if o.assertionProvider != nil {
+		o.tokenKey = CONFIG_KEY_MACHINE_TOKEN
+	}
+	//nolint:errcheck // breaking api change needed to fix this
+	o.token, _ = GetOAuthTokenFromKey(config, o.tokenKey)
+	config.PersistInStorage(o.tokenKey)
 
 	o.oauthConfig = o.getOAuthConfiguration()
 	return o
@@ -327,7 +342,7 @@ func (o *oAuth2Authenticator) persistToken(token *oauth2.Token) error {
 	if err != nil {
 		return err
 	}
-	o.config.Set(CONFIG_KEY_OAUTH_TOKEN, string(tokenstring))
+	o.config.Set(o.tokenKey, string(tokenstring))
 	o.token = token
 	return nil
 }
@@ -646,7 +661,7 @@ func (o *oAuth2Authenticator) addAuthenticationHeader(request *http.Request) err
 		}
 
 		// check if the token in the config is invalid as well
-		token, err := GetOAuthToken(o.config)
+		token, err := GetOAuthTokenFromKey(o.config, o.tokenKey)
 		if err != nil {
 			return err
 		}
@@ -706,10 +721,10 @@ func (o *oAuth2Authenticator) syncTokenRefresh(ctx context.Context) (func(), err
 		//
 		// To avoid this, unconditionally refresh the configuation from its
 		// storage and re-parse the oauth token stored within.
-		if err = storage.Refresh(o.config, CONFIG_KEY_OAUTH_TOKEN); err != nil && !(o.assertionProvider != nil && errors.Is(err, fs.ErrNotExist)) {
+		if err = storage.Refresh(o.config, o.tokenKey); err != nil && !(o.assertionProvider != nil && errors.Is(err, fs.ErrNotExist)) {
 			return cleanup, err
 		}
-		o.token, err = GetOAuthToken(o.config)
+		o.token, err = GetOAuthTokenFromKey(o.config, o.tokenKey)
 		if err != nil {
 			return cleanup, err
 		}

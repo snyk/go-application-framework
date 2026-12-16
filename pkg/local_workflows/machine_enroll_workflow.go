@@ -105,8 +105,8 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 			return nil, err
 		}
 	}
-	if err = forgetUserToken(invocationCtx.Context(), storeTimeout, invocationCtx.GetEnhancedLogger(), config, engineConfig); err != nil {
-		return nil, fmt.Errorf("enrolled as client %s, but the token stored by `snyk auth` could not be removed and will be used instead of the machine credential; remove the stored token instead of enrolling again: %w", credential.ClientID, err)
+	if err = forgetStoredTokens(invocationCtx.Context(), storeTimeout, invocationCtx.GetEnhancedLogger(), config, engineConfig); err != nil {
+		return nil, fmt.Errorf("enrolled as client %s, but a stored token could not be removed; the machine credential is used, but remove the stored token instead of enrolling again: %w", credential.ClientID, err)
 	}
 	return enrollmentData(enrollment, config.GetBool(jsonFlag))
 }
@@ -165,14 +165,14 @@ func storeEnrollment(ctx context.Context, timeout time.Duration, config configur
 // alternative key, so it is removed on its own.
 const legacyTokenKey = "api"
 
-// forgetUserToken removes every login stored by `snyk auth` from the storage and from both in-memory
-// views, so the enrolled machine authenticates as itself from now on. Authenticators constructed before
-// this keep their token object until they refresh it.
-func forgetUserToken(ctx context.Context, timeout time.Duration, logger *zerolog.Logger, config, engineConfig configuration.Configuration) error {
+// forgetStoredTokens removes every login stored by `snyk auth`, and the previous client's machine token, from
+// the storage and from both in-memory views, so the enrolled machine authenticates as the new client from now
+// on. Authenticators constructed before this keep their token object until they refresh it.
+func forgetStoredTokens(ctx context.Context, timeout time.Duration, logger *zerolog.Logger, config, engineConfig configuration.Configuration) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	for _, c := range []configuration.Configuration{config, engineConfig} {
-		for _, key := range []string{auth.CONFIG_KEY_OAUTH_TOKEN, configuration.AUTHENTICATION_TOKEN, legacyTokenKey} {
+		for _, key := range []string{auth.CONFIG_KEY_OAUTH_TOKEN, configuration.AUTHENTICATION_TOKEN, legacyTokenKey, auth.CONFIG_KEY_MACHINE_TOKEN} {
 			err := c.UnsetWithError(ctx, key)
 			switch {
 			case errors.Is(err, configuration.ErrNoStorage):
@@ -182,7 +182,7 @@ func forgetUserToken(ctx context.Context, timeout time.Duration, logger *zerolog
 			}
 		}
 	}
-	logger.Debug().Msg("removed the user tokens stored by `snyk auth`, if there were any")
+	logger.Debug().Msg("removed the tokens stored before enrolling, if there were any")
 	return nil
 }
 

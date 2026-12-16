@@ -102,20 +102,7 @@ func (c *Checker) DetectProxyConfig() ProxyConfig {
 
 // CheckOrganizations checks if authentication token is configured and fetches organizations
 func (c *Checker) CheckOrganizations(limit int) ([]Organization, error) {
-	// Check if token is available
-	token := c.config.GetString(configuration.AUTHENTICATION_TOKEN)
-	if token == "" {
-		token = c.config.GetString(configuration.AUTHENTICATION_BEARER_TOKEN)
-	}
-	if token == "" {
-		oauthToken, err := auth.GetOAuthToken(c.config)
-		if err == nil && oauthToken != nil {
-			token = oauthToken.AccessToken
-		}
-	}
-
-	// If no token, return nil (no organizations to fetch)
-	if token == "" {
+	if !c.checkAuthentication() {
 		return nil, nil
 	}
 
@@ -159,27 +146,11 @@ func (c *Checker) updateProgress(progressBar ui.ProgressBar, progress float64, t
 	}
 }
 
-// checkAuthentication checks for available authentication tokens
-func (c *Checker) checkAuthentication() string {
-	token := c.config.GetString(configuration.AUTHENTICATION_TOKEN)
-	if token != "" {
-		c.logger.Info().Msg("API Token found")
-		return token
-	}
-
-	token = c.config.GetString(configuration.AUTHENTICATION_BEARER_TOKEN)
-	if token != "" {
-		c.logger.Info().Msg("Bearer Token found")
-		return token
-	}
-
-	oauthToken, err := auth.GetOAuthToken(c.config)
-	if err == nil && oauthToken != nil && oauthToken.AccessToken != "" {
-		c.logger.Info().Msg("OAuth Token found")
-		return oauthToken.AccessToken
-	}
-
-	return ""
+// checkAuthentication reports whether requests are sent with a credential.
+func (c *Checker) checkAuthentication() bool {
+	kind := auth.CurrentCredential(c.config)
+	c.logger.Info().Msgf("Active credential: %s", kind)
+	return kind != auth.CredentialKindNone
 }
 
 // CheckConnectivity performs connectivity checks to all Snyk endpoints
@@ -222,8 +193,7 @@ func (c *Checker) CheckConnectivity() (*ConnectivityCheckResult, error) {
 	c.updateProgress(progressBar, currentStep/totalSteps, "Checking authentication...")
 	currentStep++
 
-	token := c.checkAuthentication()
-	result.TokenPresent = token != ""
+	result.TokenPresent = c.checkAuthentication()
 
 	// Step 4: Check organizations (if authenticated)
 	if result.TokenPresent {

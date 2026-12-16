@@ -31,16 +31,21 @@ func RegisterActiveCredential(config configuration.Configuration) error {
 	for _, key := range append([]string{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, configuration.FF_OAUTH_AUTH_FLOW_ENABLED}, userTokenKeys...) {
 		errs = append(errs, config.AddKeyDependency(CONFIG_KEY_ACTIVE_CREDENTIAL, key))
 	}
-	config.AddDefaultValue(CONFIG_KEY_ACTIVE_CREDENTIAL, func(c configuration.Configuration, _ any) (any, error) {
-		return string(activeCredential(c)), nil
-	})
+	config.AddDefaultValue(CONFIG_KEY_ACTIVE_CREDENTIAL, ActiveCredentialDefault)
 	return errors.Join(errs...)
+}
+
+// ActiveCredentialDefault is the default value function of CONFIG_KEY_ACTIVE_CREDENTIAL. It puts the computed
+// choice back after an override, without adding key dependencies again.
+func ActiveCredentialDefault(config configuration.Configuration, _ any) (any, error) {
+	return string(activeCredential(config)), nil
 }
 
 // activeCredential decides by presence only, so a broken or expired credential fails instead of handing over.
 func activeCredential(config configuration.Configuration) CredentialKind {
 	// the CLI turns the flag off for SNYK_TOKEN and SNYK_OAUTH_TOKEN, so an env token wins over the machine.
-	// the machine wins a tie with a user token: its cached token is stored under CONFIG_KEY_OAUTH_TOKEN
+	// the machine wins a tie with a user token. Login and enrolment replace each other, so both are stored only
+	// during a login, after a cleanup that failed, or in a hand-edited file.
 	oauthEnabled := config.GetBool(configuration.FF_OAUTH_AUTH_FLOW_ENABLED)
 	if oauthEnabled && config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE) != "" {
 		return CredentialKindMachine
@@ -55,4 +60,17 @@ func activeCredential(config configuration.Configuration) CredentialKind {
 		}
 	}
 	return CredentialKindNone
+}
+
+// ActiveOAuthTokenKey returns the key that holds the OAuth token of the active credential.
+func ActiveOAuthTokenKey(config configuration.Configuration) string {
+	if CurrentCredential(config) != CredentialKindMachine {
+		return CONFIG_KEY_OAUTH_TOKEN
+	}
+	// shortcut: machines enrolled before the machine token had its own key cached it under the OAuth key.
+	// Remove once enrolled machines have minted again.
+	if config.GetString(CONFIG_KEY_MACHINE_TOKEN) == "" {
+		return CONFIG_KEY_OAUTH_TOKEN
+	}
+	return CONFIG_KEY_MACHINE_TOKEN
 }

@@ -216,9 +216,14 @@ func storedMachineCredentials(configs map[string]configuration.Configuration) ([
 	return names, nil
 }
 
+// deleteMachineCredentials removes, after a successful login, the machine token from every configuration and
+// the machine credential from the configurations in names.
 func deleteMachineCredentials(configs map[string]configuration.Configuration, names []string, loggedIn bool) error {
 	if !loggedIn {
 		return nil
+	}
+	for _, c := range configs {
+		c.Unset(auth.CONFIG_KEY_MACHINE_TOKEN)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), clearCredentialTimeout)
 	defer cancel()
@@ -276,6 +281,13 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 		headless := config.GetBool(headlessFlag)
 		logger.Printf("Headless: %v", headless)
 
+		// the login page and token endpoint follow the configured region, not the machine token's. The
+		// authenticator was built on config, so the override cannot go on a clone.
+		useUserCredential(config)
+		defer func() {
+			config.AddDefaultValue(auth.CONFIG_KEY_ACTIVE_CREDENTIAL, auth.ActiveCredentialDefault)
+			config.ClearCache()
+		}()
 		err = authenticator.Authenticate()
 		if err != nil {
 			return err
@@ -337,8 +349,6 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 }
 
 // useUserCredential makes config and its later clones authenticate with the user token, whatever else is stored.
-// The caller must clear auth.CONFIG_KEY_OAUTH_TOKEN first: an enrolled machine caches its access token there, and
-// the OAuth authenticator would send it instead of the user token.
 func useUserCredential(config configuration.Configuration) {
 	config.AddDefaultValue(auth.CONFIG_KEY_ACTIVE_CREDENTIAL, func(configuration.Configuration, any) (any, error) {
 		return string(auth.CredentialKindUser), nil
@@ -387,7 +397,7 @@ func authenticateWithPrivateKey(invocationCtx workflow.InvocationContext, logger
 	if err = checkPrivateKeyStorage(invocationCtx.Context(), config); err != nil {
 		return err
 	}
-	token, err := mintToken(invocationCtx.GetNetworkAccess().GetUnauthorizedHttpClient(), apiURLWithoutUserLogin(config), credential)
+	token, err := mintToken(invocationCtx.GetNetworkAccess().GetUnauthorizedHttpClient(), apiURLWithoutStoredTokens(config), credential)
 	if err != nil {
 		return err
 	}
@@ -403,21 +413,22 @@ func authenticateWithPrivateKey(invocationCtx workflow.InvocationContext, logger
 	}
 	clearUserTokens(logger, config, globalConfig)
 	// Later processes derive the API URL from this token's audience.
-	config.PersistInStorage(auth.CONFIG_KEY_OAUTH_TOKEN)
-	config.Set(auth.CONFIG_KEY_OAUTH_TOKEN, token)
-	globalConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, token)
+	config.PersistInStorage(auth.CONFIG_KEY_MACHINE_TOKEN)
+	config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, token)
+	globalConfig.Set(auth.CONFIG_KEY_MACHINE_TOKEN, token)
 	if err = invocationCtx.GetUserInterface().Output(auth.AUTHENTICATED_MESSAGE); err != nil {
 		logger.Debug().Err(err).Msg("Failed to output authenticated message")
 	}
 	return nil
 }
 
-// apiURLWithoutUserLogin hides the stored user tokens, whose region would win over the configured API
-// URL, on a clone: a clone does not inherit the persisted keys, so its Sets never reach the storage.
-func apiURLWithoutUserLogin(config configuration.Configuration) string {
+// apiURLWithoutStoredTokens hides the stored user and machine tokens, whose region would win over the
+// configured API URL, on a clone: a clone does not inherit the persisted keys, so its Sets never reach the storage.
+func apiURLWithoutStoredTokens(config configuration.Configuration) string {
 	urlConfig := config.Clone()
 	urlConfig.Set(configuration.AUTHENTICATION_TOKEN, "")
 	urlConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, "")
+	urlConfig.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "")
 	return urlConfig.GetString(configuration.API_URL)
 }
 
@@ -442,5 +453,5 @@ func mintToken(httpClient *http.Client, apiURL string, credential machinecredent
 	if err := authenticator.Authenticate(); err != nil {
 		return "", fmt.Errorf("failed authenticating as client %s, so nothing was stored: %w", identity.ClientID, err)
 	}
-	return mintConfig.GetString(auth.CONFIG_KEY_OAUTH_TOKEN), nil
+	return mintConfig.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), nil
 }

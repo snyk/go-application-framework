@@ -724,6 +724,25 @@ func Test_machineEnroll_removesTheStoredUserToken(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func Test_machineEnroll_removesThePreviousMachineToken(t *testing.T) {
+	env := newEnrollEnv(t)
+	env.enrollMachine(t)
+	res, err := env.whoami(t, "")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, res.StatusCode)
+	require.Contains(t, env.storedValues(t), auth.CONFIG_KEY_MACHINE_TOKEN, "the first client's token is cached")
+	invokeConfig := env.config.Clone()
+	invokeConfig.Set(flagDeviceToken, env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-2")))
+
+	_, err = env.engine.InvokeWithConfig(WORKFLOWID_MACHINE_ENROLL, invokeConfig)
+
+	require.NoError(t, err)
+	assert.NotContains(t, env.storedValues(t), auth.CONFIG_KEY_MACHINE_TOKEN)
+	for name, config := range map[string]configuration.Configuration{"workflow": invokeConfig, "engine": env.config} {
+		assert.Empty(t, config.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "%s configuration", name)
+	}
+}
+
 func Test_machineEnroll_removesTheStoredAPIToken(t *testing.T) {
 	env := newEnrollEnv(t)
 	// as the CLI stores an API token: in memory under snyk_token, in the file under its stored form
@@ -774,7 +793,8 @@ func Test_machineEnroll_failedUserTokenRemovalNamesTheClient(t *testing.T) {
 
 	require.ErrorIs(t, err, errDiskFull)
 	assert.Nil(t, output)
-	assert.Contains(t, err.Error(), "enrolled as client client-1, but the token stored by `snyk auth` could not be removed")
+	assert.Contains(t, err.Error(), "enrolled as client client-1, but a stored token could not be removed")
+	assert.Contains(t, err.Error(), "the machine credential is used")
 	assert.Contains(t, err.Error(), "instead of enrolling again")
 	assert.NotContains(t, err.Error(), "private_key_pem")
 	_, err = machinecredential.Load(env.engine.GetConfiguration())
@@ -795,13 +815,13 @@ func (e *enrollEnv) expireStoredAccessToken(t *testing.T) {
 	var values map[string]any
 	require.NoError(t, json.Unmarshal(content, &values))
 	var token map[string]any
-	tokenJSON, ok := values[auth.CONFIG_KEY_OAUTH_TOKEN].(string)
-	require.True(t, ok, "stored oauth token is not a string")
+	tokenJSON, ok := values[auth.CONFIG_KEY_MACHINE_TOKEN].(string)
+	require.True(t, ok, "stored machine token is not a string")
 	require.NoError(t, json.Unmarshal([]byte(tokenJSON), &token))
 	token["expiry"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
 	expired, err := json.Marshal(token)
 	require.NoError(t, err)
-	values[auth.CONFIG_KEY_OAUTH_TOKEN] = string(expired)
+	values[auth.CONFIG_KEY_MACHINE_TOKEN] = string(expired)
 	content, err = json.Marshal(values)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, content, 0o600))
@@ -982,6 +1002,7 @@ func (e *enrollEnv) whoami(t *testing.T, authorization string) (*http.Response, 
 // switchEnvironment changes the API URL and drops the cached access token, as `snyk config environment` does.
 func (e *enrollEnv) switchEnvironment(apiURL string) {
 	e.config.Unset(auth.CONFIG_KEY_OAUTH_TOKEN)
+	e.config.Unset(auth.CONFIG_KEY_MACHINE_TOKEN)
 	e.config.PersistInStorage(configuration.API_URL)
 	e.config.Set(configuration.API_URL, apiURL)
 }

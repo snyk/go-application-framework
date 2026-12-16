@@ -549,8 +549,10 @@ func newEnrolledAuthEnv(t *testing.T, authType string) *enrolledAuthEnv {
 		// a host default that ignores Set, like the CLI's, under which the enrolled machine is the active credential
 		config.AddDefaultValue(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, func(configuration.Configuration, any) (any, error) { return true, nil })
 	}
-	// the enrolled machine's cached access token sits under the user OAuth token key
-	env.localConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, `{"access_token":"machine-access-token","token_type":"Bearer","expiry":"2999-01-01T00:00:00Z"}`)
+	for _, config := range []configuration.Configuration{env.localConfig, env.globalConfig} {
+		config.PersistInStorage(auth.CONFIG_KEY_MACHINE_TOKEN)
+		config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, `{"access_token":"machine-access-token","token_type":"Bearer","expiry":"2999-01-01T00:00:00Z"}`)
+	}
 	if authType == auth.AUTH_TYPE_PAT {
 		env.localConfig.Set(ConfigurationNewAuthenticationToken, "snyk_uat.12345678.abcdefg-hijklmnop.qrstuvwxyz-123456")
 	}
@@ -584,7 +586,16 @@ func (e *enrolledAuthEnv) assertCredentialKept(t *testing.T) {
 		_, err := machinecredential.Load(config)
 		assert.NoError(t, err, "%s configuration still holds the machine credential", name)
 		assert.Equal(t, string(auth.CredentialKindMachine), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL), "%s configuration still authenticates as the machine", name)
+		assert.NotEmpty(t, config.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "%s configuration keeps the machine token", name)
 	}
+}
+
+// storedValue reads key from storage alone, ignoring any in-memory view.
+func storedValue(t *testing.T, storage configuration.Storage, key string) string {
+	t.Helper()
+	fresh := configuration.NewWithOpts()
+	require.NoError(t, storage.Refresh(fresh, key))
+	return fresh.GetString(key)
 }
 
 func Test_AuthEntryPointDI_FailedPATValidationKeepsTheMachineCredential(t *testing.T) {
@@ -675,8 +686,22 @@ func Test_AuthEntryPointDI_SuccessfulLoginDeletesTheMachineCredential(t *testing
 
 			assert.ErrorIs(t, loadStoredCredential(t, env.localStorage), machinecredential.ErrNotEnrolled, "local storage")
 			assert.ErrorIs(t, loadStoredCredential(t, env.globalStorage), machinecredential.ErrNotEnrolled, "global storage")
+			assert.Empty(t, storedValue(t, env.localStorage, auth.CONFIG_KEY_MACHINE_TOKEN), "local storage machine token")
+			assert.Empty(t, storedValue(t, env.globalStorage, auth.CONFIG_KEY_MACHINE_TOKEN), "global storage machine token")
+			assert.Empty(t, env.localConfig.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "local configuration machine token")
+			assert.Empty(t, env.globalConfig.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "global configuration machine token")
 		})
 	}
+}
+
+func Test_AuthEntryPointDI_OAuthLoginOnAnEnrolledMachineUsesTheRegionOfTheUserLogin(t *testing.T) {
+	env := newEnrolledAuthEnv(t, auth.AUTH_TYPE_OAUTH)
+	env.authenticator.EXPECT().Authenticate().DoAndReturn(func() error {
+		assert.Equal(t, auth.CONFIG_KEY_OAUTH_TOKEN, auth.ActiveOAuthTokenKey(env.localConfig), "the API URL does not come from the machine token")
+		return nil
+	})
+
+	require.NoError(t, env.run())
 }
 
 func Test_AuthEntryPointDI_UnusableCredentialStorageStopsBeforeTheLogin(t *testing.T) {

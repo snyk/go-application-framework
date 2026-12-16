@@ -37,6 +37,8 @@ import (
 
 	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/constants"
+	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/internal/mocks"
 	"github.com/snyk/go-application-framework/pkg/analytics"
 	v20241015 "github.com/snyk/go-application-framework/pkg/apiclients/feature_flag_gateway/2024-10-15"
@@ -2322,4 +2324,58 @@ func Test_defaultFuncOrganization_CachedClonesReResolveWithTheirOwnToken(t *test
 	clonedConfig.Set(configuration.AUTHENTICATION_BEARER_TOKEN, tokenB)
 
 	assert.Equal(t, orgB, clonedConfig.GetString(configuration.ORGANIZATION))
+}
+
+func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredential(t *testing.T) {
+	const machineRegion, userRegion = "https://api.eu.snyk.io", "https://api.au.snyk.io"
+	key, err := machineenrollment.GenerateKey()
+	require.NoError(t, err)
+	scratch := configuration.NewWithOpts()
+	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "client-1", Key: key}))
+	machineCredential := scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+
+	tests := []struct {
+		name   string
+		values map[string]string
+		want   string
+	}{
+		{
+			name: "machine: the region of the machine token",
+			values: map[string]string{
+				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
+				auth.CONFIG_KEY_MACHINE_TOKEN:                         createOAuthTokenWithAudience(t, machineRegion),
+				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithAudience(t, userRegion),
+			},
+			want: machineRegion,
+		},
+		{
+			name: "user: the region of the user token, not of a machine token left behind",
+			values: map[string]string{
+				auth.CONFIG_KEY_MACHINE_TOKEN: createOAuthTokenWithAudience(t, machineRegion),
+				auth.CONFIG_KEY_OAUTH_TOKEN:   createOAuthTokenWithAudience(t, userRegion),
+			},
+			want: userRegion,
+		},
+		{
+			name: "machine enrolled before the upgrade: the region of its token under the OAuth key",
+			values: map[string]string{
+				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
+				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithAudience(t, machineRegion),
+			},
+			want: machineRegion,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := configuration.NewWithOpts()
+			CreateAppEngineWithOptions(WithConfiguration(config))
+			config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+			for key, value := range tt.values {
+				config.Set(key, value)
+			}
+
+			assert.Equal(t, tt.want, config.GetString(configuration.API_URL))
+		})
+	}
 }
