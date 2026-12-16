@@ -7,9 +7,10 @@ import (
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
-// CONFIG_KEY_ACTIVE_CREDENTIAL returns the CredentialKind requests are authenticated with. It is computed by
-// the default value function that RegisterActiveCredential adds, and cannot be set. Without that function the
-// key reads empty, and CreateAuthenticator computes the credential itself.
+// CONFIG_KEY_ACTIVE_CREDENTIAL returns the CredentialKind requests are authenticated with. On a configuration
+// registered with RegisterActiveCredential it is always computed and outside values are ignored. On an
+// unregistered configuration CreateAuthenticator honors an outside value that names a known CredentialKind,
+// and computes the credential itself for any other value.
 const CONFIG_KEY_ACTIVE_CREDENTIAL = "internal_active_credential"
 
 // CredentialKind names the source of the credential requests are authenticated with.

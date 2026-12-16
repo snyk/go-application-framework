@@ -134,10 +134,21 @@ func Test_CreateAuthenticator_CorruptStoredMachineCredential_IsAMachineAuthentic
 	assert.ErrorAs(t, err, &machineErr)
 }
 
+func Test_CreateAuthenticator_UnregisteredConfigWithAnUnknownActiveCredential_SendsTheApiToken(t *testing.T) {
+	config := configuration.NewWithOpts()
+	config.Set(CONFIG_KEY_ACTIVE_CREDENTIAL, "foo")
+	config.Set(configuration.AUTHENTICATION_TOKEN, "api-token")
+
+	req := newRequestForHeaders(t)
+	require.NoError(t, CreateAuthenticator(config, http.DefaultClient).AddAuthenticationHeader(req))
+
+	assert.Equal(t, "token api-token", req.Header.Get("Authorization"))
+}
+
 func Test_StoredClientCredential_ReturnsTheClientIDAndTheKeyAsPEM(t *testing.T) {
 	key, err := machineenrollment.GenerateKey()
 	require.NoError(t, err)
-	config := newActiveCredentialConfig(t)
+	config := configuration.NewWithOpts()
 	require.NoError(t, machinecredential.Publish(config, machinecredential.Credential{ClientID: "client-1", Key: key}))
 
 	clientID, keyPEM, err := StoredClientCredential(config)
