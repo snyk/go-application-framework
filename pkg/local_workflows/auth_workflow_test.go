@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/rs/zerolog"
@@ -727,4 +728,19 @@ func Test_AuthEntryPointDI_UnusableCredentialStorageStopsBeforeTheLogin(t *testi
 			})
 		}
 	}
+}
+
+func Test_useUserCredential_OverridesACachedMachineCredentialOnTheConfigAndItsLaterClones(t *testing.T) {
+	parent := configuration.NewWithOpts(configuration.WithCachingEnabled(time.Hour))
+	require.NoError(t, auth.RegisterActiveCredential(parent))
+	parent.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	parent.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, `{"client_id":"c","private_key_pem":"k"}`)
+	child := parent.Clone()
+	require.Equal(t, string(auth.CredentialKindMachine), child.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL), "cached before the override")
+
+	useUserCredential(child)
+
+	assert.Equal(t, string(auth.CredentialKindUser), child.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+	assert.Equal(t, string(auth.CredentialKindUser), child.Clone().GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+	assert.Equal(t, string(auth.CredentialKindMachine), parent.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
 }

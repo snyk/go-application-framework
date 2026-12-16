@@ -299,7 +299,7 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 		// we don't want to use the cache here, so this is a workaround
 		whoamiConfig.Set(configuration.FLAG_EXPERIMENTAL, true)
 		whoamiConfig.Set(configuration.AUTHENTICATION_TOKEN, pat)
-		auth.UseUserCredential(whoamiConfig)
+		useUserCredential(whoamiConfig)
 		_, whoamiErr := engine.InvokeWithConfig(workflow.NewWorkflowIdentifier("whoami"), whoamiConfig)
 		if whoamiErr != nil {
 			// reset config file
@@ -324,7 +324,7 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 		legacyConfig.Set(configuration.RAW_CMD_ARGS, os.Args[1:])
 		legacyConfig.Set(configuration.WORKFLOW_USE_STDIO, true)
 		legacyConfig.Set(configuration.AUTHENTICATION_TOKEN, "") // clear token to avoid using it during authentication
-		auth.UseUserCredential(legacyConfig)
+		useUserCredential(legacyConfig)
 
 		_, legacyCLIError := engine.InvokeWithConfig(workflow.NewWorkflowIdentifier("legacycli"), legacyConfig)
 		if legacyCLIError != nil {
@@ -334,6 +334,16 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 	}
 
 	return err
+}
+
+// useUserCredential makes config and its later clones authenticate with the user token, whatever else is stored.
+// The caller must clear auth.CONFIG_KEY_OAUTH_TOKEN first: an enrolled machine caches its access token there, and
+// the OAuth authenticator would send it instead of the user token.
+func useUserCredential(config configuration.Configuration) {
+	config.AddDefaultValue(auth.CONFIG_KEY_ACTIVE_CREDENTIAL, func(configuration.Configuration, any) (any, error) {
+		return string(auth.CredentialKindUser), nil
+	})
+	config.ClearCache()
 }
 
 func clearUserTokens(logger *zerolog.Logger, config, globalConfig configuration.Configuration) {
