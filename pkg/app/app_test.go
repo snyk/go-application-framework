@@ -2367,10 +2367,11 @@ func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredential(t *t
 			want: userRegion,
 		},
 		{
-			name: "machine enrolled before the upgrade: the region of its token under the OAuth key",
+			name: "machine enrolled before the upgrade: the configured region, not the token under the OAuth key",
 			values: map[string]string{
+				configuration.API_URL: machineRegion,
 				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
-				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithAudience(t, machineRegion),
+				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithAudience(t, userRegion),
 			},
 			want: machineRegion,
 		},

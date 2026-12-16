@@ -247,6 +247,19 @@ func Test_CredentialOrder(t *testing.T) {
 			check:    sendsHeader("Bearer cached-machine"),
 		},
 		{
+			name: "enrolled before the machine token had its own key: a fresh machine token is minted, not the old one sent",
+			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
+					auth.CONFIG_KEY_OAUTH_TOKEN:                           oauthTokenValue(t, "machine-cached-before-upgrade", valid),
+				}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check:    sendsMachineToken,
+		},
+		{
 			name: "machine token without a machine credential: nothing is active and no header is sent",
 			stored: func(t *testing.T, _ *fakeapi.Server) map[string]any {
 				t.Helper()

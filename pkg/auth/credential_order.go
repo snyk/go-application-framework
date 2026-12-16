@@ -60,13 +60,8 @@ func activeCredential(config configuration.Configuration) CredentialKind {
 
 // ActiveOAuthTokenKey returns the key that holds the OAuth token of the active credential.
 func ActiveOAuthTokenKey(config configuration.Configuration) string {
-	if CurrentCredential(config) != CredentialKindMachine {
-		return CONFIG_KEY_OAUTH_TOKEN
+	if CurrentCredential(config) == CredentialKindMachine {
+		return CONFIG_KEY_MACHINE_TOKEN
 	}
-	// shortcut: machines enrolled before the machine token had its own key cached it under the OAuth key.
-	// Remove once enrolled machines have minted again.
-	if config.GetString(CONFIG_KEY_MACHINE_TOKEN) == "" {
-		return CONFIG_KEY_OAUTH_TOKEN
-	}
-	return CONFIG_KEY_MACHINE_TOKEN
+	return CONFIG_KEY_OAUTH_TOKEN
 }
