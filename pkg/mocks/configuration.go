@@ -5,6 +5,7 @@
 package mocks
 
 import (
+	context "context"
 	url "net/url"
 	reflect "reflect"
 	time "time"
@@ -537,6 +538,20 @@ func (mr *MockConfigurationMockRecorder) SetSupportedEnvVars(envVars ...interfac
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetSupportedEnvVars", reflect.TypeOf((*MockConfiguration)(nil).SetSupportedEnvVars), envVars...)
 }
 
+// SetWithError mocks base method.
+func (m *MockConfiguration) SetWithError(ctx context.Context, key string, value interface{}) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetWithError", ctx, key, value)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetWithError indicates an expected call of SetWithError.
+func (mr *MockConfigurationMockRecorder) SetWithError(ctx, key, value interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetWithError", reflect.TypeOf((*MockConfiguration)(nil).SetWithError), ctx, key, value)
+}
+
 // Unset mocks base method.
 func (m *MockConfiguration) Unset(key string) {
 	m.ctrl.T.Helper()
@@ -547,4 +562,18 @@ func (m *MockConfiguration) Unset(key string) {
 func (mr *MockConfigurationMockRecorder) Unset(key interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Unset", reflect.TypeOf((*MockConfiguration)(nil).Unset), key)
+}
+
+// UnsetWithError mocks base method.
+func (m *MockConfiguration) UnsetWithError(ctx context.Context, key string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UnsetWithError", ctx, key)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UnsetWithError indicates an expected call of UnsetWithError.
+func (mr *MockConfigurationMockRecorder) UnsetWithError(ctx, key interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnsetWithError", reflect.TypeOf((*MockConfiguration)(nil).UnsetWithError), ctx, key)
 }

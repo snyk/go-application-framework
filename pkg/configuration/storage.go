@@ -54,9 +54,9 @@ func (*EmptyStorage) Unlock() error {
 
 const (
 	// Nothing is stored under storageCheckKey, so deleting it rewrites the file unchanged.
-	storageCheckKey        = "storage-check"
-	storageCheckTimeout    = 10 * time.Second
-	storageCheckRetryDelay = 100 * time.Millisecond
+	storageCheckKey       = "storage-check"
+	storageCheckTimeout   = 10 * time.Second
+	storageLockRetryDelay = 100 * time.Millisecond
 )
 
 var (
@@ -71,22 +71,30 @@ var (
 // CheckStorage returns why config cannot persist values. Without storage the error matches a sentinel above with
 // errors.Is. A lock or write failure wraps its cause, except a lock still busy at the deadline, which does not wrap
 // context.DeadlineExceeded.
-func CheckStorage(ctx context.Context, config Configuration) error {
+//
+// When the check passes, each of keys that the file holds is loaded into config before the lock is released:
+// a write in place, which the storage falls back to when it cannot replace the file, would tear a later read.
+func CheckStorage(ctx context.Context, config Configuration, keys ...string) error {
 	storage := config.GetStorage()
-	if _, empty := storage.(*EmptyStorage); storage == nil || empty {
+	if !hasStorage(storage) {
 		if ev, ok := config.(*extendedViper); ok && storage == nil && ev.loadErr != nil {
 			return ev.loadErr
 		}
 		return ErrNoStorage
 	}
 
-	return lockAndWrite(ctx, storage)
+	return lockAndWrite(ctx, config, storage, keys)
 }
 
-func lockAndWrite(ctx context.Context, storage Storage) error {
+func hasStorage(storage Storage) bool {
+	_, empty := storage.(*EmptyStorage)
+	return storage != nil && !empty
+}
+
+func lockAndWrite(ctx context.Context, config Configuration, storage Storage, keys []string) error {
 	ctx, cancel := context.WithTimeout(ctx, storageCheckTimeout)
 	defer cancel()
-	if err := storage.Lock(ctx, storageCheckRetryDelay); err != nil {
+	if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
 		const msg = "the configuration storage cannot be locked"
 		switch {
 		case errors.Is(err, context.Canceled):
@@ -100,6 +108,11 @@ func lockAndWrite(ctx context.Context, storage Storage) error {
 	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
 	if err := storage.Set(storageCheckKey, keyDeleted); err != nil {
 		return fmt.Errorf("the configuration file cannot be read and written: %w", err)
+	}
+	for _, key := range keys {
+		if err := storage.Refresh(config, key); err != nil {
+			return fmt.Errorf("failed reading the configuration storage: %w", err)
+		}
 	}
 	return nil
 }
