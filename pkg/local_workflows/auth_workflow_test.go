@@ -24,6 +24,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// builtOn hands out authenticator and records in loginConfig, unless nil, the configuration the login builds it on.
+func builtOn(authenticator auth.Authenticator, loginConfig *configuration.Configuration) func(configuration.Configuration) auth.Authenticator {
+	return func(config configuration.Configuration) auth.Authenticator {
+		if loginConfig != nil {
+			*loginConfig = config
+		}
+		return authenticator
+	}
+}
+
 // setFileStorage gives config a storage in a temporary file, so a login can store its credentials.
 func setFileStorage(t *testing.T, config configuration.Configuration) {
 	t.Helper()
@@ -57,8 +67,8 @@ func Test_auth_oauth(t *testing.T) {
 		mockInvocationContext.EXPECT().GetEnhancedLogger().Return(&logger).AnyTimes()
 		mockInvocationContext.EXPECT().GetAnalytics().Return(analytics).AnyTimes()
 		mockInvocationContext.EXPECT().Context().Return(t.Context()).AnyTimes()
-		err = AuthEntryPointDI(mockInvocationContext, &logger, engine, authenticator)
-		err = AuthEntryPointDI(mockInvocationContext, &logger, engine, authenticator)
+		err = AuthEntryPointDI(mockInvocationContext, &logger, engine, builtOn(authenticator, nil))
+		err = AuthEntryPointDI(mockInvocationContext, &logger, engine, builtOn(authenticator, nil))
 		assert.NoError(t, err)
 	})
 
@@ -71,7 +81,7 @@ func Test_auth_oauth(t *testing.T) {
 		mockInvocationContext.EXPECT().GetEnhancedLogger().Return(&logger).AnyTimes()
 		mockInvocationContext.EXPECT().GetAnalytics().Return(analytics).AnyTimes()
 		mockInvocationContext.EXPECT().Context().Return(t.Context()).AnyTimes()
-		err = AuthEntryPointDI(mockInvocationContext, &logger, engine, authenticator)
+		err = AuthEntryPointDI(mockInvocationContext, &logger, engine, builtOn(authenticator, nil))
 		assert.Equal(t, expectedErr, err)
 	})
 }
@@ -104,7 +114,7 @@ func Test_auth_token(t *testing.T) {
 		mockInvocationContext.EXPECT().GetAnalytics().Return(analytics).AnyTimes()
 		mockInvocationContext.EXPECT().Context().Return(t.Context()).AnyTimes()
 
-		err = AuthEntryPointDI(mockInvocationContext, &logger, engine, authenticator)
+		err = AuthEntryPointDI(mockInvocationContext, &logger, engine, builtOn(authenticator, nil))
 		assert.NoError(t, err)
 	})
 
@@ -118,7 +128,7 @@ func Test_auth_token(t *testing.T) {
 		mockInvocationContext.EXPECT().GetAnalytics().Return(analytics).AnyTimes()
 		mockInvocationContext.EXPECT().Context().Return(t.Context()).AnyTimes()
 
-		err = AuthEntryPointDI(mockInvocationContext, &logger, engine, authenticator)
+		err = AuthEntryPointDI(mockInvocationContext, &logger, engine, builtOn(authenticator, nil))
 		assert.NoError(t, err)
 	})
 }
@@ -153,7 +163,7 @@ func Test_pat(t *testing.T) {
 		engine.EXPECT().GetConfiguration().Return(config).AnyTimes()
 		engine.EXPECT().InvokeWithConfig(gomock.Any(), gomock.Any())
 
-		err := AuthEntryPointDI(mockInvocationContext, &logger, engine, authenticator)
+		err := AuthEntryPointDI(mockInvocationContext, &logger, engine, builtOn(authenticator, nil))
 		assert.NoError(t, err)
 
 		assert.Empty(t, config.GetString(auth.CONFIG_KEY_OAUTH_TOKEN))
@@ -180,7 +190,7 @@ func Test_pat(t *testing.T) {
 		mockWhoAmIError := fmt.Errorf("mock whoami failure")
 		engine.EXPECT().InvokeWithConfig(gomock.Any(), gomock.Any()).Return(nil, mockWhoAmIError)
 
-		err := AuthEntryPointDI(mockInvocationContext, &logger, engine, authenticator)
+		err := AuthEntryPointDI(mockInvocationContext, &logger, engine, builtOn(authenticator, nil))
 		assert.ErrorIs(t, err, mockWhoAmIError)
 
 		assert.Empty(t, config.GetString(auth.CONFIG_KEY_OAUTH_TOKEN))
@@ -248,7 +258,7 @@ func Test_clearAllCredentialsBeforeAuth(t *testing.T) {
 
 			tc.setupMocks()
 
-			err := AuthEntryPointDI(mockInvocationContext, &logger, engine, authenticator)
+			err := AuthEntryPointDI(mockInvocationContext, &logger, engine, builtOn(authenticator, nil))
 			assert.NoError(t, err)
 
 			// Verify both tokens are cleared regardless of auth type
@@ -392,7 +402,7 @@ func Test_AuthEntryPointDI_ClearsStoredTokensInLocalAndGlobalConfig(t *testing.T
 			mockInvocationContext.EXPECT().Context().Return(t.Context()).AnyTimes()
 			tc.setupMocks(t, engine, authenticator, localConfig, globalConfig)
 
-			err := AuthEntryPointDI(mockInvocationContext, &logger, engine, authenticator)
+			err := AuthEntryPointDI(mockInvocationContext, &logger, engine, builtOn(authenticator, nil))
 			require.NoError(t, err)
 
 			assertCleared(t, localConfig, globalConfig)
@@ -427,14 +437,16 @@ func Test_AuthEntryPointDI_OAuthFlow_CopiesNewOAuthTokenFromLocalToGlobalConfig(
 	mockInvocationContext.EXPECT().GetEnhancedLogger().Return(&logger).AnyTimes()
 	mockInvocationContext.EXPECT().GetAnalytics().Return(analytics.New()).AnyTimes()
 	mockInvocationContext.EXPECT().Context().Return(t.Context()).AnyTimes()
+	var loginConfig configuration.Configuration
 	authenticator.EXPECT().Authenticate().DoAndReturn(func() error {
-		localConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, newToken)
+		loginConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, newToken)
 		return nil
 	})
 
-	err := AuthEntryPointDI(mockInvocationContext, &logger, engine, authenticator)
+	err := AuthEntryPointDI(mockInvocationContext, &logger, engine, builtOn(authenticator, &loginConfig))
 	require.NoError(t, err)
 
+	assert.Equal(t, newToken, localConfig.GetString(auth.CONFIG_KEY_OAUTH_TOKEN))
 	assert.Equal(t, newToken, globalConfig.GetString(auth.CONFIG_KEY_OAUTH_TOKEN))
 }
 
@@ -471,7 +483,7 @@ func Test_AuthEntryPointDI_FailedDeleteAfterTheLoginReportsTheCredentialIsStillS
 	authenticator.EXPECT().Authenticate().Return(nil).Times(1)
 	engine.EXPECT().InvokeWithConfig(gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 
-	err := AuthEntryPointDI(invocationCtx, &logger, engine, authenticator)
+	err := AuthEntryPointDI(invocationCtx, &logger, engine, builtOn(authenticator, nil))
 
 	require.ErrorIs(t, err, deleteErr)
 	assert.ErrorContains(t, err, "login succeeded")
@@ -508,7 +520,7 @@ func Test_AuthEntryPointDI_NothingStoredLeavesTheStorageUntouched(t *testing.T) 
 	invocationCtx.EXPECT().Context().Return(t.Context()).AnyTimes()
 	authenticator.EXPECT().Authenticate().Return(nil).Times(1)
 
-	require.NoError(t, AuthEntryPointDI(invocationCtx, &logger, engine, authenticator))
+	require.NoError(t, AuthEntryPointDI(invocationCtx, &logger, engine, builtOn(authenticator, nil)))
 }
 
 type enrolledAuthEnv struct {
@@ -516,6 +528,7 @@ type enrolledAuthEnv struct {
 	localStorage, globalStorage configuration.Storage
 	engine                      *mocks.MockEngine
 	authenticator               *mocks.MockAuthenticator
+	loginConfig                 configuration.Configuration
 	invocationCtx               *mocks.MockInvocationContext
 	logger                      zerolog.Logger
 }
@@ -569,7 +582,7 @@ func newEnrolledAuthEnv(t *testing.T, authType string) *enrolledAuthEnv {
 }
 
 func (e *enrolledAuthEnv) run() error {
-	return AuthEntryPointDI(e.invocationCtx, &e.logger, e.engine, e.authenticator)
+	return AuthEntryPointDI(e.invocationCtx, &e.logger, e.engine, builtOn(e.authenticator, &e.loginConfig))
 }
 
 // loadStoredCredential reads the machine credential from storage alone, ignoring any in-memory view.
@@ -700,7 +713,8 @@ func Test_AuthEntryPointDI_SuccessfulLoginDeletesTheMachineCredential(t *testing
 func Test_AuthEntryPointDI_OAuthLoginOnAnEnrolledMachineUsesTheRegionOfTheUserLogin(t *testing.T) {
 	env := newEnrolledAuthEnv(t, auth.AUTH_TYPE_OAUTH)
 	env.authenticator.EXPECT().Authenticate().DoAndReturn(func() error {
-		assert.Equal(t, auth.CONFIG_KEY_OAUTH_TOKEN, auth.ActiveOAuthTokenKey(env.localConfig), "the API URL does not come from the machine token")
+		assert.Equal(t, auth.CONFIG_KEY_OAUTH_TOKEN, auth.ActiveOAuthTokenKey(env.loginConfig), "the API URL does not come from the machine token")
+		assert.Equal(t, string(auth.CredentialKindMachine), env.localConfig.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL), "the invocation configuration keeps its credential during the login")
 		return nil
 	})
 

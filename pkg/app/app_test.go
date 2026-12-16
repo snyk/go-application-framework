@@ -1286,15 +1286,20 @@ func Test_auth_oauth(t *testing.T) {
 		mockInvocationContext.EXPECT().Context().Return(t.Context()).AnyTimes()
 		mockInvocationContext.EXPECT().GetEngine().Return(engine).AnyTimes()
 
+		var loginConfig configuration.Configuration
 		mockAuthenticator := pkgMocks.NewMockAuthenticator(mockCtl)
 		mockAuthenticator.EXPECT().Authenticate().DoAndReturn(func() error {
 			// Simulate successful OAuth authentication by setting the token
-			invocationConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, expectedOAuthToken)
+			loginConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, expectedOAuthToken)
 			return nil
 		})
+		newAuthenticator := func(c configuration.Configuration) auth.Authenticator {
+			loginConfig = c
+			return mockAuthenticator
+		}
 
 		// Execute the auth workflow
-		err := localworkflows.AuthEntryPointDI(mockInvocationContext, logger, engine, mockAuthenticator)
+		err := localworkflows.AuthEntryPointDI(mockInvocationContext, logger, engine, newAuthenticator)
 		assert.NoError(t, err)
 
 		// Verify that the OAuth token was set on the global config
@@ -1324,14 +1329,19 @@ func Test_auth_oauth(t *testing.T) {
 		mockInvocationContext.EXPECT().Context().Return(t.Context()).AnyTimes()
 
 		// First authentication with US token
+		var loginConfig configuration.Configuration
 		mockAuthenticator := pkgMocks.NewMockAuthenticator(mockCtl)
 		mockAuthenticator.EXPECT().Authenticate().DoAndReturn(func() error {
-			invocationConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, firstOAuthToken)
+			loginConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, firstOAuthToken)
 			return nil
 		})
+		newAuthenticator := func(c configuration.Configuration) auth.Authenticator {
+			loginConfig = c
+			return mockAuthenticator
+		}
 
 		// Execute first auth workflow
-		err := localworkflows.AuthEntryPointDI(mockInvocationContext, logger, engine, mockAuthenticator)
+		err := localworkflows.AuthEntryPointDI(mockInvocationContext, logger, engine, newAuthenticator)
 		assert.NoError(t, err)
 
 		// Verify first OAuth token was set
@@ -1347,12 +1357,12 @@ func Test_auth_oauth(t *testing.T) {
 
 		// Mock second authentication
 		mockAuthenticator.EXPECT().Authenticate().DoAndReturn(func() error {
-			invocationConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, secondOAuthToken)
+			loginConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, secondOAuthToken)
 			return nil
 		})
 
 		// Execute second workflow
-		err = localworkflows.AuthEntryPointDI(mockInvocationContext, logger, engine, mockAuthenticator)
+		err = localworkflows.AuthEntryPointDI(mockInvocationContext, logger, engine, newAuthenticator)
 		assert.NoError(t, err)
 
 		// Verify second OAuth token was set

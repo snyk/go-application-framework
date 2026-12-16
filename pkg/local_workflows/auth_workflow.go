@@ -97,9 +97,11 @@ func authEntryPoint(invocationCtx workflow.InvocationContext, _ []workflow.Data,
 		return nil, err
 	}
 
-	authenticator := auth.NewOAuth2AuthenticatorWithOpts(config, authenticatorOpts...)
+	newAuthenticator := func(loginConfig configuration.Configuration) auth.Authenticator {
+		return auth.NewOAuth2AuthenticatorWithOpts(loginConfig, authenticatorOpts...)
+	}
 
-	err = AuthEntryPointDI(invocationCtx, logger, engine, authenticator)
+	err = AuthEntryPointDI(invocationCtx, logger, engine, newAuthenticator)
 	return nil, err
 }
 
@@ -236,7 +238,9 @@ func deleteMachineCredentials(configs map[string]configuration.Configuration, na
 	return nil
 }
 
-func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.Logger, engine workflow.Engine, authenticator auth.Authenticator) (err error) {
+// AuthEntryPointDI runs the login. newAuthenticator builds the OAuth authenticator on the configuration the
+// login runs on, which receives the new token.
+func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.Logger, engine workflow.Engine, newAuthenticator func(configuration.Configuration) auth.Authenticator) (err error) {
 	analytics := invocationCtx.GetAnalytics()
 	globalConfig := engine.GetConfiguration()
 	config := invocationCtx.GetConfiguration()
@@ -282,19 +286,16 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 		headless := config.GetBool(headlessFlag)
 		logger.Printf("Headless: %v", headless)
 
-		// the login page and token endpoint follow the configured region, not the machine token's. The
-		// authenticator was built on config, so the override cannot go on a clone.
-		useUserCredential(config)
-		defer func() {
-			config.AddDefaultValue(auth.CONFIG_KEY_ACTIVE_CREDENTIAL, auth.ActiveCredentialDefault)
-			config.ClearCache()
-		}()
-		err = authenticator.Authenticate()
+		// the login page and token endpoint follow the configured region, not the machine token's
+		loginConfig := config.Clone()
+		useUserCredential(loginConfig)
+		err = newAuthenticator(loginConfig).Authenticate()
 		if err != nil {
 			return err
 		}
 
-		newToken := config.Get(auth.CONFIG_KEY_OAUTH_TOKEN)
+		newToken := loginConfig.Get(auth.CONFIG_KEY_OAUTH_TOKEN)
+		config.Set(auth.CONFIG_KEY_OAUTH_TOKEN, newToken)
 		globalConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, newToken)
 		loggedIn = true
 

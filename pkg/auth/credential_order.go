@@ -31,14 +31,10 @@ func RegisterActiveCredential(config configuration.Configuration) error {
 	for _, key := range append([]string{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, configuration.FF_OAUTH_AUTH_FLOW_ENABLED}, userTokenKeys...) {
 		errs = append(errs, config.AddKeyDependency(CONFIG_KEY_ACTIVE_CREDENTIAL, key))
 	}
-	config.AddDefaultValue(CONFIG_KEY_ACTIVE_CREDENTIAL, ActiveCredentialDefault)
+	config.AddDefaultValue(CONFIG_KEY_ACTIVE_CREDENTIAL, func(c configuration.Configuration, _ any) (any, error) {
+		return string(activeCredential(c)), nil
+	})
 	return errors.Join(errs...)
-}
-
-// ActiveCredentialDefault is the default value function of CONFIG_KEY_ACTIVE_CREDENTIAL. It puts the computed
-// choice back after an override, without adding key dependencies again.
-func ActiveCredentialDefault(config configuration.Configuration, _ any) (any, error) {
-	return string(activeCredential(config)), nil
 }
 
 // activeCredential decides by presence only, so a broken or expired credential fails instead of handing over.
