@@ -710,10 +710,10 @@ func Test_AuthEntryPointDI_SuccessfulLoginDeletesTheMachineCredential(t *testing
 	}
 }
 
-func Test_AuthEntryPointDI_OAuthLoginOnAnEnrolledMachineUsesTheRegionOfTheUserLogin(t *testing.T) {
+func Test_AuthEntryPointDI_OAuthLoginRunsAsTheUserOnAnEnrolledMachine(t *testing.T) {
 	env := newEnrolledAuthEnv(t, auth.AUTH_TYPE_OAUTH)
 	env.authenticator.EXPECT().Authenticate().DoAndReturn(func() error {
-		assert.Equal(t, auth.CONFIG_KEY_OAUTH_TOKEN, auth.ActiveOAuthTokenKey(env.loginConfig), "the API URL does not come from the machine token")
+		assert.Equal(t, auth.CONFIG_KEY_OAUTH_TOKEN, auth.ActiveOAuthTokenKey(env.loginConfig), "the login configuration reads the user token")
 		assert.Equal(t, string(auth.CredentialKindMachine), env.localConfig.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL), "the invocation configuration keeps its credential during the login")
 		return nil
 	})

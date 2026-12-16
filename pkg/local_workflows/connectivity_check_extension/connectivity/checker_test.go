@@ -890,6 +890,20 @@ func TestCheckOrganizations(t *testing.T) {
 			})
 		}
 	})
+	t.Run("with machine credential", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		logger := zerolog.Nop()
+		mockNA := mocks.NewMockNetworkAccess(ctrl)
+		mockApiClient := internalmocks.NewMockApiClient(ctrl)
+		config := configuration.NewWithOpts()
+		config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+		config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, `{"client_id":"c","private_key_pem":"k"}`)
+
+		orgs, err := NewCheckerWithApiClient(mockNA, &logger, config, mockApiClient).CheckOrganizations(100)
+
+		require.NoError(t, err)
+		assert.Nil(t, orgs)
+	})
 }
 
 func TestCheckConnectivityHandlesOrgError(t *testing.T) {
@@ -954,7 +968,7 @@ func TestCheckConnectivityReportsATokenOnAnEnrolledMachine(t *testing.T) {
 	mockNA := mocks.NewMockNetworkAccess(ctrl)
 	mockApiClient := internalmocks.NewMockApiClient(ctrl)
 	logger := zerolog.Nop()
-	config := configuration.New()
+	config := configuration.NewWithOpts()
 	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
 	config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, `{"client_id":"c","private_key_pem":"k"}`)
 	mockNA.EXPECT().GetUnauthorizedHttpClient().Return(server.Client()).AnyTimes()
@@ -964,6 +978,7 @@ func TestCheckConnectivityReportsATokenOnAnEnrolledMachine(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.True(t, result.TokenPresent, "the machine credential authenticates")
+	assert.True(t, result.OrgCheckSkipped)
 	assert.Empty(t, result.Organizations)
 	assert.NoError(t, result.OrgCheckError)
 }

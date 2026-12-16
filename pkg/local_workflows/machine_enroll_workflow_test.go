@@ -782,11 +782,12 @@ func Test_machineEnroll_failedUserTokenRemovalNamesTheClient(t *testing.T) {
 	storage.EXPECT().Set("storage-check", struct{}{}).Return(nil)
 	storage.EXPECT().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, gomock.Any()).Return(nil)
 	// removed first, so the previous client's token is never sent after a failure
-	storage.EXPECT().Set(auth.CONFIG_KEY_MACHINE_TOKEN, gomock.Any()).Return(nil)
+	storage.EXPECT().Set(auth.CONFIG_KEY_MACHINE_TOKEN, gomock.Any()).Return(nil).MinTimes(1)
 	storage.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, gomock.Any()).DoAndReturn(func(_ string, value any) error {
 		assert.True(t, configuration.IsKeyDeleted(value), "the deletion marker is written")
 		return errDiskFull
 	})
+	env.config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "previous-client-token")
 	env.config.SetStorage(storage)
 	invokeConfig := env.config.Clone()
 	invokeConfig.Set(flagDeviceToken, env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-1")))
@@ -794,6 +795,7 @@ func Test_machineEnroll_failedUserTokenRemovalNamesTheClient(t *testing.T) {
 	output, err := env.engine.InvokeWithConfig(WORKFLOWID_MACHINE_ENROLL, invokeConfig)
 
 	require.ErrorIs(t, err, errDiskFull)
+	assert.Empty(t, env.engine.GetConfiguration().GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "the engine no longer holds the previous client's token")
 	assert.Nil(t, output)
 	assert.Contains(t, err.Error(), "enrolled as client client-1, but a stored token could not be removed")
 	assert.Contains(t, err.Error(), "the machine credential is used")

@@ -196,6 +196,7 @@ func (c *Checker) CheckConnectivity() (*ConnectivityCheckResult, error) {
 
 	kind := c.activeCredential()
 	result.TokenPresent = kind != auth.CredentialKindNone
+	result.OrgCheckSkipped = kind == auth.CredentialKindMachine
 
 	// Step 4: Check organizations (if authenticated as a user)
 	if kind == auth.CredentialKindUser {

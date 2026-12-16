@@ -232,8 +232,17 @@ func deleteMachineCredentials(configs map[string]configuration.Configuration, na
 			return fmt.Errorf("the login succeeded, but the machine credential is still stored in the %s configuration and will be used: %w", name, err)
 		}
 	}
-	for _, c := range configs {
-		c.Unset(auth.CONFIG_KEY_MACHINE_TOKEN)
+	for name, c := range configs {
+		if !c.IsSet(auth.CONFIG_KEY_MACHINE_TOKEN) {
+			continue
+		}
+		err := c.UnsetWithError(ctx, auth.CONFIG_KEY_MACHINE_TOKEN)
+		switch {
+		case errors.Is(err, configuration.ErrNoStorage):
+			c.Unset(auth.CONFIG_KEY_MACHINE_TOKEN)
+		case err != nil:
+			return fmt.Errorf("the login succeeded, but the machine token is still stored in the %s configuration: %w", name, err)
+		}
 	}
 	return nil
 }

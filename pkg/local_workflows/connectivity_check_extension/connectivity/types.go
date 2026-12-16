@@ -100,14 +100,15 @@ func (l TodoLevel) String() string {
 
 // ConnectivityCheckResult represents the complete result of connectivity checks
 type ConnectivityCheckResult struct {
-	ProxyConfig   ProxyConfig    `json:"proxyConfig"`
-	HostResults   []HostResult   `json:"hostResults"`
-	TODOs         []TODO         `json:"todos"`
-	StartTime     time.Time      `json:"startTime"`
-	EndTime       time.Time      `json:"endTime"`
-	Organizations []Organization `json:"organizations"`
-	TokenPresent  bool           `json:"tokenPresent"`
-	OrgCheckError error          `json:"orgCheckError,omitempty"`
+	ProxyConfig     ProxyConfig    `json:"proxyConfig"`
+	HostResults     []HostResult   `json:"hostResults"`
+	TODOs           []TODO         `json:"todos"`
+	StartTime       time.Time      `json:"startTime"`
+	EndTime         time.Time      `json:"endTime"`
+	Organizations   []Organization `json:"organizations"`
+	TokenPresent    bool           `json:"tokenPresent"`
+	OrgCheckError   error          `json:"orgCheckError,omitempty"`
+	OrgCheckSkipped bool           `json:"orgCheckSkipped,omitempty"`
 }
 
 // AddTODO adds a new TODO item to the result

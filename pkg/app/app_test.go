@@ -2390,3 +2390,42 @@ func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredential(t *t
 		})
 	}
 }
+
+func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredentialWithCachingOn(t *testing.T) {
+	const machineRegion, otherMachineRegion, userRegion = "https://api.eu.snyk.io", "https://api.us.snyk.io", "https://api.au.snyk.io"
+	key, err := machineenrollment.GenerateKey()
+	require.NoError(t, err)
+	scratch := configuration.NewWithOpts()
+	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "client-1", Key: key}))
+	machineCredential := scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+
+	newConfig := func(t *testing.T) configuration.Configuration {
+		t.Helper()
+		config := configuration.NewWithOpts(configuration.WithCachingEnabled(time.Hour))
+		CreateAppEngineWithOptions(WithConfiguration(config))
+		config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+		return config
+	}
+
+	t.Run("the machine token changes", func(t *testing.T) {
+		config := newConfig(t)
+		config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machineCredential)
+		config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, createOAuthTokenWithAudience(t, machineRegion))
+		require.Equal(t, machineRegion, config.GetString(configuration.API_URL))
+
+		config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, createOAuthTokenWithAudience(t, otherMachineRegion))
+
+		assert.Equal(t, otherMachineRegion, config.GetString(configuration.API_URL))
+	})
+
+	t.Run("the user enrolls the machine", func(t *testing.T) {
+		config := newConfig(t)
+		config.Set(auth.CONFIG_KEY_OAUTH_TOKEN, createOAuthTokenWithAudience(t, userRegion))
+		config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, createOAuthTokenWithAudience(t, machineRegion))
+		require.Equal(t, userRegion, config.GetString(configuration.API_URL))
+
+		config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machineCredential)
+
+		assert.Equal(t, machineRegion, config.GetString(configuration.API_URL))
+	})
+}
