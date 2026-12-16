@@ -173,14 +173,18 @@ func forgetStoredTokens(ctx context.Context, timeout time.Duration, logger *zero
 	defer cancel()
 	// the machine token leaves both configurations first: a later failure must not leave the previous client's token in use
 	for _, key := range []string{auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, configuration.AUTHENTICATION_TOKEN, legacyTokenKey} {
+		var errs []error
 		for _, c := range []configuration.Configuration{config, engineConfig} {
 			err := c.UnsetWithError(ctx, key)
 			switch {
 			case errors.Is(err, configuration.ErrNoStorage):
 				c.Unset(key)
 			case err != nil:
-				return err
+				errs = append(errs, err)
 			}
+		}
+		if err := errors.Join(errs...); err != nil {
+			return err
 		}
 	}
 	logger.Debug().Msg("removed the tokens stored before enrolling, if there were any")

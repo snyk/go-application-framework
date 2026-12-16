@@ -489,7 +489,7 @@ func Test_AuthEntryPointDI_FailedDeleteAfterTheLoginReportsTheCredentialIsStillS
 	assert.ErrorContains(t, err, "login succeeded")
 	assert.ErrorContains(t, err, "machine credential is still stored")
 	assert.Equal(t, secret, localConfig.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), "the credential that will be used stays visible")
-	assert.Equal(t, machineToken, localConfig.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "the machine keeps its token, so its region never comes from the user token")
+	assert.Equal(t, machineToken, localConfig.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "the machine keeps its token and the region it was minted in")
 	assert.NotContains(t, err.Error(), "super-secret-key-material")
 	assert.NotContains(t, logs.String(), "super-secret-key-material")
 }
@@ -807,4 +807,51 @@ func Test_useUserCredential_OverridesACachedMachineCredentialOnTheConfigAndItsLa
 	assert.Equal(t, string(auth.CredentialKindUser), child.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
 	assert.Equal(t, string(auth.CredentialKindUser), child.Clone().GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
 	assert.Equal(t, string(auth.CredentialKindMachine), parent.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+}
+
+func Test_deleteMachineCredentials_clearsAMachineTokenFromAConfigurationWithoutStorage(t *testing.T) {
+	config := configuration.NewWithOpts()
+	config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "orphaned-machine-token")
+
+	require.NoError(t, deleteMachineCredentials(map[string]configuration.Configuration{"local": config}, nil, true))
+
+	assert.Empty(t, config.GetString(auth.CONFIG_KEY_MACHINE_TOKEN))
+}
+
+func Test_deleteMachineCredentials_aFailedTokenRemovalStillClearsTheOtherConfiguration(t *testing.T) {
+	mockCtl := gomock.NewController(t)
+	storageErr := errors.New("disk full")
+	failing := mocks.NewMockStorage(mockCtl)
+	failing.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	failing.EXPECT().Unlock().Return(nil).AnyTimes()
+	failing.EXPECT().Set(auth.CONFIG_KEY_MACHINE_TOKEN, gomock.Any()).Return(storageErr).AnyTimes()
+	failingConfig := configuration.NewWithOpts()
+	failingConfig.SetStorage(failing)
+	failingConfig.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "machine-token")
+	working := configuration.NewWithOpts()
+	working.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "machine-token")
+
+	for range 5 {
+		err := deleteMachineCredentials(map[string]configuration.Configuration{"global": failingConfig, "local": working}, nil, true)
+
+		require.ErrorIs(t, err, storageErr)
+		assert.ErrorContains(t, err, "machine token is still stored in the global configuration")
+		assert.Empty(t, working.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "the other configuration is cleared")
+		working.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "machine-token")
+	}
+}
+
+func Test_deleteMachineCredentials_aRemovedMachineTokenIsNotRemovedAgain(t *testing.T) {
+	mockCtl := gomock.NewController(t)
+	storage := mocks.NewMockStorage(mockCtl)
+	storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil).Times(1)
+	storage.EXPECT().Unlock().Return(nil).Times(1)
+	storage.EXPECT().Set(auth.CONFIG_KEY_MACHINE_TOKEN, gomock.Any()).Return(nil).Times(1)
+	config := configuration.NewWithOpts()
+	config.SetStorage(storage)
+	config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "machine-token")
+	configs := map[string]configuration.Configuration{"local": config}
+
+	require.NoError(t, deleteMachineCredentials(configs, nil, true))
+	require.NoError(t, deleteMachineCredentials(configs, nil, true), "a later login in the same process leaves the storage alone")
 }

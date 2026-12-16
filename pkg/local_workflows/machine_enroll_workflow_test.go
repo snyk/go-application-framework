@@ -786,7 +786,7 @@ func Test_machineEnroll_failedUserTokenRemovalNamesTheClient(t *testing.T) {
 	storage.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, gomock.Any()).DoAndReturn(func(_ string, value any) error {
 		assert.True(t, configuration.IsKeyDeleted(value), "the deletion marker is written")
 		return errDiskFull
-	})
+	}).Times(2) // both configurations are tried before the failure is returned
 	env.config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "previous-client-token")
 	env.config.SetStorage(storage)
 	invokeConfig := env.config.Clone()

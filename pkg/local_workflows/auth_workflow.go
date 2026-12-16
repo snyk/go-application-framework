@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -228,13 +230,15 @@ func deleteMachineCredentials(configs map[string]configuration.Configuration, na
 	defer cancel()
 	for _, name := range names {
 		if err := machinecredential.Clear(ctx, configs[name]); err != nil {
-			// the machine stays active, so it keeps its token: without one, its region would come from the user token
+			// the machine stays active, so it keeps its token and the region the token was minted in
 			return fmt.Errorf("the login succeeded, but the machine credential is still stored in the %s configuration and will be used: %w", name, err)
 		}
 	}
-	for name, c := range configs {
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(configs)) {
+		c := configs[name]
 		// another process holding the machine credential may have minted a token this process never read
-		if len(names) == 0 && !c.IsSet(auth.CONFIG_KEY_MACHINE_TOKEN) {
+		if !slices.Contains(names, name) && c.GetString(auth.CONFIG_KEY_MACHINE_TOKEN) == "" {
 			continue
 		}
 		err := c.UnsetWithError(ctx, auth.CONFIG_KEY_MACHINE_TOKEN)
@@ -242,10 +246,10 @@ func deleteMachineCredentials(configs map[string]configuration.Configuration, na
 		case errors.Is(err, configuration.ErrNoStorage):
 			c.Unset(auth.CONFIG_KEY_MACHINE_TOKEN)
 		case err != nil:
-			return fmt.Errorf("the login succeeded, but the machine token is still stored in the %s configuration: %w", name, err)
+			errs = append(errs, fmt.Errorf("the login succeeded, but the machine token is still stored in the %s configuration: %w", name, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // AuthEntryPointDI runs the login. newAuthenticator builds the OAuth authenticator on the configuration the
