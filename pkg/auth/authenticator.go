@@ -57,38 +57,42 @@ func StoredClientCredential(config configuration.Configuration) (clientID, priva
 	return credential.ClientID, string(pemBytes), nil
 }
 
+// CreateAuthenticator returns the authenticator of the credential that CONFIG_KEY_ACTIVE_CREDENTIAL picks.
 func CreateAuthenticator(config configuration.Configuration, httpClient *http.Client) Authenticator {
-	var authenticator Authenticator
-
-	// try oauth authenticator
-	tmpAuthenticator, err := newOAuth2AuthenticatorForStoredCredential(config, httpClient)
-	if err != nil {
-		return &failingAuthenticator{err: err}
+	switch currentCredential(config) {
+	case CredentialKindMachine:
+		// a stored credential that cannot be read is an error rather than a reason to fall back
+		identity, err := machinecredential.LoadIdentity(config)
+		if err != nil {
+			return &failingAuthenticator{err: &machinecredential.AuthenticationError{Err: fmt.Errorf("machine authentication failed, the stored machine credential cannot be used: %w", err)}}
+		}
+		return NewOAuth2AuthenticatorWithOpts(config, WithHttpClient(httpClient), WithClientIdentity(identity))
+	case CredentialKindUser:
+		if oauth := NewOAuth2AuthenticatorWithOpts(config, WithHttpClient(httpClient)); oauth.IsSupported() {
+			return oauth
+		}
+	case CredentialKindNone:
 	}
-	if tmpAuthenticator.IsSupported() {
-		authenticator = tmpAuthenticator
-	}
-
-	// create token authenticator
-	if authenticator == nil {
-		authenticator = NewTokenAuthenticator(func() string { return GetAuthHeader(config) })
-	}
-
-	return authenticator
+	// read again for every request, so a PAT or API token stored later is sent. A later OAuth login or
+	// enrolment needs a new authenticator.
+	return NewTokenAuthenticator(func() string {
+		if currentCredential(config) != CredentialKindUser {
+			return ""
+		}
+		return GetAuthHeader(config)
+	})
 }
 
-// newOAuth2AuthenticatorForStoredCredential lets an enrolled machine re-mint its access token from the
-// stored key. A stored credential that cannot be read is an error rather than a reason to fall back.
-func newOAuth2AuthenticatorForStoredCredential(config configuration.Configuration, httpClient *http.Client) (Authenticator, error) {
-	opts := []OAuth2AuthenticatorOption{WithHttpClient(httpClient)}
-	identity, err := machinecredential.LoadIdentity(config)
-	switch {
-	case err == nil:
-		opts = append(opts, WithClientIdentity(identity))
-	case !errors.Is(err, machinecredential.ErrNotEnrolled):
-		return nil, &machinecredential.AuthenticationError{Err: fmt.Errorf("machine authentication failed, the stored machine credential cannot be used: %w", err)}
+// currentCredential reads CONFIG_KEY_ACTIVE_CREDENTIAL, or computes it when the key is unregistered or names
+// no known kind.
+// TODO(EE-1750): once clones stop sharing the key-dependency map and AddKeyDependency dedupes, consider
+// registering the key here so unregistered configurations get caching.
+func currentCredential(config configuration.Configuration) CredentialKind {
+	switch kind := CredentialKind(config.GetString(CONFIG_KEY_ACTIVE_CREDENTIAL)); kind {
+	case CredentialKindUser, CredentialKindMachine, CredentialKindNone:
+		return kind
 	}
-	return NewOAuth2AuthenticatorWithOpts(config, opts...), nil
+	return activeCredential(config)
 }
 
 type failingAuthenticator struct {

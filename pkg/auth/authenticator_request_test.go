@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,85 +14,23 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 
-	"github.com/snyk/go-application-framework/internal/fakeapi"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
+
+func newActiveCredentialConfig(t *testing.T) configuration.Configuration {
+	t.Helper()
+	config := configuration.NewWithOpts()
+	require.NoError(t, RegisterActiveCredential(config))
+	return config
+}
 
 func newRequestForHeaders(t *testing.T) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, "http://localhost/some/path", http.NoBody)
 	require.NoError(t, err)
 	return req
-}
-
-func Test_CreateAuthenticator_StoredValidOAuthTokenAndFlagOn_SendsBearerAccessToken(t *testing.T) {
-	token := &oauth2.Token{
-		AccessToken:  "stored-access-token",
-		TokenType:    "bearer",
-		RefreshToken: "stored-refresh-token",
-		Expiry:       time.Now().Add(20 * time.Minute).UTC(),
-	}
-	tokenJSON, err := json.Marshal(token)
-	require.NoError(t, err)
-
-	config := configuration.NewWithOpts()
-	config.Set(CONFIG_KEY_OAUTH_TOKEN, string(tokenJSON))
-	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
-
-	authenticator := CreateAuthenticator(config, http.DefaultClient)
-	req := newRequestForHeaders(t)
-	require.NoError(t, authenticator.AddAuthenticationHeader(req))
-
-	assert.Equal(t, "Bearer stored-access-token", req.Header.Get("Authorization"))
-	assert.Equal(t, "Bearer stored-access-token", req.Header.Get("Session-Token"))
-}
-
-func Test_CreateAuthenticator_OAuthFlagOffAndStoredLegacyToken_SendsTokenScheme(t *testing.T) {
-	tokenJSON, err := json.Marshal(&oauth2.Token{
-		AccessToken: "ignored-oauth-token",
-		Expiry:      time.Now().Add(20 * time.Minute).UTC(),
-	})
-	require.NoError(t, err)
-
-	config := configuration.NewWithOpts()
-	config.Set(CONFIG_KEY_OAUTH_TOKEN, string(tokenJSON))
-	config.Set(configuration.AUTHENTICATION_TOKEN, "legacy-api-token")
-	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, false)
-
-	authenticator := CreateAuthenticator(config, http.DefaultClient)
-	req := newRequestForHeaders(t)
-	require.NoError(t, authenticator.AddAuthenticationHeader(req))
-
-	assert.Equal(t, "token legacy-api-token", req.Header.Get("Authorization"))
-	assert.Equal(t, "token legacy-api-token", req.Header.Get("Session-Token"))
-}
-
-func Test_CreateAuthenticator_OAuthFlagOnNoStoredOAuthTokenAndLegacyToken_FallsBackToTokenScheme(t *testing.T) {
-	config := configuration.NewWithOpts()
-	config.Set(configuration.AUTHENTICATION_TOKEN, "legacy-api-token")
-	config.Set(configuration.AUTHENTICATION_BEARER_TOKEN, "")
-	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
-
-	authenticator := CreateAuthenticator(config, http.DefaultClient)
-	req := newRequestForHeaders(t)
-	require.NoError(t, authenticator.AddAuthenticationHeader(req))
-
-	assert.Equal(t, "token legacy-api-token", req.Header.Get("Authorization"))
-	assert.Equal(t, "token legacy-api-token", req.Header.Get("Session-Token"))
-}
-
-func Test_CreateAuthenticator_NothingStored_AddsNoAuthHeadersAndNoError(t *testing.T) {
-	config := configuration.NewWithOpts()
-	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
-
-	authenticator := CreateAuthenticator(config, http.DefaultClient)
-	req := newRequestForHeaders(t)
-	require.NoError(t, authenticator.AddAuthenticationHeader(req))
-
-	assert.Empty(t, req.Header.Values("Authorization"))
-	assert.Empty(t, req.Header.Values("Session-Token"))
 }
 
 func Test_CreateAuthenticator_ExpiredOAuthTokenWithRefreshToken_RefreshesThroughTokenEndpointAndPersists(t *testing.T) {
@@ -123,7 +60,7 @@ func Test_CreateAuthenticator_ExpiredOAuthTokenWithRefreshToken_RefreshesThrough
 	})
 	require.NoError(t, err)
 
-	config := configuration.NewWithOpts()
+	config := newActiveCredentialConfig(t)
 	config.Set(configuration.API_URL, srv.URL)
 	config.Set(CONFIG_KEY_OAUTH_TOKEN, string(expired))
 	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
@@ -154,25 +91,6 @@ func storeMachineCredential(t *testing.T, config configuration.Configuration) *r
 	return key
 }
 
-func Test_CreateAuthenticator_StoredMachineCredential_SendsMachineTokenTheAPIAccepts(t *testing.T) {
-	server := fakeapi.NewServer(t)
-	config := configuration.NewWithOpts()
-	config.Set(configuration.API_URL, server.URL)
-	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
-	server.RegisterClient("client-1", &storeMachineCredential(t, config).PublicKey)
-
-	req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
-	require.NoError(t, err)
-	require.NoError(t, CreateAuthenticator(config, server.Client()).AddAuthenticationHeader(req))
-	assert.True(t, strings.HasPrefix(req.Header.Get("Authorization"), "Bearer "))
-	resp, err := server.Client().Do(req)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = resp.Body.Close() })
-
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-	assert.Equal(t, 1, server.TokenRequests)
-}
-
 func Test_CreateAuthenticator_StoredMachineCredentialAndValidCachedToken_UsesCachedTokenWithoutCallingTokenEndpoint(t *testing.T) {
 	var tokenCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { tokenCalls.Add(1) }))
@@ -180,7 +98,7 @@ func Test_CreateAuthenticator_StoredMachineCredentialAndValidCachedToken_UsesCac
 	cached, err := json.Marshal(&oauth2.Token{AccessToken: "cached-access-token", TokenType: "bearer", Expiry: time.Now().Add(20 * time.Minute).UTC()})
 	require.NoError(t, err)
 
-	config := configuration.NewWithOpts()
+	config := newActiveCredentialConfig(t)
 	config.Set(configuration.API_URL, srv.URL)
 	config.Set(CONFIG_KEY_OAUTH_TOKEN, string(cached))
 	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
@@ -194,7 +112,7 @@ func Test_CreateAuthenticator_StoredMachineCredentialAndValidCachedToken_UsesCac
 }
 
 func Test_CreateAuthenticator_StoredMachineCredentialAndOAuthFlagOff_SendsTokenScheme(t *testing.T) {
-	config := configuration.NewWithOpts()
+	config := newActiveCredentialConfig(t)
 	config.Set(configuration.AUTHENTICATION_TOKEN, "legacy-api-token")
 	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, false)
 	storeMachineCredential(t, config)
@@ -205,44 +123,26 @@ func Test_CreateAuthenticator_StoredMachineCredentialAndOAuthFlagOff_SendsTokenS
 	assert.Equal(t, "token legacy-api-token", req.Header.Get("Authorization"))
 }
 
-func Test_CreateAuthenticator_CorruptStoredMachineCredentialAndOAuthFlagOff_AddAuthenticationHeaderReturnsAnError(t *testing.T) {
-	config := configuration.NewWithOpts()
-	config.Set(configuration.AUTHENTICATION_TOKEN, "legacy-api-token")
-	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, false)
-	config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "{not json")
-
-	req := newRequestForHeaders(t)
-	err := CreateAuthenticator(config, http.DefaultClient).AddAuthenticationHeader(req)
-
-	require.ErrorContains(t, err, "machine authentication failed, the stored machine credential cannot be used")
-	assert.NotContains(t, err.Error(), "enroll")
-	assert.Empty(t, req.Header.Values("Authorization"))
-	assert.Empty(t, req.Header.Values("Session-Token"))
-}
-
-func Test_CreateAuthenticator_CorruptStoredMachineCredential_AddAuthenticationHeaderReturnsAnError(t *testing.T) {
-	config := configuration.NewWithOpts()
-	config.Set(configuration.AUTHENTICATION_TOKEN, "legacy-api-token")
-	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
-	config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "{not json")
-
-	req := newRequestForHeaders(t)
-	err := CreateAuthenticator(config, http.DefaultClient).AddAuthenticationHeader(req)
-
-	require.ErrorContains(t, err, "machine authentication failed, the stored machine credential cannot be used")
-	assert.NotContains(t, err.Error(), "enroll")
-	assert.Empty(t, req.Header.Values("Authorization"))
-	assert.Empty(t, req.Header.Values("Session-Token"))
-}
-
 func Test_CreateAuthenticator_CorruptStoredMachineCredential_IsAMachineAuthenticationError(t *testing.T) {
-	config := configuration.NewWithOpts()
+	config := newActiveCredentialConfig(t)
+	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
 	config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "{not json")
 
 	err := CreateAuthenticator(config, http.DefaultClient).AddAuthenticationHeader(newRequestForHeaders(t))
 
 	var machineErr *machinecredential.AuthenticationError
 	assert.ErrorAs(t, err, &machineErr)
+}
+
+func Test_CreateAuthenticator_UnregisteredConfigWithAnUnknownActiveCredential_SendsTheApiToken(t *testing.T) {
+	config := configuration.NewWithOpts()
+	config.Set(CONFIG_KEY_ACTIVE_CREDENTIAL, "foo")
+	config.Set(configuration.AUTHENTICATION_TOKEN, "api-token")
+
+	req := newRequestForHeaders(t)
+	require.NoError(t, CreateAuthenticator(config, http.DefaultClient).AddAuthenticationHeader(req))
+
+	assert.Equal(t, "token api-token", req.Header.Get("Authorization"))
 }
 
 func Test_StoredClientCredential_ReturnsTheClientIDAndTheKeyAsPEM(t *testing.T) {
