@@ -781,6 +781,8 @@ func Test_machineEnroll_failedUserTokenRemovalNamesTheClient(t *testing.T) {
 	storage.EXPECT().Refresh(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	storage.EXPECT().Set("storage-check", struct{}{}).Return(nil)
 	storage.EXPECT().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, gomock.Any()).Return(nil)
+	// removed first, so the previous client's token is never sent after a failure
+	storage.EXPECT().Set(auth.CONFIG_KEY_MACHINE_TOKEN, gomock.Any()).Return(nil)
 	storage.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, gomock.Any()).DoAndReturn(func(_ string, value any) error {
 		assert.True(t, configuration.IsKeyDeleted(value), "the deletion marker is written")
 		return errDiskFull

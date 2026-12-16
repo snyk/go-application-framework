@@ -172,7 +172,8 @@ func forgetStoredTokens(ctx context.Context, timeout time.Duration, logger *zero
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	for _, c := range []configuration.Configuration{config, engineConfig} {
-		for _, key := range []string{auth.CONFIG_KEY_OAUTH_TOKEN, configuration.AUTHENTICATION_TOKEN, legacyTokenKey, auth.CONFIG_KEY_MACHINE_TOKEN} {
+		// the machine token goes first: a later failure must not leave the previous client's token in use
+		for _, key := range []string{auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, configuration.AUTHENTICATION_TOKEN, legacyTokenKey} {
 			err := c.UnsetWithError(ctx, key)
 			switch {
 			case errors.Is(err, configuration.ErrNoStorage):

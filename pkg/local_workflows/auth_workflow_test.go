@@ -460,6 +460,8 @@ func Test_AuthEntryPointDI_FailedDeleteAfterTheLoginReportsTheCredentialIsStillS
 	localConfig.Set(AuthTypeParameter, auth.AUTH_TYPE_OAUTH)
 	secret := `{"client_id":"c","private_key_pem":"super-secret-key-material"}`
 	localConfig.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, secret)
+	machineToken := `{"access_token":"machine-access-token","token_type":"Bearer"}`
+	localConfig.Set(auth.CONFIG_KEY_MACHINE_TOKEN, machineToken)
 
 	engine.EXPECT().GetConfiguration().Return(globalConfig).AnyTimes()
 	invocationCtx := mocks.NewMockInvocationContext(mockCtl)
@@ -475,6 +477,7 @@ func Test_AuthEntryPointDI_FailedDeleteAfterTheLoginReportsTheCredentialIsStillS
 	assert.ErrorContains(t, err, "login succeeded")
 	assert.ErrorContains(t, err, "machine credential is still stored")
 	assert.Equal(t, secret, localConfig.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), "the credential that will be used stays visible")
+	assert.Equal(t, machineToken, localConfig.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "the machine keeps its token, so its region never comes from the user token")
 	assert.NotContains(t, err.Error(), "super-secret-key-material")
 	assert.NotContains(t, logs.String(), "super-secret-key-material")
 }

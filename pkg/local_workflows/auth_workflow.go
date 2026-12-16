@@ -216,21 +216,22 @@ func storedMachineCredentials(configs map[string]configuration.Configuration) ([
 	return names, nil
 }
 
-// deleteMachineCredentials removes, after a successful login, the machine token from every configuration and
-// the machine credential from the configurations in names.
+// deleteMachineCredentials removes, after a successful login, the machine credential from the configurations in
+// names, then the machine token from every configuration.
 func deleteMachineCredentials(configs map[string]configuration.Configuration, names []string, loggedIn bool) error {
 	if !loggedIn {
 		return nil
-	}
-	for _, c := range configs {
-		c.Unset(auth.CONFIG_KEY_MACHINE_TOKEN)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), clearCredentialTimeout)
 	defer cancel()
 	for _, name := range names {
 		if err := machinecredential.Clear(ctx, configs[name]); err != nil {
+			// the machine stays active, so it keeps its token: without one, its region would come from the user token
 			return fmt.Errorf("the login succeeded, but the machine credential is still stored in the %s configuration and will be used: %w", name, err)
 		}
+	}
+	for _, c := range configs {
+		c.Unset(auth.CONFIG_KEY_MACHINE_TOKEN)
 	}
 	return nil
 }

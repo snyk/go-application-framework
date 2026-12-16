@@ -85,7 +85,7 @@ func CreateAuthenticator(config configuration.Configuration, httpClient *http.Cl
 
 // CurrentCredential reads CONFIG_KEY_ACTIVE_CREDENTIAL, or computes it when the key is unregistered or names
 // no known kind.
-// TODO(EE-1750): once clones stop sharing the key-dependency map and AddKeyDependency dedupes, consider
+// TODO: once clones stop sharing the key-dependency map and AddKeyDependency dedupes, consider
 // registering the key here so unregistered configurations get caching.
 func CurrentCredential(config configuration.Configuration) CredentialKind {
 	switch kind := CredentialKind(config.GetString(CONFIG_KEY_ACTIVE_CREDENTIAL)); kind {
