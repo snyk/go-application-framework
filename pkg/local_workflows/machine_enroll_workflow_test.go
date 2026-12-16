@@ -724,6 +724,26 @@ func Test_machineEnroll_removesTheStoredUserToken(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func Test_machineEnroll_removesTheStoredAPIToken(t *testing.T) {
+	env := newEnrollEnv(t)
+	// as the CLI stores an API token: in memory under snyk_token, in the file under its stored form
+	env.config.PersistInStorage(legacyTokenKey)
+	env.config.Set(legacyTokenKey, "api-token")
+	env.config.Set(configuration.AUTHENTICATION_TOKEN, "api-token")
+	require.Contains(t, env.storedValues(t), legacyTokenKey)
+	invokeConfig := env.config.Clone()
+	invokeConfig.Set(flagDeviceToken, env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-1")))
+
+	_, err := env.engine.InvokeWithConfig(WORKFLOWID_MACHINE_ENROLL, invokeConfig)
+
+	require.NoError(t, err)
+	assert.NotContains(t, env.storedValues(t), legacyTokenKey)
+	for name, config := range map[string]configuration.Configuration{"workflow": invokeConfig, "engine": env.config} {
+		assert.Empty(t, config.GetString(configuration.AUTHENTICATION_TOKEN), "%s configuration", name)
+		assert.Empty(t, config.GetString(legacyTokenKey), "%s configuration", name)
+	}
+}
+
 func Test_machineEnroll_rejectedEnrollmentKeepsTheStoredUserToken(t *testing.T) {
 	env := newEnrollEnv(t)
 	userToken := env.storeUserToken(t)
@@ -742,16 +762,12 @@ func Test_machineEnroll_failedUserTokenRemovalNamesTheClient(t *testing.T) {
 	storage.EXPECT().Refresh(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	storage.EXPECT().Set("storage-check", struct{}{}).Return(nil)
 	storage.EXPECT().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, gomock.Any()).Return(nil)
-	gomock.InOrder(
-		storage.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, "").Return(nil),
-		storage.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, gomock.Any()).DoAndReturn(func(_ string, value any) error {
-			assert.True(t, configuration.IsKeyDeleted(value), "the deletion marker is written last")
-			return errDiskFull
-		}),
-	)
+	storage.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, gomock.Any()).DoAndReturn(func(_ string, value any) error {
+		assert.True(t, configuration.IsKeyDeleted(value), "the deletion marker is written")
+		return errDiskFull
+	})
 	env.config.SetStorage(storage)
 	invokeConfig := env.config.Clone()
-	invokeConfig.PersistInStorage(auth.CONFIG_KEY_OAUTH_TOKEN)
 	invokeConfig.Set(flagDeviceToken, env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-1")))
 
 	output, err := env.engine.InvokeWithConfig(WORKFLOWID_MACHINE_ENROLL, invokeConfig)

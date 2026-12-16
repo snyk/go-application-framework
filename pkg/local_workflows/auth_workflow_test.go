@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/rs/zerolog"
@@ -311,7 +313,6 @@ func Test_AuthEntryPointDI_ClearsStoredTokensInLocalAndGlobalConfig(t *testing.T
 		for name, config := range map[string]configuration.Configuration{"local": localConfig, "global": globalConfig} {
 			assert.Empty(t, config.GetString(auth.CONFIG_KEY_OAUTH_TOKEN), "%s config oauth token", name)
 			assert.Empty(t, config.GetString(configuration.AUTHENTICATION_TOKEN), "%s config authentication token", name)
-			assert.Empty(t, config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), "%s config machine credential", name)
 		}
 	}
 
@@ -395,6 +396,8 @@ func Test_AuthEntryPointDI_ClearsStoredTokensInLocalAndGlobalConfig(t *testing.T
 			require.NoError(t, err)
 
 			assertCleared(t, localConfig, globalConfig)
+			assert.Empty(t, localConfig.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), "the login deletes the local machine credential")
+			assert.Empty(t, globalConfig.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), "the login deletes the global machine credential")
 			if tc.assertPost != nil {
 				tc.assertPost(t, localConfig, globalConfig)
 			}
@@ -538,6 +541,16 @@ func newEnrolledAuthEnv(t *testing.T, authType string) *enrolledAuthEnv {
 		require.NoError(t, machinecredential.Save(t.Context(), config, machinecredential.Credential{ClientID: "client-1", Key: key}))
 	}
 	env.localConfig.Set(AuthTypeParameter, authType)
+	// assertCredentialKept reads the active credential from both configurations, as the app registers it
+	for _, config := range []configuration.Configuration{env.localConfig, env.globalConfig} {
+		require.NoError(t, auth.RegisterActiveCredential(config))
+	}
+	for _, config := range []configuration.Configuration{env.localConfig, env.globalConfig} {
+		// a host default that ignores Set, like the CLI's, under which the enrolled machine is the active credential
+		config.AddDefaultValue(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, func(configuration.Configuration, any) (any, error) { return true, nil })
+	}
+	// the enrolled machine's cached access token sits under the user OAuth token key
+	env.localConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, `{"access_token":"machine-access-token","token_type":"Bearer","expiry":"2999-01-01T00:00:00Z"}`)
 	if authType == auth.AUTH_TYPE_PAT {
 		env.localConfig.Set(ConfigurationNewAuthenticationToken, "snyk_uat.12345678.abcdefg-hijklmnop.qrstuvwxyz-123456")
 	}
@@ -569,7 +582,8 @@ func (e *enrolledAuthEnv) assertCredentialKept(t *testing.T) {
 	assert.NoError(t, loadStoredCredential(t, e.globalStorage), "global storage")
 	for name, config := range map[string]configuration.Configuration{"local": e.localConfig, "global": e.globalConfig} {
 		_, err := machinecredential.Load(config)
-		assert.NoError(t, err, "%s configuration still authenticates as the machine", name)
+		assert.NoError(t, err, "%s configuration still holds the machine credential", name)
+		assert.Equal(t, string(auth.CredentialKindMachine), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL), "%s configuration still authenticates as the machine", name)
 	}
 }
 
@@ -578,14 +592,34 @@ func Test_AuthEntryPointDI_FailedPATValidationKeepsTheMachineCredential(t *testi
 	validationErr := errors.New("invalid pat")
 	env.engine.EXPECT().InvokeWithConfig(workflow.NewWorkflowIdentifier("whoami"), gomock.Any()).
 		DoAndReturn(func(_ workflow.Identifier, validationConfig configuration.Configuration) ([]workflow.Data, error) {
-			_, loadErr := machinecredential.Load(validationConfig)
-			assert.ErrorIs(t, loadErr, machinecredential.ErrNotEnrolled, "the PAT is validated without the machine credential")
+			req, reqErr := http.NewRequest(http.MethodGet, "http://localhost/rest/self", http.NoBody)
+			require.NoError(t, reqErr)
+			require.NoError(t, auth.CreateAuthenticator(validationConfig, http.DefaultClient).AddAuthenticationHeader(req))
+			assert.Equal(t, "token snyk_uat.12345678.abcdefg-hijklmnop.qrstuvwxyz-123456", req.Header.Get("Authorization"), "the PAT is checked with the PAT, not the machine token")
 			return nil, validationErr
 		})
 
 	err := env.run()
 
 	require.ErrorIs(t, err, validationErr)
+	env.assertCredentialKept(t)
+}
+
+func Test_AuthEntryPointDI_FailedLegacyLoginKeepsTheMachineCredential(t *testing.T) {
+	env := newEnrolledAuthEnv(t, auth.AUTH_TYPE_TOKEN)
+	legacyErr := errors.New("legacy login failed")
+	env.engine.EXPECT().InvokeWithConfig(workflow.NewWorkflowIdentifier("legacycli"), gomock.Any()).
+		DoAndReturn(func(_ workflow.Identifier, legacyConfig configuration.Configuration) ([]workflow.Data, error) {
+			req, reqErr := http.NewRequest(http.MethodGet, "http://localhost/rest/self", http.NoBody)
+			require.NoError(t, reqErr)
+			require.NoError(t, auth.CreateAuthenticator(legacyConfig, http.DefaultClient).AddAuthenticationHeader(req))
+			assert.Empty(t, req.Header.Get("Authorization"), "the legacy login sends no machine token")
+			return nil, legacyErr
+		})
+
+	err := env.run()
+
+	require.ErrorIs(t, err, legacyErr)
 	env.assertCredentialKept(t)
 }
 
@@ -694,4 +728,19 @@ func Test_AuthEntryPointDI_UnusableCredentialStorageStopsBeforeTheLogin(t *testi
 			})
 		}
 	}
+}
+
+func Test_useUserCredential_OverridesACachedMachineCredentialOnTheConfigAndItsLaterClones(t *testing.T) {
+	parent := configuration.NewWithOpts(configuration.WithCachingEnabled(time.Hour))
+	require.NoError(t, auth.RegisterActiveCredential(parent))
+	parent.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	parent.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, `{"client_id":"c","private_key_pem":"k"}`)
+	child := parent.Clone()
+	require.Equal(t, string(auth.CredentialKindMachine), child.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL), "cached before the override")
+
+	useUserCredential(child)
+
+	assert.Equal(t, string(auth.CredentialKindUser), child.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+	assert.Equal(t, string(auth.CredentialKindUser), child.Clone().GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+	assert.Equal(t, string(auth.CredentialKindMachine), parent.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
 }

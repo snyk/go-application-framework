@@ -16,9 +16,6 @@ import (
 )
 
 // CONFIG_KEY_MACHINE_IDENTITY_STORAGE holds the JSON encoded credential of the enrolled machine.
-//
-// TEMPORARY: THE KEY IS NOT PERSISTED, BECAUSE THE LOGIN HIDES THE CREDENTIAL WITH A MEMORY-ONLY Set TO "".
-// PERSIST IT, AND DELETE THIS NOTE, ONCE THE LOGIN STOPS DOING SO.
 const CONFIG_KEY_MACHINE_IDENTITY_STORAGE = "INTERNAL_MACHINE_IDENTITY_STORAGE"
 
 // CONFIG_KEY_DEVICE_TOKEN is the configuration key of the single-use device token that machine.enroll
@@ -65,6 +62,8 @@ func Save(ctx context.Context, config configuration.Configuration, credential Cr
 	if err != nil {
 		return err
 	}
+	// marked on config itself: Clone does not copy the mark, and every workflow runs on a clone
+	config.PersistInStorage(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 	err = config.SetWithError(ctx, CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
 	switch {
 	case errors.Is(err, configuration.ErrNoStorage):

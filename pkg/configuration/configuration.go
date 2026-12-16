@@ -50,14 +50,14 @@ type Configuration interface {
 	Set(key string, value interface{})
 	Get(key string) interface{}
 	Unset(key string)
-	// SetWithError writes value to the storage under its lock, then sets it in memory. Unlike Set, it writes the
-	// storage even for a key not marked by PersistInStorage, returns storage errors, leaves memory unchanged on
-	// failure and returns ErrNoStorage without a storage.
+	// SetWithError is like Set, but it writes a key marked by PersistInStorage under the storage lock, returns the
+	// storage error and leaves memory unchanged on failure. A persisted key without a storage returns ErrNoStorage.
 	// It must not be called while holding the storage lock, which is not re-entrant.
 	SetWithError(ctx context.Context, key string, value interface{}) error
-	// UnsetWithError deletes key and its alternative keys from the storage under its lock, then from memory.
-	// Unlike Unset, it does not mark the keys for PersistInStorage, returns storage errors, leaves memory
-	// unchanged on failure and returns ErrNoStorage without a storage. It must not be called while holding the storage lock, which is not re-entrant.
+	// UnsetWithError deletes key and its alternative keys from the storage and from memory. Unlike Unset, it does
+	// not mark them for PersistInStorage. It writes under the storage lock, returns the storage error and leaves
+	// memory unchanged on failure. Without a storage it returns ErrNoStorage.
+	// It must not be called while holding the storage lock, which is not re-entrant.
 	UnsetWithError(ctx context.Context, key string) error
 	IsSet(key string) bool
 	GetString(key string) string
@@ -818,17 +818,19 @@ func (ev *extendedViper) Unset(key string) {
 }
 
 // SetWithError implements Configuration.SetWithError.
-//
-// TEMPORARY: IT WRITES THE STORAGE WHATEVER PersistInStorage SAYS. FOLLOW PersistInStorage LIKE Set ONCE NO
-// CALLER HIDES A STORED VALUE WITH A MEMORY-ONLY Set.
 func (ev *extendedViper) SetWithError(ctx context.Context, key string, value interface{}) error {
+	ev.mutex.Lock()
+	if !ev.persistedKeys[key] {
+		ev.viper.Set(key, value)
+		ev.clearCache(key)
+		ev.mutex.Unlock()
+		return nil
+	}
+	ev.mutex.Unlock()
 	return ev.persistThenApply(ctx, []string{key}, value)
 }
 
 // UnsetWithError implements Configuration.UnsetWithError.
-//
-// TEMPORARY: IT WRITES THE STORAGE WHATEVER PersistInStorage SAYS AND DOES NOT MARK THE KEYS PERSISTED. FOLLOW
-// PersistInStorage LIKE Unset ONCE NO CALLER HIDES A STORED VALUE WITH A MEMORY-ONLY Set.
 func (ev *extendedViper) UnsetWithError(ctx context.Context, key string) error {
 	return ev.persistThenApply(ctx, append([]string{key}, ev.GetAlternativeKeys(key)...), keyDeleted)
 }
