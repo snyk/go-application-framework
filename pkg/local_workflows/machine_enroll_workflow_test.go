@@ -786,7 +786,7 @@ func Test_machineEnroll_failedUserTokenRemovalNamesTheClient(t *testing.T) {
 	storage.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, gomock.Any()).DoAndReturn(func(_ string, value any) error {
 		assert.True(t, configuration.IsKeyDeleted(value), "the deletion marker is written")
 		return errDiskFull
-	}).Times(2) // both configurations are tried before the failure is returned
+	}) // both configurations share this storage, so it is tried once and later keys skip it
 	env.config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "previous-client-token")
 	env.config.SetStorage(storage)
 	invokeConfig := env.config.Clone()
@@ -800,6 +800,7 @@ func Test_machineEnroll_failedUserTokenRemovalNamesTheClient(t *testing.T) {
 	assert.Contains(t, err.Error(), "enrolled as client client-1, but a stored token could not be removed")
 	assert.Contains(t, err.Error(), "the machine credential is used")
 	assert.Contains(t, err.Error(), "instead of enrolling again")
+	assert.Contains(t, err.Error(), "removing "+auth.CONFIG_KEY_OAUTH_TOKEN+": disk full")
 	assert.NotContains(t, err.Error(), "private_key_pem")
 	_, err = machinecredential.Load(env.engine.GetConfiguration())
 	assert.NoError(t, err, "the saved credential is still published to the engine")
@@ -1174,5 +1175,36 @@ func Test_machineEnroll_fleetKeyReadableByOthersIsWarnedAboutAndStillEnrolls(t *
 				assert.Contains(t, logs.String(), "defaultMode 0400")
 			}
 		})
+	}
+}
+
+func Test_forgetStoredTokens_aFailedStorageStillClearsEveryKeyFromTheOtherConfiguration(t *testing.T) {
+	failing := mocks.NewMockStorage(gomock.NewController(t))
+	failing.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	failing.EXPECT().Unlock().Return(nil).AnyTimes()
+	failing.EXPECT().Set(auth.CONFIG_KEY_MACHINE_TOKEN, gomock.Any()).Return(nil)
+	failing.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, gomock.Any()).Return(errDiskFull)
+	config := configuration.NewWithOpts()
+	config.SetStorage(failing)
+	path := filepath.Join(t.TempDir(), "snyk.json")
+	engineConfig := configuration.NewWithOpts()
+	storage := configuration.NewJsonStorage(path)
+	engineConfig.SetStorage(storage)
+	keys := []string{auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, configuration.AUTHENTICATION_TOKEN, legacyTokenKey}
+	for _, key := range keys {
+		require.NoError(t, storage.Set(key, "stored-"+key))
+		engineConfig.Set(key, "stored-"+key)
+	}
+	logger := zerolog.Nop()
+
+	err := forgetStoredTokens(t.Context(), time.Minute, &logger, config, engineConfig)
+
+	require.ErrorIs(t, err, errDiskFull)
+	assert.Equal(t, "removing "+auth.CONFIG_KEY_OAUTH_TOKEN+": disk full", err.Error(), "the failure is reported once, with its key")
+	stored, readErr := os.ReadFile(path)
+	require.NoError(t, readErr)
+	for _, key := range keys {
+		assert.Empty(t, engineConfig.GetString(key), key)
+		assert.NotContains(t, string(stored), "stored-"+key)
 	}
 }

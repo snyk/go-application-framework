@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -839,6 +840,24 @@ func Test_deleteMachineCredentials_aFailedTokenRemovalStillClearsTheOtherConfigu
 		assert.Empty(t, working.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "the other configuration is cleared")
 		working.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "machine-token")
 	}
+}
+
+func Test_deleteMachineCredentials_leavesAConfigurationOutsideNamesWithoutAMachineTokenAlone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snyk.json")
+	storage := configuration.NewJsonStorage(path)
+	require.NoError(t, storage.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "machine-token"))
+	local := configuration.NewWithOpts()
+	local.SetStorage(storage)
+	local.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "machine-token")
+	global := configuration.NewWithOpts()
+	global.SetStorage(mocks.NewMockStorage(gomock.NewController(t)))
+
+	require.NoError(t, deleteMachineCredentials(map[string]configuration.Configuration{"global": global, "local": local}, []string{"local"}, true))
+
+	assert.Empty(t, local.GetString(auth.CONFIG_KEY_MACHINE_TOKEN))
+	stored, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(stored), "machine-token")
 }
 
 func Test_deleteMachineCredentials_aRemovedMachineTokenIsNotRemovedAgain(t *testing.T) {

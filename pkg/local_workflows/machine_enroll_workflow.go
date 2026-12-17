@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -172,20 +173,31 @@ func forgetStoredTokens(ctx context.Context, timeout time.Duration, logger *zero
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	// the machine token leaves both configurations first: a later failure must not leave the previous client's token in use
+	configs := []configuration.Configuration{config}
+	if engineConfig != config {
+		configs = append(configs, engineConfig)
+	}
+	var errs []error
+	var failedStorages []configuration.Storage
 	for _, key := range []string{auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, configuration.AUTHENTICATION_TOKEN, legacyTokenKey} {
-		var errs []error
-		for _, c := range []configuration.Configuration{config, engineConfig} {
+		for _, c := range configs {
+			storage := c.GetStorage()
+			// config is usually a clone sharing the engine's storage: a failure is reported once
+			if storage != nil && slices.Contains(failedStorages, storage) {
+				continue
+			}
 			err := c.UnsetWithError(ctx, key)
 			switch {
 			case errors.Is(err, configuration.ErrNoStorage):
 				c.Unset(key)
 			case err != nil:
-				errs = append(errs, err)
+				failedStorages = append(failedStorages, storage)
+				errs = append(errs, fmt.Errorf("removing %s: %w", key, err))
 			}
 		}
-		if err := errors.Join(errs...); err != nil {
-			return err
-		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
 	}
 	logger.Debug().Msg("removed the tokens stored before enrolling, if there were any")
 	return nil
