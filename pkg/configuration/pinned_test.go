@@ -1,6 +1,7 @@
 package configuration
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -362,4 +363,59 @@ func Test_WithPinnedFile_CloneWithoutHomeDirectoryLogsNothing(t *testing.T) {
 	assert.Empty(t, logs.String())
 	assert.Same(t, c.GetStorage(), clone.GetStorage())
 	assert.Equal(t, "b", clone.GetString("a"))
+}
+
+func Test_WithPinnedFile_ModeAndGroup_PersistsCrossPlatform(t *testing.T) {
+	// On Windows os.Getgid returns -1; pass a positive gid to verify the non-Unix no-op contract.
+	gid := os.Getgid()
+	if gid < 0 {
+		gid = 42
+	}
+	for _, mode := range []fs.FileMode{0o600, 0o640, 0o644} {
+		t.Run(mode.String(), func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "config.json")
+			c, err := NewWithError(WithPinnedFile(file), WithPinnedFileMode(mode), WithPinnedFileGroup(gid))
+			require.NoError(t, err)
+			c.PersistInStorage("a")
+
+			require.NoError(t, c.SetWithError(t.Context(), "a", "first"))
+			require.NoError(t, c.SetWithError(t.Context(), "a", "second"))
+
+			reread, err := NewWithError(WithPinnedFile(file), WithPinnedFileMode(mode), WithPinnedFileGroup(gid))
+			require.NoError(t, err)
+			assert.Equal(t, "second", reread.GetString("a"))
+		})
+	}
+}
+
+func Test_WithPinnedFile_InvalidModeAndGroupRejected(t *testing.T) {
+	tests := []struct {
+		name string
+		opt  Opts
+	}{
+		{name: "mode_0000", opt: WithPinnedFileMode(0)},
+		{name: "mode_0440", opt: WithPinnedFileMode(0o440)},
+		{name: "mode_0660", opt: WithPinnedFileMode(0o660)},
+		{name: "mode_0666", opt: WithPinnedFileMode(0o666)},
+		{name: "mode_0755", opt: WithPinnedFileMode(0o755)},
+		{name: "mode_setuid", opt: WithPinnedFileMode(fs.ModeSetuid | 0o640)},
+		{name: "negative_gid", opt: WithPinnedFileGroup(-1)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "config.json")
+			c, err := NewWithError(WithPinnedFile(file), tc.opt)
+			require.ErrorIs(t, err, ErrPinnedFileUnusable)
+			assert.Nil(t, c.GetStorage())
+			assert.ErrorIs(t, CheckStorage(t.Context(), c), ErrPinnedFileUnusable)
+
+			_, deriveErr := Derive(NewWithOpts(), WithPinnedFile(file), tc.opt)
+			assert.ErrorIs(t, deriveErr, ErrPinnedFileUnusable)
+
+			c.PersistInStorage("a")
+			c.Set("a", "x")
+			_, statErr := os.Stat(file)
+			assert.ErrorIs(t, statErr, fs.ErrNotExist)
+		})
+	}
 }

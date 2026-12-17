@@ -289,8 +289,10 @@ func WithPinnedFile(path string) Opts {
 	}
 }
 
-// WithPinnedFileMode sets the permissions for writes to a pinned file (default 0600).
-// JsonStorage.Refresh removes permissions outside mode. This option has no effect without WithPinnedFile.
+// WithPinnedFileMode sets the permissions for writes to a pinned file (default 0600) and the max
+// permissions JsonStorage.Refresh allows. Modes must include 0600 with no group/other write, execute,
+// or non-permission bits (otherwise ErrPinnedFileUnusable). On Windows, only the read-only bit applies.
+// Has no effect without WithPinnedFile.
 func WithPinnedFileMode(mode fs.FileMode) Opts {
 	return func(c Configuration) {
 		ev, ok := c.(*extendedViper)
@@ -301,8 +303,9 @@ func WithPinnedFileMode(mode fs.FileMode) Opts {
 	}
 }
 
-// WithPinnedFileGroup sets the group on writes to a pinned file on Unix.
-// By default the group is unchanged. This option has no effect without WithPinnedFile.
+// WithPinnedFileGroup sets the numeric Unix group ID on writes to a pinned file (default unchanged).
+// Negative values fail with ErrPinnedFileUnusable; 0 is valid. No-op on non-Unix platforms (including
+// Windows). Has no effect without WithPinnedFile.
 func WithPinnedFileGroup(gid int) Opts {
 	return func(c Configuration) {
 		ev, ok := c.(*extendedViper)
@@ -455,6 +458,10 @@ func (ev *extendedViper) pinFile() error {
 		ev.useMemory()
 		return err
 	}
+	if err := validatePinnedFileOptions(ev.pinnedFileMode, ev.pinnedFileGroup); err != nil {
+		ev.useMemory()
+		return err
+	}
 
 	path := filepath.Clean(ev.pinnedFile)
 	options := []JsonOption{WithConfiguration(ev), withBlankFileAsEmpty(), withExactNumbers()}
@@ -516,6 +523,18 @@ func validatePinnedFile(path string) error {
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		// nothing is read from a path that cannot be checked
 		return fmt.Errorf("configuration file path %q cannot be checked: %w", path, err)
+	}
+	return nil
+}
+
+// validatePinnedFileOptions rejects modes that omit owner read/write or grant group/other write, execute, or
+// non-permission bits, and rejects negative group IDs.
+func validatePinnedFileOptions(mode *fs.FileMode, group *int) error {
+	if mode != nil && (*mode&0o600 != 0o600 || *mode&^0o644 != 0) {
+		return fmt.Errorf("configuration file mode %#o must allow owner read/write and disallow group/other write or execute", *mode)
+	}
+	if group != nil && *group < 0 {
+		return fmt.Errorf("configuration file group ID %d must be non-negative", *group)
 	}
 	return nil
 }
