@@ -209,8 +209,10 @@ func secretsFromConfig(config configuration.Configuration) []string {
 		secrets = append(secrets, fleetKey)
 	}
 	secrets = append(secrets, machinecredential.SecretTerms(config)...)
-	if token, err := auth.GetOAuthToken(config); err == nil && token != nil {
-		secrets = append(secrets, token.AccessToken, token.RefreshToken)
+	for _, key := range []string{auth.CONFIG_KEY_OAUTH_TOKEN, auth.CONFIG_KEY_MACHINE_TOKEN} {
+		if token, err := auth.GetOAuthTokenFromKey(config, key); err == nil && token != nil {
+			secrets = append(secrets, token.AccessToken, token.RefreshToken)
+		}
 	}
 	return slices.DeleteFunc(secrets, func(secret string) bool { return secret == "" })
 }

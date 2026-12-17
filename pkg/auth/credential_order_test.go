@@ -226,12 +226,48 @@ func Test_CredentialOrder(t *testing.T) {
 				t.Helper()
 				return map[string]any{
 					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
-					auth.CONFIG_KEY_OAUTH_TOKEN:                           oauthTokenValue(t, "expired-machine", expired),
+					auth.CONFIG_KEY_MACHINE_TOKEN:                         oauthTokenValue(t, "expired-machine", expired),
 				}
 			},
 			env:      flagOn,
 			wantKind: auth.CredentialKindMachine,
 			check:    sendsMachineToken,
+		},
+		{
+			name: "enroll: valid cached machine token is sent without minting",
+			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
+					auth.CONFIG_KEY_MACHINE_TOKEN:                         oauthTokenValue(t, "cached-machine", valid),
+				}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check:    sendsHeader("Bearer cached-machine"),
+		},
+		{
+			name: "enrolled before the machine token had its own key: a fresh machine token is minted, not the old one sent",
+			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
+					auth.CONFIG_KEY_OAUTH_TOKEN:                           oauthTokenValue(t, "machine-cached-before-upgrade", valid),
+				}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check:    sendsMachineToken,
+		},
+		{
+			name: "machine token without a machine credential: nothing is active and no header is sent",
+			stored: func(t *testing.T, _ *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{auth.CONFIG_KEY_MACHINE_TOKEN: oauthTokenValue(t, "orphan-machine", valid)}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindNone,
+			check:    sendsHeader(""),
 		},
 		{
 			name: "enroll: revoked machine client never sends the API token",
@@ -460,4 +496,139 @@ func Test_ActiveCredential_FollowsAChangeOfItsInputsWithCachingOn(t *testing.T) 
 
 	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, false)
 	assert.Equal(t, string(auth.CredentialKindUser), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+}
+
+func Test_MachineToken_IsCachedUnderItsOwnKey(t *testing.T) {
+	server := fakeapi.NewServer(t)
+	config := configSources[1].open(t, map[string]any{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server)})
+	config.Set(configuration.API_URL, server.URL)
+	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+
+	req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
+	require.NoError(t, err)
+	require.NoError(t, auth.CreateAuthenticator(config, server.Client()).AddAuthenticationHeader(req))
+
+	next := configuration.NewWithOpts(configuration.WithFiles("snyk"))
+	sent := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+	require.NotEmpty(t, sent)
+	assert.Contains(t, next.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), sent)
+	assert.Empty(t, next.GetString(auth.CONFIG_KEY_OAUTH_TOKEN), "the OAuth key holds only user tokens")
+}
+
+func Test_MachineToken_ExpiryAfterAClientSecretLoginLeavesTheUserTokenUntouched(t *testing.T) {
+	server := fakeapi.NewServer(t)
+	userToken := oauthTokenValue(t, "client-secret-user", time.Now().Add(20*time.Minute))
+	// a client-secret login whose machine credential delete failed
+	config := configSources[1].open(t, map[string]any{
+		machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
+		auth.CONFIG_KEY_OAUTH_TOKEN:                           userToken,
+		auth.CONFIG_KEY_MACHINE_TOKEN:                         oauthTokenValue(t, "expired-machine", time.Now().Add(-time.Minute)),
+	})
+	config.Set(configuration.API_URL, server.URL)
+	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+
+	req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
+	require.NoError(t, err)
+	sendsMachineToken(t, server, req, auth.CreateAuthenticator(config, server.Client()).AddAuthenticationHeader(req))
+
+	assert.Equal(t, userToken, configuration.NewWithOpts(configuration.WithFiles("snyk")).GetString(auth.CONFIG_KEY_OAUTH_TOKEN))
+}
+
+func Test_MachineToken_MintedByAnotherProcessIsReadInsteadOfMintingAgain(t *testing.T) {
+	server := fakeapi.NewServer(t)
+	config := configSources[1].open(t, map[string]any{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server)})
+	config.Set(configuration.API_URL, server.URL)
+	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	authenticator := auth.CreateAuthenticator(config, server.Client())
+
+	other := configuration.NewWithOpts(configuration.WithFiles("snyk"))
+	other.PersistInStorage(auth.CONFIG_KEY_MACHINE_TOKEN)
+	other.Set(auth.CONFIG_KEY_MACHINE_TOKEN, oauthTokenValue(t, "other-process", time.Now().Add(20*time.Minute)))
+
+	req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
+	require.NoError(t, err)
+	require.NoError(t, authenticator.AddAuthenticationHeader(req))
+	assert.Equal(t, "Bearer other-process", req.Header.Get("Authorization"))
+	assert.Zero(t, server.TokenAttempts(), "no machine token is minted")
+}
+
+func Test_ActiveOAuthTokenKey(t *testing.T) {
+	machineCredential, _ := machineCredentialValue(t)
+	userToken := oauthTokenValue(t, "user-access-token", time.Now().Add(time.Hour))
+	tests := []struct {
+		name   string
+		values map[string]any
+		want   string
+	}{
+		{
+			name: "machine active",
+			values: map[string]any{
+				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
+				auth.CONFIG_KEY_MACHINE_TOKEN:                         oauthTokenValue(t, "machine-access-token", time.Now().Add(time.Hour)),
+			},
+			want: auth.CONFIG_KEY_MACHINE_TOKEN,
+		},
+		{
+			name: "machine active without a machine token",
+			values: map[string]any{
+				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
+				auth.CONFIG_KEY_OAUTH_TOKEN:                           userToken,
+			},
+			want: auth.CONFIG_KEY_MACHINE_TOKEN,
+		},
+		{
+			name:   "user active",
+			values: map[string]any{auth.CONFIG_KEY_OAUTH_TOKEN: userToken},
+			want:   auth.CONFIG_KEY_OAUTH_TOKEN,
+		},
+		{
+			name:   "no credential",
+			values: map[string]any{},
+			want:   auth.CONFIG_KEY_OAUTH_TOKEN,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := withActiveCredential(t, configuration.NewWithOpts())
+			config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+			for key, value := range tt.values {
+				config.Set(key, value)
+			}
+
+			assert.Equal(t, tt.want, auth.ActiveOAuthTokenKey(config))
+		})
+	}
+}
+
+func Test_GetOAuthTokenFromKey(t *testing.T) {
+	const key = "some_token_key"
+
+	t.Run("valid token", func(t *testing.T) {
+		config := configuration.NewWithOpts()
+		config.Set(key, oauthTokenValue(t, "access-token", time.Now().Add(time.Hour)))
+
+		token, err := auth.GetOAuthTokenFromKey(config, key)
+
+		require.NoError(t, err)
+		require.NotNil(t, token)
+		assert.Equal(t, "access-token", token.AccessToken)
+	})
+
+	t.Run("empty key", func(t *testing.T) {
+		token, err := auth.GetOAuthTokenFromKey(configuration.NewWithOpts(), key)
+
+		assert.NoError(t, err)
+		assert.Nil(t, token)
+	})
+
+	t.Run("invalid JSON", func(t *testing.T) {
+		config := configuration.NewWithOpts()
+		config.Set(key, "not-json")
+
+		token, err := auth.GetOAuthTokenFromKey(config, key)
+
+		var syntaxErr *json.SyntaxError
+		assert.ErrorAs(t, err, &syntaxErr)
+		assert.Nil(t, token)
+	})
 }

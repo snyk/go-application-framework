@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/rsa"
 	"net/http"
 	"testing"
 
@@ -78,4 +79,36 @@ func Test_CreateAppEngine_aPrivateKeyLoginIgnoresTheAPIURLOfTheStoredUserLogin(t
 
 	assert.Equal(t, 1, server.TokenRequests)
 	assert.Equal(t, server.URL, newFileBackedAppEngine(t).GetConfiguration().GetString(configuration.API_URL))
+}
+
+func Test_CreateAppEngine_aPrivateKeyLoginStoresAMachineToken(t *testing.T) {
+	server, keyPEM := newPrivateKeyLoginServer(t)
+	login := newFileBackedAppEngine(t)
+	login.GetConfiguration().Set(configuration.API_URL, server.URL)
+
+	require.NoError(t, loginWithPrivateKey(login, keyPEM))
+
+	stored := configuration.NewWithOpts(configuration.WithFiles("snyk"))
+	assert.NotEmpty(t, stored.GetString(auth.CONFIG_KEY_MACHINE_TOKEN))
+	assert.Empty(t, stored.GetString(auth.CONFIG_KEY_OAUTH_TOKEN), "the OAuth key holds only user tokens")
+}
+
+func Test_CreateAppEngine_aPrivateKeyLoginIntoAnotherRegionMintsThere(t *testing.T) {
+	first, keyPEM := newPrivateKeyLoginServer(t)
+	key, err := machineenrollment.ParseKeyPEM([]byte(keyPEM))
+	require.NoError(t, err)
+	publicKey, ok := key.Public().(*rsa.PublicKey)
+	require.True(t, ok)
+	second := fakeapi.NewServer(t)
+	second.RegisterClient("client-1", publicKey)
+	firstLogin := newFileBackedAppEngine(t)
+	firstLogin.GetConfiguration().Set(configuration.API_URL, first.URL)
+	require.NoError(t, loginWithPrivateKey(firstLogin, keyPEM))
+
+	secondLogin := newFileBackedAppEngine(t)
+	secondLogin.GetConfiguration().Set(configuration.API_URL, second.URL)
+	require.NoError(t, loginWithPrivateKey(secondLogin, keyPEM))
+
+	assert.Equal(t, 1, second.TokenRequests, "the new region mints the token")
+	assert.Equal(t, second.URL, newFileBackedAppEngine(t).GetConfiguration().GetString(configuration.API_URL))
 }
