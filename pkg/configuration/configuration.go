@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -116,7 +117,9 @@ type extendedViper struct {
 	defaultCache        *cache.Cache
 
 	// pinnedFile is the file given to WithPinnedFile. When it is set, configFiles are not used.
-	pinnedFile string
+	pinnedFile      string
+	pinnedFileMode  *fs.FileMode
+	pinnedFileGroup *int
 	// pinRejected is true when pinnedFile cannot name a configuration file, see validatePinnedFile.
 	pinRejected bool
 	// loadErr is the error of loadFiles, kept for CheckStorage: why the configuration has no storage although it asked
@@ -287,6 +290,34 @@ func WithPinnedFile(path string) Opts {
 	}
 }
 
+// WithPinnedFileMode sets the permissions for writes to a pinned file (default 0600) and the max
+// permissions JsonStorage.Refresh allows. Modes must include 0600 with no group/other write, execute,
+// or non-permission bits (otherwise ErrPinnedFileUnusable). On Windows, only the read-only bit applies.
+// Has no effect without WithPinnedFile.
+func WithPinnedFileMode(mode fs.FileMode) Opts {
+	return func(c Configuration) {
+		ev, ok := c.(*extendedViper)
+		if !ok {
+			panic("configuration must be used with WithPinnedFileMode()")
+		}
+		ev.pinnedFileMode = &mode
+	}
+}
+
+// WithPinnedFileGroup sets the numeric Unix group ID on writes to a pinned file (default unchanged).
+// Values outside [0, math.MaxUint32) fail with ErrPinnedFileUnusable on all platforms; 0 is valid.
+// Applying a valid group on writes is a no-op on non-Unix platforms (including Windows).
+// Has no effect without WithPinnedFile.
+func WithPinnedFileGroup(gid int) Opts {
+	return func(c Configuration) {
+		ev, ok := c.(*extendedViper)
+		if !ok {
+			panic("configuration must be used with WithPinnedFileGroup()")
+		}
+		ev.pinnedFileGroup = &gid
+	}
+}
+
 // PinnedFile returns the cleaned path that WithPinnedFile pinned config to. It returns empty when config is not pinned or
 // WithPinnedFile rejected the path, see validatePinnedFile. It reports the path even when the file could not be read, so
 // a default that sits next to the file, such as the profile directory, does not depend on the contents of the file.
@@ -429,9 +460,20 @@ func (ev *extendedViper) pinFile() error {
 		ev.useMemory()
 		return err
 	}
+	if err := validatePinnedFileOptions(ev.pinnedFileMode, ev.pinnedFileGroup); err != nil {
+		ev.useMemory()
+		return err
+	}
 
 	path := filepath.Clean(ev.pinnedFile)
-	ev.storage = NewJsonStorage(path, WithConfiguration(ev), withBlankFileAsEmpty(), withExactNumbers())
+	options := []JsonOption{WithConfiguration(ev), withBlankFileAsEmpty(), withExactNumbers()}
+	if ev.pinnedFileMode != nil {
+		options = append(options, withFileMode(*ev.pinnedFileMode))
+	}
+	if ev.pinnedFileGroup != nil {
+		options = append(options, withGroup(*ev.pinnedFileGroup))
+	}
+	ev.storage = NewJsonStorage(path, options...)
 	ev.configType = jsonFile
 	ev.viper.SetConfigFile(path)
 	ev.viper.SetConfigType(configFileType)
@@ -483,6 +525,18 @@ func validatePinnedFile(path string) error {
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		// nothing is read from a path that cannot be checked
 		return fmt.Errorf("configuration file path %q cannot be checked: %w", path, err)
+	}
+	return nil
+}
+
+// validatePinnedFileOptions rejects modes that omit owner read/write or grant group/other write, execute, or
+// non-permission bits, and rejects group IDs outside [0, math.MaxUint32).
+func validatePinnedFileOptions(mode *fs.FileMode, group *int) error {
+	if mode != nil && (*mode&0o600 != 0o600 || *mode&^0o644 != 0) {
+		return fmt.Errorf("configuration file mode %#o must allow owner read/write and disallow group/other write or execute", *mode)
+	}
+	if group != nil && (*group < 0 || int64(*group) >= math.MaxUint32) {
+		return fmt.Errorf("configuration file group ID %d must be in [0, %d)", *group, int64(math.MaxUint32))
 	}
 	return nil
 }
