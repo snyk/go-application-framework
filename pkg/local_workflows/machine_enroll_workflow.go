@@ -170,8 +170,7 @@ const legacyTokenKey = "api"
 // the storage and from both in-memory views, so the enrolled machine authenticates as the new client from now
 // on. Authenticators constructed before this keep their token object until they refresh it.
 func forgetStoredTokens(ctx context.Context, timeout time.Duration, logger *zerolog.Logger, config, engineConfig configuration.Configuration) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	defer cancel()
+	ctx = context.WithoutCancel(ctx)
 	// the machine token leaves both configurations first: a later failure must not leave the previous client's token in use
 	configs := []configuration.Configuration{config}
 	if engineConfig != config {
@@ -186,7 +185,10 @@ func forgetStoredTokens(ctx context.Context, timeout time.Duration, logger *zero
 			if storage != nil && slices.Contains(failedStorages, storage) {
 				continue
 			}
-			err := c.UnsetWithError(ctx, key)
+			// a timeout per call: a storage that timed out must not leave the other one an expired context
+			callCtx, cancel := context.WithTimeout(ctx, timeout)
+			err := c.UnsetWithError(callCtx, key)
+			cancel()
 			switch {
 			case errors.Is(err, configuration.ErrNoStorage):
 				c.Unset(key)

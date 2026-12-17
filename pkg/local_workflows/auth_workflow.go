@@ -226,26 +226,35 @@ func deleteMachineCredentials(configs map[string]configuration.Configuration, na
 	if !loggedIn {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), clearCredentialTimeout)
-	defer cancel()
 	for _, name := range names {
-		if err := machinecredential.Clear(ctx, configs[name]); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), clearCredentialTimeout)
+		err := machinecredential.Clear(ctx, configs[name])
+		cancel()
+		if err != nil {
 			// the machine stays active, so it keeps its token and the region the token was minted in
 			return fmt.Errorf("the login succeeded, but the machine credential is still stored in the %s configuration and will be used: %w", name, err)
 		}
 	}
 	var errs []error
+	var failedStorages []configuration.Storage
 	for _, name := range slices.Sorted(maps.Keys(configs)) {
 		c := configs[name]
 		// another process holding the machine credential may have minted a token this process never read
 		if !slices.Contains(names, name) && c.GetString(auth.CONFIG_KEY_MACHINE_TOKEN) == "" {
 			continue
 		}
+		storage := c.GetStorage()
+		if storage != nil && slices.Contains(failedStorages, storage) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), clearCredentialTimeout)
 		err := c.UnsetWithError(ctx, auth.CONFIG_KEY_MACHINE_TOKEN)
+		cancel()
 		switch {
 		case errors.Is(err, configuration.ErrNoStorage):
 			c.Unset(auth.CONFIG_KEY_MACHINE_TOKEN)
 		case err != nil:
+			failedStorages = append(failedStorages, storage)
 			errs = append(errs, fmt.Errorf("the login succeeded, but the machine token is still stored in the %s configuration: %w", name, err))
 		}
 	}

@@ -699,7 +699,12 @@ func (e *enrollEnv) storeUserToken(t *testing.T) string {
 
 func (e *enrollEnv) storedValues(t *testing.T) map[string]any {
 	t.Helper()
-	content, err := os.ReadFile(filepath.Join(e.configDir(), "snyk.json"))
+	return storedJSON(t, filepath.Join(e.configDir(), "snyk.json"))
+}
+
+func storedJSON(t *testing.T, path string) map[string]any {
+	t.Helper()
+	content, err := os.ReadFile(path)
 	require.NoError(t, err)
 	var values map[string]any
 	require.NoError(t, json.Unmarshal(content, &values))
@@ -1201,10 +1206,40 @@ func Test_forgetStoredTokens_aFailedStorageStillClearsEveryKeyFromTheOtherConfig
 
 	require.ErrorIs(t, err, errDiskFull)
 	assert.Equal(t, "removing "+auth.CONFIG_KEY_OAUTH_TOKEN+": disk full", err.Error(), "the failure is reported once, with its key")
-	stored, readErr := os.ReadFile(path)
-	require.NoError(t, readErr)
+	stored := storedJSON(t, path)
 	for _, key := range keys {
 		assert.Empty(t, engineConfig.GetString(key), key)
-		assert.NotContains(t, string(stored), "stored-"+key)
+		assert.NotContains(t, stored, key)
+	}
+}
+
+func Test_forgetStoredTokens_aTimedOutStorageLeavesTheOtherStorageItsOwnTimeout(t *testing.T) {
+	mockCtl := gomock.NewController(t)
+	stuck := mocks.NewMockStorage(mockCtl)
+	stuck.EXPECT().Lock(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, _ time.Duration) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}).Times(1)
+	config := configuration.NewWithOpts()
+	config.SetStorage(stuck)
+	healthy := mocks.NewMockStorage(mockCtl)
+	healthy.EXPECT().Lock(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, _ time.Duration) error {
+		return ctx.Err()
+	}).AnyTimes()
+	healthy.EXPECT().Unlock().Return(nil).AnyTimes()
+	healthy.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	engineConfig := configuration.NewWithOpts()
+	engineConfig.SetStorage(healthy)
+	keys := []string{auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, configuration.AUTHENTICATION_TOKEN, legacyTokenKey}
+	for _, key := range keys {
+		engineConfig.Set(key, "stored-"+key)
+	}
+	logger := zerolog.Nop()
+
+	err := forgetStoredTokens(t.Context(), 50*time.Millisecond, &logger, config, engineConfig)
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	for _, key := range keys {
+		assert.Empty(t, engineConfig.GetString(key), key)
 	}
 }
