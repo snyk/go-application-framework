@@ -491,3 +491,56 @@ func TestSave_ThroughACloneIsReadBackFromTheFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, credential.ClientID, loaded.ClientID)
 }
+
+func TestSaveThenLoad_RoundTripsOrigin(t *testing.T) {
+	open := fileBackedConfig(t)
+	credential := newCredential(t)
+	credential.Origin = "https://api.eu.snyk.io"
+
+	require.NoError(t, machinecredential.Save(t.Context(), open(), credential))
+
+	loaded, err := machinecredential.Load(open())
+	require.NoError(t, err)
+	assert.Equal(t, "https://api.eu.snyk.io", loaded.Origin)
+
+	identity, err := machinecredential.LoadIdentity(open())
+	require.NoError(t, err)
+	assert.Equal(t, "https://api.eu.snyk.io", identity.Origin)
+}
+
+func TestSave_OmitsOriginWhenEmpty(t *testing.T) {
+	open := fileBackedConfig(t)
+	config := open()
+
+	require.NoError(t, machinecredential.Save(t.Context(), config, newCredential(t)))
+
+	raw := config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	assert.NotContains(t, raw, `"origin"`)
+	identity, err := machinecredential.LoadIdentity(open())
+	require.NoError(t, err)
+	assert.Empty(t, identity.Origin)
+}
+
+func TestCanonicalOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{raw: "HTTPS://APP.EU.SNYK.IO/api/v1?x=1", want: "https://api.eu.snyk.io"},
+		{raw: "https://api.snyk.io:443/v1", want: "https://api.snyk.io"},
+		{raw: "https://api.snyk.io:", want: "https://api.snyk.io"},
+		{raw: "http://127.0.0.1:80/", want: "http://127.0.0.1"},
+		{raw: "http://127.0.0.1:54321/", want: "http://127.0.0.1:54321"},
+		{raw: "http://[::1]:8080/", want: "http://[::1]:8080"},
+		{raw: "http://[::1]:80/", want: "http://[::1]"},
+	} {
+		got, err := machinecredential.CanonicalOrigin(tc.raw)
+		require.NoError(t, err, tc.raw)
+		assert.Equal(t, tc.want, got, tc.raw)
+	}
+
+	for _, bad := range []string{"", "not-a-url", "ftp://api.snyk.io", "https://user:pass@api.snyk.io", "https://:443", "https://:"} {
+		_, err := machinecredential.CanonicalOrigin(bad)
+		assert.Error(t, err, bad)
+	}
+}
