@@ -2,9 +2,11 @@ package configuration
 
 import (
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 	"time"
 
@@ -389,10 +391,11 @@ func Test_WithPinnedFile_ModeAndGroup_PersistsCrossPlatform(t *testing.T) {
 }
 
 func Test_WithPinnedFile_InvalidModeAndGroupRejected(t *testing.T) {
-	tests := []struct {
+	type testCase struct {
 		name string
 		opt  Opts
-	}{
+	}
+	tests := []testCase{
 		{name: "mode_0000", opt: WithPinnedFileMode(0)},
 		{name: "mode_0440", opt: WithPinnedFileMode(0o440)},
 		{name: "mode_0660", opt: WithPinnedFileMode(0o660)},
@@ -400,6 +403,13 @@ func Test_WithPinnedFile_InvalidModeAndGroupRejected(t *testing.T) {
 		{name: "mode_0755", opt: WithPinnedFileMode(0o755)},
 		{name: "mode_setuid", opt: WithPinnedFileMode(fs.ModeSetuid | 0o640)},
 		{name: "negative_gid", opt: WithPinnedFileGroup(-1)},
+	}
+	if strconv.IntSize >= 64 {
+		maxUint32 := int64(math.MaxUint32)
+		tests = append(tests,
+			testCase{name: "gid_max_uint32", opt: WithPinnedFileGroup(int(maxUint32))},
+			testCase{name: "gid_overflow_uint32", opt: WithPinnedFileGroup(int(maxUint32 + 1))},
+		)
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

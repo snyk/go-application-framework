@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"syscall"
 	"testing"
 
@@ -102,30 +101,35 @@ func Test_JsonStorage_Group(t *testing.T) {
 }
 
 func Test_JsonStorage_Group_NotAllowed(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can set any group")
-	}
 	const contents = `{"existing":"value"}`
 
 	t.Run("replaced", func(t *testing.T) {
+		refuseChown(t)
 		path := filepath.Join(t.TempDir(), "config.json")
 		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
 
-		err := NewJsonStorage(path, withGroup(foreignGroup(t))).Set("key", "value")
+		err := NewJsonStorage(path, withGroup(42)).Set("key", "value")
 
 		require.ErrorIs(t, err, fs.ErrPermission)
 		assert.Equal(t, contents, readFileString(t, path))
 	})
 
 	t.Run("written in place", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses directory mode 0555 and does not fall back to in-place writes")
+		}
+		refuseChown(t)
 		dir := t.TempDir()
 		path := filepath.Join(dir, "config.json")
 		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
 		require.NoError(t, os.Chmod(dir, 0o555))
 		t.Cleanup(func() { assert.NoError(t, os.Chmod(dir, 0o755)) })
 
-		err := NewJsonStorage(path, withGroup(foreignGroup(t))).Set("key", "value")
+		err := NewJsonStorage(path, withGroup(42)).Set("key", "value")
 
+		var pathErr *os.PathError
+		require.ErrorAs(t, err, &pathErr)
+		assert.Equal(t, path, pathErr.Path)
 		require.ErrorIs(t, err, fs.ErrPermission)
 		assert.Equal(t, contents, readFileString(t, path))
 	})
@@ -146,6 +150,14 @@ func recordChown(t *testing.T) *[]chownCall {
 	}
 	t.Cleanup(func() { chownFile = os.Chown })
 	return &calls
+}
+
+func refuseChown(t *testing.T) {
+	t.Helper()
+	chownFile = func(path string, _, _ int) error {
+		return &os.PathError{Op: "chown", Path: path, Err: fs.ErrPermission}
+	}
+	t.Cleanup(func() { chownFile = os.Chown })
 }
 
 func refuseRename(t *testing.T) {
@@ -181,16 +193,4 @@ func otherGroup(t *testing.T) (int, bool) {
 		}
 	}
 	return 0, false
-}
-
-// foreignGroup returns a group the user does not belong to.
-func foreignGroup(t *testing.T) int {
-	t.Helper()
-	groups, err := os.Getgroups()
-	require.NoError(t, err)
-	gid := 0
-	for gid == os.Getgid() || slices.Contains(groups, gid) {
-		gid++
-	}
-	return gid
 }

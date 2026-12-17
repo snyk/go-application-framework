@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -304,8 +305,9 @@ func WithPinnedFileMode(mode fs.FileMode) Opts {
 }
 
 // WithPinnedFileGroup sets the numeric Unix group ID on writes to a pinned file (default unchanged).
-// Negative values fail with ErrPinnedFileUnusable; 0 is valid. No-op on non-Unix platforms (including
-// Windows). Has no effect without WithPinnedFile.
+// Values outside [0, math.MaxUint32) fail with ErrPinnedFileUnusable on all platforms; 0 is valid.
+// Applying a valid group on writes is a no-op on non-Unix platforms (including Windows).
+// Has no effect without WithPinnedFile.
 func WithPinnedFileGroup(gid int) Opts {
 	return func(c Configuration) {
 		ev, ok := c.(*extendedViper)
@@ -528,13 +530,13 @@ func validatePinnedFile(path string) error {
 }
 
 // validatePinnedFileOptions rejects modes that omit owner read/write or grant group/other write, execute, or
-// non-permission bits, and rejects negative group IDs.
+// non-permission bits, and rejects group IDs outside [0, math.MaxUint32).
 func validatePinnedFileOptions(mode *fs.FileMode, group *int) error {
 	if mode != nil && (*mode&0o600 != 0o600 || *mode&^0o644 != 0) {
 		return fmt.Errorf("configuration file mode %#o must allow owner read/write and disallow group/other write or execute", *mode)
 	}
-	if group != nil && *group < 0 {
-		return fmt.Errorf("configuration file group ID %d must be non-negative", *group)
+	if group != nil && (*group < 0 || int64(*group) >= math.MaxUint32) {
+		return fmt.Errorf("configuration file group ID %d must be in [0, %d)", *group, int64(math.MaxUint32))
 	}
 	return nil
 }
