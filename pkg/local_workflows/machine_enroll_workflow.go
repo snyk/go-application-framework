@@ -18,6 +18,7 @@ import (
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
+	"github.com/snyk/go-application-framework/pkg/configuration/profile"
 	"github.com/snyk/go-application-framework/pkg/local_workflows/config_utils"
 	"github.com/snyk/go-application-framework/pkg/networking/middleware"
 	"github.com/snyk/go-application-framework/pkg/runtimeinfo"
@@ -29,12 +30,17 @@ const (
 	flagDeviceToken           = machinecredential.CONFIG_KEY_DEVICE_TOKEN
 	flagFleetKey              = machinecredential.CONFIG_KEY_FLEET_KEY
 	flagFleetKeyFile          = "fleet-key-file"
+	flagScope                 = "scope"
+	flagGroup                 = "group"
+	scopeUser                 = "user"
+	scopeSystem               = "system"
 )
 
-const (
-	storeTimeout          = 30 * time.Second
-	storageLockRetryDelay = 100 * time.Millisecond
-)
+const storeTimeout = 30 * time.Second
+
+// resolveSystemBaseDir returns the fixed OS directory for system-scope credential files.
+// Tests replace it with a temporary directory so they never need elevated privileges.
+var resolveSystemBaseDir = machinecredential.SystemBaseDir
 
 var WORKFLOWID_MACHINE_ENROLL workflow.Identifier = workflow.NewWorkflowIdentifier(machineEnrollWorkflowName)
 
@@ -44,6 +50,8 @@ func InitMachineEnrollWorkflow(engine workflow.Engine) error {
 	flags.String(flagDeviceToken, "", "single-use device token issued for this machine")
 	flags.String(flagFleetKey, "", "fleet key registered for this machine, as its PEM file encoded in base64; other users of this system may see a command line argument")
 	flags.String(flagFleetKeyFile, "", "path to the PEM file of a fleet key registered for this machine")
+	flags.String(flagScope, scopeUser, "where to store the machine credential: user or system")
+	flags.String(flagGroup, "", "Unix group name or GID allowed to read the system credential file (requires --scope=system)")
 	flags.Bool(jsonFlag, false, "output the client id, enrolled machine id and key id in json format")
 
 	_, err := engine.Register(WORKFLOWID_MACHINE_ENROLL, workflow.ConfigurationOptionsFromFlagset(config_utils.MarkAsExperimental(flags)), machineEnrollEntryPoint)
@@ -59,7 +67,8 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 	if countNonEmpty(deviceToken, fleetKey, fleetKeyFile) != 1 {
 		return nil, fmt.Errorf("enrolling needs exactly one of --%s, --%s or --%s", flagDeviceToken, flagFleetKey, flagFleetKeyFile)
 	}
-	if err := checkCredentialStorage(invocationCtx.Context(), storeTimeout, config); err != nil {
+	target, err := prepareEnrollTarget(invocationCtx.Context(), config)
+	if err != nil {
 		return nil, err
 	}
 
@@ -68,15 +77,13 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 	networkAccess := invocationCtx.GetNetworkAccess().Clone()
 	networkAccess.AddErrorHandler(nil)
 	httpClient := networkAccess.GetUnauthorizedHttpClient()
-	apiURL := config.GetString(configuration.API_URL)
 	// The device token is single-use and the client key enrolls once: a replay after the server
 	// consumed them fails and orphans the client it created.
 	ctx := middleware.WithoutRetry(invocationCtx.Context())
 
 	var enrollment machineenrollment.Enrollment
-	var err error
 	if deviceToken != "" {
-		enrollment, err = machineenrollment.EnrollWithDeviceToken(ctx, httpClient, apiURL, deviceToken, time.Now())
+		enrollment, err = machineenrollment.EnrollWithDeviceToken(ctx, httpClient, target.apiURL, deviceToken, time.Now())
 	} else {
 		readFleetKey := func() (*ecdsa.PrivateKey, error) { return machineenrollment.DecodeFleetKey(fleetKey) }
 		if fleetKeyFile != "" {
@@ -85,30 +92,80 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 				return machineenrollment.ReadFleetKeyFile(fleetKeyFile)
 			}
 		}
-		enrollment, err = enrollWithFleetKey(ctx, invocationCtx.GetRuntimeInfo(), httpClient, apiURL, readFleetKey)
+		enrollment, err = enrollWithFleetKey(ctx, invocationCtx.GetRuntimeInfo(), httpClient, target.apiURL, readFleetKey)
 	}
 	if err != nil {
 		return nil, err
 	}
 
-	logReplacement := replacedCredentialLogger(invocationCtx, config)
-	credential := machinecredential.Credential{ClientID: enrollment.ClientID, Key: enrollment.Key}
-	if err = storeEnrollment(invocationCtx.Context(), storeTimeout, config, credential, deviceToken != ""); err != nil {
+	logReplacement := replacedCredentialLogger(invocationCtx, target.config)
+	credential := machinecredential.Credential{ClientID: enrollment.ClientID, Key: enrollment.Key, Origin: target.origin}
+	if err = storeEnrollment(invocationCtx.Context(), storeTimeout, target.config, credential, deviceToken != ""); err != nil {
 		return nil, err
 	}
 	logReplacement()
-	// Workflows run on a clone, so the engine's own configuration would not see the credential
-	// until the next start.
-	engineConfig := invocationCtx.GetEngine().GetConfiguration()
-	if engineConfig != config {
-		if err = machinecredential.Publish(engineConfig, credential); err != nil {
-			return nil, err
+	if target.userScope {
+		// Workflows run on a clone, so the engine's own configuration would not see the credential
+		// until the next start.
+		engineConfig := invocationCtx.GetEngine().GetConfiguration()
+		if engineConfig != config {
+			if err = machinecredential.Publish(engineConfig, credential); err != nil {
+				return nil, err
+			}
+		}
+		if err = forgetUserToken(invocationCtx.Context(), storeTimeout, invocationCtx.GetEnhancedLogger(), config, engineConfig); err != nil {
+			return nil, fmt.Errorf("enrolled as client %s, but the token stored by `snyk auth` could not be removed and will be used instead of the machine credential; remove the stored token instead of enrolling again: %w", credential.ClientID, err)
 		}
 	}
-	if err = forgetUserToken(invocationCtx.Context(), storeTimeout, invocationCtx.GetEnhancedLogger(), config, engineConfig); err != nil {
-		return nil, fmt.Errorf("enrolled as client %s, but the token stored by `snyk auth` could not be removed and will be used instead of the machine credential; remove the stored token instead of enrolling again: %w", credential.ClientID, err)
-	}
 	return enrollmentData(enrollment, config.GetBool(jsonFlag))
+}
+
+type enrollTarget struct {
+	userScope bool
+	apiURL    string
+	origin    string
+	config    configuration.Configuration
+}
+
+func prepareEnrollTarget(ctx context.Context, config configuration.Configuration) (enrollTarget, error) {
+	scope := config.GetString(flagScope)
+	if scope == "" && !config.IsSet(flagScope) {
+		scope = scopeUser
+	}
+	if scope != scopeUser && scope != scopeSystem {
+		return enrollTarget{}, fmt.Errorf("--%s must be %q or %q, got %q", flagScope, scopeUser, scopeSystem, scope)
+	}
+	group := config.GetString(flagGroup)
+	if group != "" && scope != scopeSystem {
+		return enrollTarget{}, fmt.Errorf("--%s requires --%s=%s", flagGroup, flagScope, scopeSystem)
+	}
+	if scope == scopeUser {
+		if err := checkCredentialStorage(ctx, storeTimeout, config); err != nil {
+			return enrollTarget{}, err
+		}
+		return enrollTarget{userScope: true, apiURL: config.GetString(configuration.API_URL), config: config}, nil
+	}
+
+	// Ignore stored user tokens so an admin's personal login under sudo cannot override SNYK_API.
+	origin, err := machinecredential.CanonicalOrigin(apiURLWithoutUserLogin(config))
+	if err != nil {
+		return enrollTarget{}, fmt.Errorf("enrolling in system scope failed: %w", err)
+	}
+	baseDir, err := resolveSystemBaseDir()
+	if err != nil {
+		return enrollTarget{}, fmt.Errorf("enrolling is refused because the system credential directory cannot be determined: %w", err)
+	}
+	profileName := profile.Name(config)
+	if profileName == "" {
+		profileName = config.GetString(profile.ConfigKey)
+	}
+	prepCtx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
+	targetCfg, err := machinecredential.OpenSystemConfig(prepCtx, baseDir, profileName, group)
+	if err != nil {
+		return enrollTarget{}, fmt.Errorf("enrolling is refused because the credential cannot be stored: %w", err)
+	}
+	return enrollTarget{apiURL: origin, origin: origin, config: targetCfg}, nil
 }
 
 func countNonEmpty(values ...string) int {
