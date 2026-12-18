@@ -9,6 +9,8 @@ import (
 	"github.com/snyk/error-catalog-golang-public/snyk_errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
 func TestUnixSystemBaseDir(t *testing.T) {
@@ -81,4 +83,20 @@ func TestSystemFilePath(t *testing.T) {
 		assert.Empty(t, got, badBase)
 		assert.Contains(t, err.Error(), "system configuration directory", badBase)
 	}
+}
+
+func TestSystemScopeEnabled(t *testing.T) {
+	assert.False(t, SystemScopeEnabled(nil))
+
+	cfg := configuration.NewInMemory()
+	assert.False(t, SystemScopeEnabled(cfg))
+
+	cfg.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
+	assert.True(t, SystemScopeEnabled(cfg))
+
+	t.Run("env_var_opt_in_with_internal_prefix", func(t *testing.T) {
+		t.Setenv("INTERNAL_MANAGED_MODE_SYSTEM_SCOPE_ENABLED", "true")
+		envCfg := configuration.NewWithOpts(configuration.WithSupportedEnvVarPrefixes("snyk_", "internal_"))
+		assert.True(t, SystemScopeEnabled(envCfg))
+	})
 }
