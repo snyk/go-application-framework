@@ -50,29 +50,39 @@ func testWindowsWritePolicy(t *testing.T) (trustPolicy, *windows.SID) {
 	}, user
 }
 
+func findACEForSID(t *testing.T, dacl *windows.ACL, target *windows.SID) *windows.ACCESS_ALLOWED_ACE {
+	t.Helper()
+	for i := range uint32(dacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		require.NoError(t, windows.GetAce(dacl, i, &ace))
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if sid.Equals(target) {
+			return ace
+		}
+	}
+	return nil
+}
+
 func TestCheckWindowsElevationWith(t *testing.T) {
 	system := wellKnownSID(t, windows.WinLocalSystemSid)
 	admins := wellKnownSID(t, windows.WinBuiltinAdministratorsSid)
-	users := wellKnownSID(t, windows.WinBuiltinUsersSid)
 
 	t.Run("system_user_allowed", func(t *testing.T) {
-		err := checkWindowsElevationWith(system, system, admins, func(*windows.SID) (bool, error) {
-			t.Fatal("isMember should not be called for SYSTEM")
-			return false, nil
+		err := checkWindowsElevationWith(func(sid *windows.SID) (bool, error) {
+			return sid.Equals(system), nil
 		})
 		require.NoError(t, err)
 	})
 
 	t.Run("elevated_admin_allowed", func(t *testing.T) {
-		err := checkWindowsElevationWith(users, system, admins, func(sid *windows.SID) (bool, error) {
-			assert.True(t, sid.Equals(admins))
-			return true, nil
+		err := checkWindowsElevationWith(func(sid *windows.SID) (bool, error) {
+			return sid.Equals(admins), nil
 		})
 		require.NoError(t, err)
 	})
 
 	t.Run("standard_user_rejected", func(t *testing.T) {
-		err := checkWindowsElevationWith(users, system, admins, func(*windows.SID) (bool, error) {
+		err := checkWindowsElevationWith(func(*windows.SID) (bool, error) {
 			return false, nil
 		})
 		require.Error(t, err)
@@ -81,48 +91,101 @@ func TestCheckWindowsElevationWith(t *testing.T) {
 
 	t.Run("membership_error_propagated", func(t *testing.T) {
 		wantErr := errors.New("token check failed")
-		err := checkWindowsElevationWith(users, system, admins, func(*windows.SID) (bool, error) {
+		err := checkWindowsElevationWith(func(*windows.SID) (bool, error) {
 			return false, wantErr
 		})
 		require.ErrorIs(t, err, wantErr)
 	})
 }
 
-func TestBuildProtectedDirSD_MatchesDefaultTrustPolicyAndGrantsUsersReadOnly(t *testing.T) {
-	sd, err := buildProtectedDirSD(nil)
-	require.NoError(t, err)
-
-	control, _, err := sd.Control()
-	require.NoError(t, err)
-	assert.NotZero(t, control&windows.SE_DACL_PROTECTED, "DACL must be protected from parent inheritance")
-
-	dacl, _, err := sd.DACL()
-	require.NoError(t, err)
-	require.NotNil(t, dacl)
-
+func TestBuildProtectedSD_MatchesDefaultTrustPolicy(t *testing.T) {
+	admins := wellKnownSID(t, windows.WinBuiltinAdministratorsSid)
+	users := wellKnownSID(t, windows.WinBuiltinUsersSid)
 	policy, err := defaultTrustPolicy()
 	require.NoError(t, err)
-	require.NoError(t, checkDACL("protected-dir", dacl, policy.writers))
 
+	t.Run("directory_grants_users_read_execute", func(t *testing.T) {
+		sd, err := buildProtectedSD("BA", nil, true)
+		require.NoError(t, err)
+
+		owner, _, err := sd.Owner()
+		require.NoError(t, err)
+		require.NotNil(t, owner)
+		assert.True(t, owner.Equals(admins), "protected SD must set trusted owner")
+
+		control, _, err := sd.Control()
+		require.NoError(t, err)
+		assert.NotZero(t, control&windows.SE_DACL_PROTECTED, "DACL must be protected from parent inheritance")
+
+		dacl, _, err := sd.DACL()
+		require.NoError(t, err)
+		require.NotNil(t, dacl)
+		require.NoError(t, checkDACL("protected-dir", dacl, policy.writers))
+
+		ace := findACEForSID(t, dacl, users)
+		require.NotNil(t, ace, "protected directory DACL must grant BUILTIN\\Users read/execute")
+		assert.Equal(t, uint8(windows.ACCESS_ALLOWED_ACE_TYPE), ace.Header.AceType)
+		assert.Equal(t, uint32(windows.FILE_GENERIC_READ|windows.FILE_GENERIC_EXECUTE), uint32(ace.Mask))
+		assert.Zero(t, ace.Mask&writeRights, "Users must not receive any write rights")
+		assert.Equal(t, uint8(windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT), ace.Header.AceFlags&windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT)
+	})
+
+	t.Run("lock_file_denies_users_access", func(t *testing.T) {
+		sd, err := buildProtectedSD("BA", nil, false)
+		require.NoError(t, err)
+
+		control, _, err := sd.Control()
+		require.NoError(t, err)
+		assert.NotZero(t, control&windows.SE_DACL_PROTECTED)
+
+		dacl, _, err := sd.DACL()
+		require.NoError(t, err)
+		require.NotNil(t, dacl)
+		require.NoError(t, checkDACL("protected-lock", dacl, policy.writers))
+		assert.Nil(t, findACEForSID(t, dacl, users), "lock file DACL must not grant BUILTIN\\Users any access")
+	})
+}
+
+func TestPromoteFileOwnerIfCurrentUser(t *testing.T) {
+	system := wellKnownSID(t, windows.WinLocalSystemSid)
 	users := wellKnownSID(t, windows.WinBuiltinUsersSid)
-	foundUsersRead := false
-	for i := range uint32(dacl.AceCount) {
-		var ace *windows.ACCESS_ALLOWED_ACE
-		require.NoError(t, windows.GetAce(dacl, i, &ace))
-		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-		if sid.Equals(users) {
-			foundUsersRead = true
-			assert.Equal(t, uint8(windows.ACCESS_ALLOWED_ACE_TYPE), ace.Header.AceType)
-			assert.Equal(t, uint32(windows.FILE_GENERIC_READ|windows.FILE_GENERIC_EXECUTE), uint32(ace.Mask))
-			assert.Zero(t, ace.Mask&writeRights, "Users must not receive any write rights")
-			assert.Equal(t, uint8(windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT), ace.Header.AceFlags&windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT)
-		}
-	}
-	assert.True(t, foundUsersRead, "protected DACL must grant BUILTIN\\Users read/execute")
+
+	t.Run("missing_file_is_noop", func(t *testing.T) {
+		_, user := testWindowsWritePolicy(t)
+		err := promoteFileOwnerIfCurrentUser(filepath.Join(t.TempDir(), "missing.json"), []*windows.SID{system}, user, user)
+		require.NoError(t, err)
+	})
+
+	t.Run("already_trusted_owner_is_noop", func(t *testing.T) {
+		f := newWindowsFixture(t, "")
+		err := promoteFileOwnerIfCurrentUser(f.path, []*windows.SID{f.user}, f.user, system)
+		require.NoError(t, err)
+	})
+
+	t.Run("untrusted_other_owner_is_left_untouched", func(t *testing.T) {
+		f := newWindowsFixture(t, "")
+		// File is owned by f.user; pretend currentUser is BUILTIN\Users so owner != currentUser.
+		err := promoteFileOwnerIfCurrentUser(f.path, []*windows.SID{system}, users, system)
+		require.NoError(t, err)
+	})
+
+	t.Run("directory_is_left_untouched", func(t *testing.T) {
+		f := newWindowsFixture(t, "")
+		err := promoteFileOwnerIfCurrentUser(f.baseDir, []*windows.SID{system}, f.user, system)
+		require.NoError(t, err)
+	})
+
+	t.Run("current_user_owner_updates_security_info", func(t *testing.T) {
+		f := newWindowsFixture(t, "")
+		// Setting owner to f.user exercises the real SetSecurityInfo path even when unprivileged.
+		err := promoteFileOwnerIfCurrentUser(f.path, []*windows.SID{system}, f.user, f.user)
+		require.NoError(t, err)
+	})
 }
 
 func TestOpenSystemConfig_WindowsRoundTripTrustedByReader(t *testing.T) {
 	policy, user := testWindowsWritePolicy(t)
+	users := wellKnownSID(t, windows.WinBuiltinUsersSid)
 
 	for _, profileName := range []string{"", "work"} {
 		name := profileName
@@ -138,6 +201,12 @@ func TestOpenSystemConfig_WindowsRoundTripTrustedByReader(t *testing.T) {
 			cfg, err := OpenSystemConfig(t.Context(), baseDir, profileName, "", withWriteWindowsPolicy(policy, user))
 			require.NoError(t, err)
 			assert.NoFileExists(t, path)
+
+			lockSD, err := windows.GetNamedSecurityInfo(path+".lock", windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+			require.NoError(t, err)
+			lockDACL, _, err := lockSD.DACL()
+			require.NoError(t, err)
+			assert.Nil(t, findACEForSID(t, lockDACL, users), "lock file must not grant BUILTIN\\Users read/lock access")
 
 			cred1 := newTestWindowsCredential(t, "client-win-1", "https://api.snyk.io")
 			require.NoError(t, SaveSystem(t.Context(), cfg, cred1))
@@ -166,11 +235,16 @@ func TestOpenSystemConfig_WindowsRoundTripTrustedByReader(t *testing.T) {
 	}
 }
 
-func TestOpenSystemConfig_WindowsProductionRoundTripWhenElevated(t *testing.T) {
-	if err := checkWindowsElevation(); err != nil {
-		t.Skipf("requires elevated administrator privileges: %v", err)
-	}
+func TestOpenSystemConfig_WindowsProductionElevationCheck(t *testing.T) {
 	baseDir := filepath.Join(t.TempDir(), "snyk")
+	if err := checkWindowsElevation(); err != nil {
+		_, openErr := OpenSystemConfig(t.Context(), baseDir, "", "")
+		require.Error(t, openErr)
+		assert.Contains(t, openErr.Error(), "administrator privileges")
+		assert.NoDirExists(t, baseDir)
+		return
+	}
+
 	path, err := SystemFilePath(baseDir, "")
 	require.NoError(t, err)
 
@@ -193,6 +267,19 @@ func TestOpenSystemConfig_WindowsRejectsGroupFlag(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Unix")
 	assert.NoDirExists(t, baseDir)
+}
+
+func TestEnsureSystemDirs_RejectsExistingJunctionBeforeCreatingChild(t *testing.T) {
+	f := newWindowsFixture(t, "")
+	require.NoError(t, os.Remove(f.path))
+	f.replaceWithJunction(t, f.baseDir)
+
+	childDir := filepath.Join(f.baseDir, "snyk_profiles")
+	trust := newSystemWriteConfig(withWriteWindowsPolicy(f.policy, f.user))
+	_, err := ensureSystemDirs(f.baseDir, []string{f.baseDir, childDir}, trust)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "reparse point")
+	assert.NoDirExists(t, childDir)
 }
 
 func TestOpenSystemConfig_WindowsRejectsUntrustedPathsAndReparsePoints(t *testing.T) {

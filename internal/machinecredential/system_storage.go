@@ -63,13 +63,29 @@ func (s *systemStorage) Lock(ctx context.Context, retryDelay time.Duration) erro
 	if err := checkSystemPath(s.baseDir, s.dirs, s.path, s.trust); err != nil {
 		return err
 	}
+	if err := ensureSystemLockFile(s.path+".lock", s.trust); err != nil {
+		return err
+	}
 	if err := s.Storage.Lock(ctx, retryDelay); err != nil {
 		return err
+	}
+	if err := ensureTrustedFileOwner(s.path+".lock", s.trust); err != nil {
+		return errors.Join(err, s.Storage.Unlock())
 	}
 	if err := checkSystemPath(s.baseDir, s.dirs, s.path, s.trust); err != nil {
 		return errors.Join(err, s.Storage.Unlock())
 	}
 	return nil
+}
+
+func (s *systemStorage) Set(key string, value any) error {
+	if err := s.Storage.Set(key, value); err != nil {
+		return err
+	}
+	if err := ensureTrustedFileOwner(s.path, s.trust); err != nil {
+		return err
+	}
+	return checkSystemFile(s.path, s.trust)
 }
 
 // OpenSystemConfig opens the pinned system-scope configuration for profileName under baseDir
@@ -317,6 +333,10 @@ func ensureSystemDirs(baseDir string, dirs []string, trust systemWriteConfig) ([
 	for _, dir := range dirs {
 		err := createSystemDir(dir, trust)
 		if errors.Is(err, os.ErrExist) {
+			if err = checkSystemDir(dir, trust); err != nil {
+				rollbackSystemDirs(created)
+				return nil, err
+			}
 			continue
 		}
 		if err != nil {

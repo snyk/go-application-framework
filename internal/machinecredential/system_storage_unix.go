@@ -94,6 +94,14 @@ func verifyProbeFileSecurity(*os.File, systemWriteConfig) error {
 	return nil
 }
 
+func ensureTrustedFileOwner(string, systemWriteConfig) error {
+	return nil
+}
+
+func ensureSystemLockFile(string, systemWriteConfig) error {
+	return nil
+}
+
 // checkSystemAncestors verifies every existing ancestor directory above baseDir up to trustRoot
 // matches the same owner and non-writable-by-others trust policy enforced by readTrustedFile.
 func checkSystemAncestors(baseDir string, trust systemWriteConfig) error {
