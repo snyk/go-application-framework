@@ -9,8 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
+	"strconv"
 	"strings"
 
+	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
@@ -49,11 +53,14 @@ func (e *AuthenticationError) Unwrap() error { return e.Err }
 type Credential struct {
 	ClientID string
 	Key      crypto.Signer
+	// Origin is the API origin the credential is bound to, or "" when it is not bound.
+	Origin string
 }
 
 type storedCredential struct {
 	ClientID      string `json:"client_id"`
 	PrivateKeyPEM string `json:"private_key_pem"`
+	Origin        string `json:"origin,omitempty"`
 }
 
 // Save persists credential as a single configuration value, then updates the in-memory view.
@@ -91,7 +98,18 @@ func encode(credential Credential) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	value, err := json.Marshal(storedCredential{ClientID: credential.ClientID, PrivateKeyPEM: string(keyPEM)})
+	origin := credential.Origin
+	if origin != "" {
+		origin, err = CanonicalOrigin(origin)
+		if err != nil {
+			return "", fmt.Errorf("failed encoding machine credential origin: %w", err)
+		}
+	}
+	value, err := json.Marshal(storedCredential{
+		ClientID:      credential.ClientID,
+		PrivateKeyPEM: string(keyPEM),
+		Origin:        origin,
+	})
 	if err != nil {
 		return "", fmt.Errorf("failed encoding machine credential: %w", err)
 	}
@@ -116,7 +134,14 @@ func Load(config configuration.Configuration) (Credential, error) {
 	if err != nil {
 		return Credential{}, err
 	}
-	return Credential{ClientID: stored.ClientID, Key: key}, nil
+	origin := stored.Origin
+	if origin != "" {
+		origin, err = CanonicalOrigin(origin)
+		if err != nil {
+			return Credential{}, fmt.Errorf("machine credential has invalid origin: %w", err)
+		}
+	}
+	return Credential{ClientID: stored.ClientID, Key: key, Origin: origin}, nil
 }
 
 // Identity is a loaded credential that signs client assertions without exposing its key.
@@ -138,7 +163,7 @@ func LoadIdentity(config configuration.Configuration) (Identity, error) {
 
 // Identity returns credential as an Identity, for a credential that is not stored yet.
 func (c Credential) Identity() Identity {
-	return Identity{ClientID: c.ClientID, Signer: NewSigner(c.Key)}
+	return Identity{ClientID: c.ClientID, Origin: c.Origin, Signer: NewSigner(c.Key)}
 }
 
 // SecretTerms returns the values of the stored credential that must not appear in logs: the PEM of
@@ -165,6 +190,42 @@ func SecretTerms(config configuration.Configuration) []string {
 // config so that its in-memory value matches the file.
 func CheckStorage(ctx context.Context, config configuration.Configuration) error {
 	return configuration.CheckStorage(ctx, config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+}
+
+// CanonicalOrigin normalizes rawURL into the canonical http(s) API origin stored in
+// Credential.Origin and used when matching a credential against an API endpoint.
+func CanonicalOrigin(rawURL string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Hostname() == "" || u.User != nil {
+		return "", errors.New("API URL must be a valid http(s) URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", errors.New("API URL must be a valid http(s) URL")
+	}
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port != "" {
+		portNum, parseErr := strconv.ParseUint(port, 10, 16)
+		if parseErr != nil || portNum == 0 {
+			return "", errors.New("API URL must be a valid http(s) URL")
+		}
+		if (scheme == "https" && portNum == 443) || (scheme == "http" && portNum == 80) {
+			port = ""
+		} else {
+			port = strconv.FormatUint(portNum, 10)
+		}
+	}
+	var canonicalHost string
+	switch {
+	case port != "":
+		canonicalHost = net.JoinHostPort(host, port)
+	case strings.Contains(host, ":"):
+		canonicalHost = "[" + host + "]"
+	default:
+		canonicalHost = host
+	}
+	return api.GetCanonicalApiUrl(url.URL{Scheme: scheme, Host: canonicalHost})
 }
 
 // Clear removes the stored credential. A failure is returned, and the in-memory view is only cleared once

@@ -20,6 +20,7 @@ import (
 	"github.com/snyk/go-httpauth/pkg/httpauth"
 
 	"github.com/snyk/go-application-framework/internal/api"
+	"github.com/snyk/go-application-framework/internal/configprofile"
 	"github.com/snyk/go-application-framework/internal/constants"
 	"github.com/snyk/go-application-framework/internal/machineid"
 	"github.com/snyk/go-application-framework/internal/presenters"
@@ -51,7 +52,7 @@ const (
 	orgLookupDefaultFailed      OrgLookup = "default_failed"
 
 	// defaultProfileDirName is the name of the profile directory in the default storage directory.
-	defaultProfileDirName = "snyk_profiles"
+	defaultProfileDirName = configprofile.DirName
 )
 
 type instrumentationRecorder struct {

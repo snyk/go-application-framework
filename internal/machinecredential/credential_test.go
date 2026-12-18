@@ -491,3 +491,128 @@ func TestSave_ThroughACloneIsReadBackFromTheFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, credential.ClientID, loaded.ClientID)
 }
+
+func TestSaveThenLoad_RoundTripsOrigin(t *testing.T) {
+	open := fileBackedConfig(t)
+	credential := newCredential(t)
+	credential.Origin = "HTTPS://APP.EU.SNYK.IO:0443/api/v1?"
+
+	require.NoError(t, machinecredential.Save(t.Context(), open(), credential))
+
+	loaded, err := machinecredential.Load(open())
+	require.NoError(t, err)
+	assert.Equal(t, "https://api.eu.snyk.io", loaded.Origin)
+
+	identity, err := machinecredential.LoadIdentity(open())
+	require.NoError(t, err)
+	assert.Equal(t, "https://api.eu.snyk.io", identity.Origin)
+}
+
+func TestSaveAndLoad_RejectsInvalidOrigin(t *testing.T) {
+	t.Run("save_rejects_invalid_origin", func(t *testing.T) {
+		open := fileBackedConfig(t)
+		credential := newCredential(t)
+		credential.Origin = "   "
+
+		err := machinecredential.Save(t.Context(), open(), credential)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "origin")
+	})
+
+	t.Run("load_rejects_invalid_stored_origin", func(t *testing.T) {
+		open := fileBackedConfig(t)
+		config := open()
+		require.NoError(t, machinecredential.Save(t.Context(), config, newCredential(t)))
+
+		raw := config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &doc))
+
+		for _, badOrigin := range []string{"   ", "not-a-url", "https://user:pass@api.snyk.io", "https://api.snyk.io:0"} {
+			doc["origin"] = badOrigin
+			encoded, err := json.Marshal(doc)
+			require.NoError(t, err)
+			config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, string(encoded))
+
+			_, err = machinecredential.Load(config)
+			require.Error(t, err, badOrigin)
+			assert.Contains(t, err.Error(), "invalid origin")
+		}
+	})
+
+	t.Run("load_normalizes_non_canonical_stored_origin", func(t *testing.T) {
+		open := fileBackedConfig(t)
+		config := open()
+		require.NoError(t, machinecredential.Save(t.Context(), config, newCredential(t)))
+
+		raw := config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &doc))
+		doc["origin"] = "HTTPS://APP.EU.SNYK.IO/v1?"
+		encoded, err := json.Marshal(doc)
+		require.NoError(t, err)
+		config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, string(encoded))
+
+		loaded, err := machinecredential.Load(config)
+		require.NoError(t, err)
+		assert.Equal(t, "https://api.eu.snyk.io", loaded.Origin)
+	})
+}
+
+func TestSave_OmitsOriginWhenEmpty(t *testing.T) {
+	open := fileBackedConfig(t)
+	config := open()
+
+	require.NoError(t, machinecredential.Save(t.Context(), config, newCredential(t)))
+
+	raw := config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	assert.NotContains(t, raw, `"origin"`)
+	identity, err := machinecredential.LoadIdentity(open())
+	require.NoError(t, err)
+	assert.Empty(t, identity.Origin)
+}
+
+func TestCanonicalOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{raw: "HTTPS://APP.EU.SNYK.IO/api/v1?x=1", want: "https://api.eu.snyk.io"},
+		{raw: "  https://api.snyk.io?  ", want: "https://api.snyk.io"},
+		{raw: "https://app.eu.snyk.io/api/v1?", want: "https://api.eu.snyk.io"},
+		{raw: "https://api.snyk.io/v1#section", want: "https://api.snyk.io"},
+		{raw: "https://api.snyk.io:443/v1", want: "https://api.snyk.io"},
+		{raw: "https://api.snyk.io:0443/v1", want: "https://api.snyk.io"},
+		{raw: "https://api.snyk.io:80/", want: "https://api.snyk.io:80"},
+		{raw: "http://api.snyk.io:443/", want: "http://api.snyk.io:443"},
+		{raw: "https://api.snyk.io:", want: "https://api.snyk.io"},
+		{raw: "http://127.0.0.1:80/", want: "http://127.0.0.1"},
+		{raw: "http://127.0.0.1:0080/", want: "http://127.0.0.1"},
+		{raw: "http://127.0.0.1:08080/", want: "http://127.0.0.1:8080"},
+		{raw: "http://127.0.0.1:54321/", want: "http://127.0.0.1:54321"},
+		{raw: "http://[::1]:8080/", want: "http://[::1]:8080"},
+		{raw: "http://[::1]:80/", want: "http://[::1]"},
+	} {
+		got, err := machinecredential.CanonicalOrigin(tc.raw)
+		require.NoError(t, err, tc.raw)
+		assert.Equal(t, tc.want, got, tc.raw)
+	}
+
+	for _, bad := range []string{
+		"",
+		"   ",
+		"not-a-url",
+		"ftp://api.snyk.io",
+		"https://user:pass@api.snyk.io",
+		"https://:443",
+		"https://:",
+		"https://api.snyk.io:0",
+		"https://api.snyk.io:65536",
+		"https://api.snyk.io:99999",
+	} {
+		got, err := machinecredential.CanonicalOrigin(bad)
+		require.Error(t, err, bad)
+		assert.Empty(t, got, bad)
+		assert.Contains(t, err.Error(), "valid http(s) URL", bad)
+	}
+}
