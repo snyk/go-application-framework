@@ -79,6 +79,14 @@ func TestOpenSystemConfig_UnixPermissionsGroupAndNonWideningPreflight(t *testing
 	info, err = os.Stat(systemFile)
 	require.NoError(t, err)
 	assert.Equal(t, fs.FileMode(0o640), info.Mode().Perm())
+
+	// Re-enrolling without --group resets the file to 0644.
+	cfg, err = machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "", testWriteOpts(root)...)
+	require.NoError(t, err)
+	require.NoError(t, machinecredential.SaveSystem(t.Context(), cfg, newSystemCred(t)))
+	info, err = os.Stat(systemFile)
+	require.NoError(t, err)
+	assert.Equal(t, fs.FileMode(0o644), info.Mode().Perm())
 }
 
 func TestOpenSystemConfig_UnixDirectoryModes(t *testing.T) {

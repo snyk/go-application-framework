@@ -86,7 +86,7 @@ func OpenSystemConfig(ctx context.Context, baseDir, profileName, group string, t
 	}
 
 	// Open and parse path while holding the storage lock so preflight validates both lock
-	// acquisition (bounded to 10s like CheckStorage) and file contents without racing a writer.
+	// acquisition and file contents without racing a writer.
 	target, err := openLockedSystemConfig(ctx, configuration.NewJsonStorage(path), opts)
 	if err != nil {
 		return nil, err

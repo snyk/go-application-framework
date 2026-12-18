@@ -122,8 +122,7 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 			return nil, fmt.Errorf("enrolled as client %s, but a stored token could not be removed; the machine credential is used, but remove the stored token instead of enrolling again: %w", credential.ClientID, err)
 		}
 	} else {
-		// Invalidate cached default values (system credential, active credential, API URL) so
-		// long-lived hosts see the newly enrolled system credential immediately.
+		// Long-lived hosts must see the new system credential without a restart.
 		config.ClearCache()
 		if engineConfig != nil && engineConfig != config {
 			engineConfig.ClearCache()
@@ -271,10 +270,6 @@ func checkCredentialStorage(ctx context.Context, timeout time.Duration, config c
 		return fmt.Errorf("enrolling is refused because the credential cannot be stored: %w", err)
 	}
 	return nil
-}
-
-func storeEnrollment(ctx context.Context, timeout time.Duration, config configuration.Configuration, credential machinecredential.Credential, usedDeviceToken bool) error {
-	return storeEnrollmentWith(ctx, timeout, config, credential, usedDeviceToken, machinecredential.Save)
 }
 
 func storeEnrollmentWith(ctx context.Context, timeout time.Duration, config configuration.Configuration, credential machinecredential.Credential, usedDeviceToken bool, save func(context.Context, configuration.Configuration, machinecredential.Credential) error) error {

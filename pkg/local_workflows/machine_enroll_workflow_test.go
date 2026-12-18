@@ -550,7 +550,7 @@ func Test_storeEnrollment_persistsEvenWhenTheInvocationIsAlreadyCancelled(t *tes
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	err := storeEnrollment(canceled, time.Minute, config, newTestEnrollment(t), true)
+	err := storeEnrollmentWith(canceled, time.Minute, config, newTestEnrollment(t), true, machinecredential.Save)
 
 	require.NoError(t, err)
 	credential, err := machinecredential.Load(openFileBackedConfig())
@@ -569,7 +569,7 @@ func Test_storeEnrollment_givesUpWhenAnotherHolderKeepsTheLock(t *testing.T) {
 	config.SetStorage(storage)
 
 	start := time.Now()
-	err := storeEnrollment(t.Context(), 50*time.Millisecond, config, newTestEnrollment(t), false)
+	err := storeEnrollmentWith(t.Context(), 50*time.Millisecond, config, newTestEnrollment(t), false, machinecredential.Save)
 
 	require.Error(t, err)
 	assert.Less(t, time.Since(start), 5*time.Second)
