@@ -119,8 +119,5 @@ func TestBoundOrigin(t *testing.T) {
 	}))
 
 	assert.Equal(t, "https://api.eu.snyk.io", machinecredential.BoundOrigin(config, true))
-	assert.Empty(t, machinecredential.BoundOrigin(config, false), "no machine credential is active")
-
-	config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "user scope credential")
-	assert.Empty(t, machinecredential.BoundOrigin(config, true), "the user scope credential is the active one")
+	assert.Empty(t, machinecredential.BoundOrigin(config, false), "the system scope credential is not the active one")
 }

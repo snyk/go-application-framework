@@ -62,15 +62,24 @@ func activeCredential(config configuration.Configuration) CredentialKind {
 	return CredentialKindNone
 }
 
-// activeMachineKey returns the key of the active machine credential, or "" while no machine credential is active.
-func activeMachineKey(config configuration.Configuration) string {
-	if CurrentCredential(config) != CredentialKindMachine {
-		return ""
+// CredentialScope names where the active credential is stored. Only a machine credential can come from the system
+// scope.
+type CredentialScope string
+
+const (
+	CredentialScopeUser   CredentialScope = "user"
+	CredentialScopeSystem CredentialScope = "system"
+)
+
+// CurrentCredentialScope returns CredentialScopeSystem while the system scope machine credential is active, and
+// CredentialScopeUser otherwise.
+func CurrentCredentialScope(config configuration.Configuration) CredentialScope {
+	// a user scope machine credential wins over the system one, so a machine without it is the system one
+	if CurrentCredential(config) == CredentialKindMachine &&
+		config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE) == "" {
+		return CredentialScopeSystem
 	}
-	if config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE) != "" {
-		return machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE
-	}
-	return machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE
+	return CredentialScopeUser
 }
 
 // ActiveOAuthTokenKey returns the key that holds the OAuth token of the active credential: CONFIG_KEY_MACHINE_TOKEN

@@ -64,7 +64,7 @@ func StoredClientCredential(config configuration.Configuration) (clientID, priva
 func CreateAuthenticator(config configuration.Configuration, httpClient *http.Client) Authenticator {
 	switch CurrentCredential(config) {
 	case CredentialKindMachine:
-		if activeMachineKey(config) == machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE {
+		if CurrentCredentialScope(config) == CredentialScopeSystem {
 			return systemMachineAuthenticator(config, httpClient)
 		}
 		// a stored credential that cannot be read is an error rather than a reason to fall back

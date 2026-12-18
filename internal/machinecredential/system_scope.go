@@ -179,9 +179,9 @@ func systemFileOf(config configuration.Configuration) string {
 }
 
 // BoundOrigin returns the origin that requests must go to while the system scope machine credential is active, or ""
-// while requests are not bound to an endpoint. machineActive tells whether a machine credential is the active one.
-func BoundOrigin(config configuration.Configuration, machineActive bool) string {
-	if !machineActive || config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE) != "" {
+// while requests are not bound to an endpoint. systemScope tells whether the system scope credential is the active one.
+func BoundOrigin(config configuration.Configuration, systemScope bool) string {
+	if !systemScope {
 		return ""
 	}
 	return SystemOrigin(config)
