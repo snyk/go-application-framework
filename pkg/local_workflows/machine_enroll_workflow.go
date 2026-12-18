@@ -68,7 +68,7 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 	if countNonEmpty(deviceToken, fleetKey, fleetKeyFile) != 1 {
 		return nil, fmt.Errorf("enrolling needs exactly one of --%s, --%s or --%s", flagDeviceToken, flagFleetKey, flagFleetKeyFile)
 	}
-	target, err := prepareEnrollTarget(invocationCtx.Context(), config)
+	target, storeConfig, err := prepareEnrollTarget(invocationCtx.Context(), config)
 	if err != nil {
 		return nil, err
 	}
@@ -99,13 +99,13 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 		return nil, err
 	}
 
-	logReplacement := replacedCredentialLogger(invocationCtx, target)
+	logReplacement := replacedCredentialLogger(invocationCtx, storeConfig, target.userScope)
 	credential := machinecredential.Credential{ClientID: enrollment.ClientID, Key: enrollment.Key, Origin: target.origin}
 	saveFn := machinecredential.SaveSystem
 	if target.userScope {
 		saveFn = machinecredential.Save
 	}
-	if err = storeEnrollmentWith(invocationCtx.Context(), storeTimeout, target.config, credential, deviceToken != "", saveFn); err != nil {
+	if err = storeEnrollmentWith(invocationCtx.Context(), storeTimeout, storeConfig, credential, deviceToken != "", saveFn); err != nil {
 		return nil, err
 	}
 	logReplacement()
@@ -135,42 +135,47 @@ type enrollTarget struct {
 	userScope bool
 	apiURL    string
 	origin    string
-	config    configuration.Configuration
 }
 
-func prepareEnrollTarget(ctx context.Context, config configuration.Configuration) (enrollTarget, error) {
+// prepareEnrollTarget also returns the configuration to store the credential through. In system scope it is a clone of
+// config holding the write-enabled system storage, because config may be the engine's own.
+func prepareEnrollTarget(ctx context.Context, config configuration.Configuration) (enrollTarget, configuration.Configuration, error) {
 	scope, group, err := parseEnrollScope(config)
 	if err != nil {
-		return enrollTarget{}, err
+		return enrollTarget{}, nil, err
 	}
 	if scope == auth.CredentialScopeUser {
 		if err = checkCredentialStorage(ctx, storeTimeout, config); err != nil {
-			return enrollTarget{}, err
+			return enrollTarget{}, nil, err
 		}
-		return enrollTarget{userScope: true, apiURL: config.GetString(configuration.API_URL), config: config}, nil
+		return enrollTarget{userScope: true, apiURL: config.GetString(configuration.API_URL)}, config, nil
 	}
 
 	// Ignore stored user/machine tokens and any prior system credential origin so only explicit
 	// API configuration (or the default endpoint) selects the enrollment target.
 	origin, err := machinecredential.CanonicalOrigin(apiURLForSystemEnroll(config))
 	if err != nil {
-		return enrollTarget{}, fmt.Errorf("enrolling in system scope failed: %w", err)
+		return enrollTarget{}, nil, fmt.Errorf("enrolling in system scope failed: %w", err)
 	}
 	baseDir, err := machinecredential.SystemEnrollBaseDir()
 	if err != nil {
-		return enrollTarget{}, fmt.Errorf("enrolling is refused because the system credential directory cannot be determined: %w", err)
+		return enrollTarget{}, nil, fmt.Errorf("enrolling is refused because the system credential directory cannot be determined: %w", err)
 	}
 	profileName, err := resolveEnrollProfileName(config)
 	if err != nil {
-		return enrollTarget{}, err
+		return enrollTarget{}, nil, err
 	}
 	prepCtx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
-	targetCfg, err := machinecredential.OpenSystemConfig(prepCtx, baseDir, profileName, group, machinecredential.SystemEnrollTrust...)
-	if err != nil {
-		return enrollTarget{}, fmt.Errorf("enrolling is refused because the credential cannot be stored: %w", err)
+	storage, err := machinecredential.PrepareSystemStorage(prepCtx, baseDir, profileName, group, machinecredential.SystemEnrollTrust...)
+	storeConfig := config.Clone()
+	if err == nil {
+		err = configuration.SetScopedStorage(storeConfig, storage, machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE)
 	}
-	return enrollTarget{apiURL: origin, origin: origin, config: targetCfg}, nil
+	if err != nil {
+		return enrollTarget{}, nil, fmt.Errorf("enrolling is refused because the credential cannot be stored: %w", err)
+	}
+	return enrollTarget{apiURL: origin, origin: origin}, storeConfig, nil
 }
 
 func parseEnrollScope(config configuration.Configuration) (scope auth.CredentialScope, group string, err error) {
@@ -336,9 +341,9 @@ func storeFailure(clientID string, usedDeviceToken bool, cause error) error {
 // replacedCredentialLogger reads the stored credential now, as storing overwrites it, and returns the
 // function that logs its replacement. It never blocks enrolling: a stored credential that can't be
 // read is replaced too.
-func replacedCredentialLogger(invocationCtx workflow.InvocationContext, target enrollTarget) func() {
+func replacedCredentialLogger(invocationCtx workflow.InvocationContext, config configuration.Configuration, userScope bool) func() {
 	logger := invocationCtx.GetEnhancedLogger()
-	previous, err := loadPreviousIdentity(target)
+	previous, err := loadPreviousIdentity(config, userScope)
 	switch {
 	case err == nil:
 		return func() { logger.Warn().Msgf("replaced the credential of client %s", previous.ClientID) }
@@ -348,13 +353,13 @@ func replacedCredentialLogger(invocationCtx workflow.InvocationContext, target e
 	return func() {}
 }
 
-// loadPreviousIdentity reads the system credential from the pinned configuration, which holds the
-// file value already; loading it does not refresh the storage, so the file mode stays until the write.
-func loadPreviousIdentity(target enrollTarget) (machinecredential.Identity, error) {
-	if target.userScope {
-		return machinecredential.LoadIdentity(target.config)
+// loadPreviousIdentity reads the system credential through the registered system storage, which never
+// changes the file, so the file mode stays until the write.
+func loadPreviousIdentity(config configuration.Configuration, userScope bool) (machinecredential.Identity, error) {
+	if userScope {
+		return machinecredential.LoadIdentity(config)
 	}
-	return machinecredential.LoadSystemIdentity(target.config)
+	return machinecredential.LoadSystemIdentity(config)
 }
 
 // enrollWithFleetKey calls readFleetKey only once the machine's identifiers are known, so a machine

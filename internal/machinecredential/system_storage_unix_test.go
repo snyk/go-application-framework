@@ -28,6 +28,18 @@ func testWriteOpts(trustRoot string) []machinecredential.SystemReaderOption {
 	}
 }
 
+// openSystemConfig prepares the system storage and registers it on a fresh configuration, as enrolment does.
+func openSystemConfig(t *testing.T, ctx context.Context, baseDir, profileName, group string, opts ...machinecredential.SystemReaderOption) (configuration.Configuration, error) {
+	t.Helper()
+	storage, err := machinecredential.PrepareSystemStorage(ctx, baseDir, profileName, group, opts...)
+	if err != nil {
+		return nil, err
+	}
+	cfg := configuration.NewWithOpts()
+	require.NoError(t, configuration.SetScopedStorage(cfg, storage, machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE))
+	return cfg, nil
+}
+
 func currentUserGroup(t *testing.T) (name string, gid int) {
 	t.Helper()
 	u, err := user.Current()
@@ -46,24 +58,24 @@ func newSystemCred(t *testing.T) machinecredential.Credential {
 	return cred
 }
 
-func TestOpenSystemConfig_UnixRequiresRootByDefault(t *testing.T) {
+func TestPrepareSystemStorage_UnixRequiresRootByDefault(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root")
 	}
 	baseDir := filepath.Join(t.TempDir(), "snyk-system")
-	_, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "")
+	_, err := openSystemConfig(t, t.Context(), baseDir, "", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "root privileges")
 	assert.NoDirExists(t, baseDir)
 }
 
-func TestOpenSystemConfig_UnixPermissionsGroupAndNonWideningPreflight(t *testing.T) {
+func TestPrepareSystemStorage_UnixPermissionsGroupAndNonWideningPreflight(t *testing.T) {
 	root := t.TempDir()
 	baseDir := filepath.Join(root, "snyk-system")
 	systemFile := filepath.Join(baseDir, "snyk.json")
 
 	// Default system config writes 0644.
-	cfg, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "", testWriteOpts(root)...)
+	cfg, err := openSystemConfig(t, t.Context(), baseDir, "", "", testWriteOpts(root)...)
 	require.NoError(t, err)
 	require.NoError(t, machinecredential.SaveSystem(t.Context(), cfg, newSystemCred(t)))
 	info, err := os.Stat(systemFile)
@@ -73,7 +85,7 @@ func TestOpenSystemConfig_UnixPermissionsGroupAndNonWideningPreflight(t *testing
 	// Group by name or canonical numeric GID writes 0640 with that group.
 	groupName, wantGID := currentUserGroup(t)
 	for _, groupArg := range []string{groupName, strconv.Itoa(wantGID)} {
-		cfg, err = machinecredential.OpenSystemConfig(t.Context(), baseDir, "", groupArg, testWriteOpts(root)...)
+		cfg, err = openSystemConfig(t, t.Context(), baseDir, "", groupArg, testWriteOpts(root)...)
 		require.NoError(t, err, groupArg)
 		require.NoError(t, machinecredential.SaveSystem(t.Context(), cfg, newSystemCred(t)))
 		info, err = os.Stat(systemFile)
@@ -85,14 +97,14 @@ func TestOpenSystemConfig_UnixPermissionsGroupAndNonWideningPreflight(t *testing
 	}
 
 	// Opening without --group does not widen an existing 0640 file before SaveSystem.
-	_, err = machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "", testWriteOpts(root)...)
+	_, err = openSystemConfig(t, t.Context(), baseDir, "", "", testWriteOpts(root)...)
 	require.NoError(t, err)
 	info, err = os.Stat(systemFile)
 	require.NoError(t, err)
 	assert.Equal(t, fs.FileMode(0o640), info.Mode().Perm())
 
 	// Re-enrolling without --group resets the file to 0644.
-	cfg, err = machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "", testWriteOpts(root)...)
+	cfg, err = openSystemConfig(t, t.Context(), baseDir, "", "", testWriteOpts(root)...)
 	require.NoError(t, err)
 	require.NoError(t, machinecredential.SaveSystem(t.Context(), cfg, newSystemCred(t)))
 	info, err = os.Stat(systemFile)
@@ -100,14 +112,14 @@ func TestOpenSystemConfig_UnixPermissionsGroupAndNonWideningPreflight(t *testing
 	assert.Equal(t, fs.FileMode(0o644), info.Mode().Perm())
 }
 
-func TestOpenSystemConfig_UnixDirectoryModes(t *testing.T) {
+func TestPrepareSystemStorage_UnixDirectoryModes(t *testing.T) {
 	t.Run("creates_0755_despite_restrictive_umask", func(t *testing.T) {
 		oldUmask := syscall.Umask(0o077)
 		t.Cleanup(func() { syscall.Umask(oldUmask) })
 
 		root := t.TempDir()
 		baseDir := filepath.Join(root, "snyk-system")
-		_, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "work", "", testWriteOpts(root)...)
+		_, err := openSystemConfig(t, t.Context(), baseDir, "work", "", testWriteOpts(root)...)
 		require.NoError(t, err)
 
 		for _, dir := range []string{baseDir, filepath.Join(baseDir, "snyk_profiles")} {
@@ -123,7 +135,7 @@ func TestOpenSystemConfig_UnixDirectoryModes(t *testing.T) {
 		require.NoError(t, os.MkdirAll(baseDir, 0o750))
 		require.NoError(t, os.Chmod(baseDir, 0o750))
 
-		_, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "", testWriteOpts(root)...)
+		_, err := openSystemConfig(t, t.Context(), baseDir, "", "", testWriteOpts(root)...)
 		require.NoError(t, err)
 
 		info, err := os.Stat(baseDir)
@@ -132,7 +144,7 @@ func TestOpenSystemConfig_UnixDirectoryModes(t *testing.T) {
 	})
 }
 
-func TestOpenSystemConfig_UnixRejectsUntrustedTarget(t *testing.T) {
+func TestPrepareSystemStorage_UnixRejectsUntrustedTarget(t *testing.T) {
 	tests := []struct {
 		name    string
 		setup   func(t *testing.T, baseDir string)
@@ -176,19 +188,19 @@ func TestOpenSystemConfig_UnixRejectsUntrustedTarget(t *testing.T) {
 			baseDir := filepath.Join(root, "snyk-system")
 			tc.setup(t, baseDir)
 
-			_, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "", testWriteOpts(root)...)
+			_, err := openSystemConfig(t, t.Context(), baseDir, "", "", testWriteOpts(root)...)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantErr)
 		})
 	}
 }
 
-func TestOpenSystemConfig_UnixUnknownGroupAndUnwritableDirFail(t *testing.T) {
+func TestPrepareSystemStorage_UnixUnknownGroupAndUnwritableDirFail(t *testing.T) {
 	for _, badGroup := range []string{"no-such-snyk-group-for-test", "999999999", "-1"} {
 		t.Run("unknown_group_"+badGroup, func(t *testing.T) {
 			root := t.TempDir()
 			baseDir := filepath.Join(root, "snyk")
-			_, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", badGroup, testWriteOpts(root)...)
+			_, err := openSystemConfig(t, t.Context(), baseDir, "", badGroup, testWriteOpts(root)...)
 			require.Error(t, err)
 			assert.NoDirExists(t, baseDir, "failed group resolution must not create baseDir")
 		})
@@ -204,7 +216,7 @@ func TestOpenSystemConfig_UnixUnknownGroupAndUnwritableDirFail(t *testing.T) {
 		require.NoError(t, os.Chmod(parent, 0o500))
 		t.Cleanup(func() { assert.NoError(t, os.Chmod(parent, 0o700)) })
 
-		_, err := machinecredential.OpenSystemConfig(t.Context(), filepath.Join(parent, "snyk"), "", "", testWriteOpts(root)...)
+		_, err := openSystemConfig(t, t.Context(), filepath.Join(parent, "snyk"), "", "", testWriteOpts(root)...)
 		require.Error(t, err)
 	})
 
@@ -218,18 +230,18 @@ func TestOpenSystemConfig_UnixUnknownGroupAndUnwritableDirFail(t *testing.T) {
 		require.NoError(t, os.Chmod(baseDir, 0o500))
 		t.Cleanup(func() { assert.NoError(t, os.Chmod(baseDir, 0o700)) })
 
-		_, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "work", "", testWriteOpts(root)...)
+		_, err := openSystemConfig(t, t.Context(), baseDir, "work", "", testWriteOpts(root)...)
 		require.Error(t, err)
 		assert.NoDirExists(t, filepath.Join(baseDir, "snyk_profiles"))
 	})
 }
 
-func TestOpenSystemConfig_OpensWithoutCreatingCredentialFile(t *testing.T) {
+func TestPrepareSystemStorage_OpensWithoutCreatingCredentialFile(t *testing.T) {
 	root := t.TempDir()
 	baseDir := filepath.Join(root, "snyk-system")
 	systemFile := filepath.Join(baseDir, "snyk.json")
 
-	cfg, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "", testWriteOpts(root)...)
+	cfg, err := openSystemConfig(t, t.Context(), baseDir, "", "", testWriteOpts(root)...)
 	require.NoError(t, err)
 	assert.NoFileExists(t, systemFile)
 
@@ -245,7 +257,7 @@ func TestOpenSystemConfig_OpensWithoutCreatingCredentialFile(t *testing.T) {
 func TestSaveSystem_RejectsEmptyOrigin(t *testing.T) {
 	root := t.TempDir()
 	baseDir := filepath.Join(root, "snyk-system")
-	cfg, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "", testWriteOpts(root)...)
+	cfg, err := openSystemConfig(t, t.Context(), baseDir, "", "", testWriteOpts(root)...)
 	require.NoError(t, err)
 
 	cred := newCredential(t)
@@ -256,7 +268,7 @@ func TestSaveSystem_RejectsEmptyOrigin(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(baseDir, "snyk.json"))
 }
 
-func TestOpenSystemConfig_LockTimeoutDoesNotWrapDeadlineExceeded(t *testing.T) {
+func TestPrepareSystemStorage_LockTimeoutDoesNotWrapDeadlineExceeded(t *testing.T) {
 	root := t.TempDir()
 	baseDir := filepath.Join(root, "snyk-system")
 	require.NoError(t, os.MkdirAll(baseDir, 0o755))
@@ -268,8 +280,60 @@ func TestOpenSystemConfig_LockTimeoutDoesNotWrapDeadlineExceeded(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 
-	_, err = machinecredential.OpenSystemConfig(ctx, baseDir, "", "", testWriteOpts(root)...)
+	_, err = openSystemConfig(t, ctx, baseDir, "", "", testWriteOpts(root)...)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "cannot be locked")
 	assert.NotErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestPrepareSystemStorage_RejectsAnExistingFileThatIsNotJSON(t *testing.T) {
+	root := t.TempDir()
+	baseDir := filepath.Join(root, "snyk-system")
+	require.NoError(t, os.MkdirAll(baseDir, 0o755))
+	systemFile := filepath.Join(baseDir, "snyk.json")
+	require.NoError(t, os.WriteFile(systemFile, []byte(`{"half":`), 0o644))
+
+	_, err := openSystemConfig(t, t.Context(), baseDir, "", "", testWriteOpts(root)...)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "system configuration file cannot be used")
+	content, readErr := os.ReadFile(systemFile)
+	require.NoError(t, readErr)
+	assert.Equal(t, `{"half":`, string(content))
+}
+
+func TestPrepareSystemStorage_ReadsBackTheSavedCredentialAndRefusesOtherKeys(t *testing.T) {
+	root := t.TempDir()
+	baseDir := filepath.Join(root, "snyk-system")
+	storage, err := machinecredential.PrepareSystemStorage(t.Context(), baseDir, "work", "", testWriteOpts(root)...)
+	require.NoError(t, err)
+	cfg := configuration.NewWithOpts()
+	cfg.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
+	require.NoError(t, configuration.SetScopedStorage(cfg, storage, machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE))
+	cred := newSystemCred(t)
+
+	require.NoError(t, machinecredential.SaveSystem(t.Context(), cfg, cred))
+
+	assert.FileExists(t, filepath.Join(baseDir, "snyk_profiles", "work.json"))
+	assert.NoFileExists(t, filepath.Join(baseDir, "snyk.json"))
+	identity, err := machinecredential.LoadSystemIdentity(cfg)
+	require.NoError(t, err)
+	assert.Equal(t, cred.ClientID, identity.ClientID)
+	require.Error(t, storage.Set(configuration.API_URL, "https://elsewhere.example"))
+}
+
+func TestPrepareSystemStorage_AcceptsAWhitespaceOnlyFileAndSavesOverIt(t *testing.T) {
+	root := t.TempDir()
+	baseDir := filepath.Join(root, "snyk-system")
+	require.NoError(t, os.MkdirAll(baseDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(baseDir, "snyk.json"), []byte(" \n"), 0o644))
+	cfg, err := openSystemConfig(t, t.Context(), baseDir, "", "", testWriteOpts(root)...)
+	require.NoError(t, err)
+	cfg.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
+	cred := newSystemCred(t)
+
+	require.NoError(t, machinecredential.SaveSystem(t.Context(), cfg, cred))
+
+	identity, err := machinecredential.LoadSystemIdentity(cfg)
+	require.NoError(t, err)
+	assert.Equal(t, cred.ClientID, identity.ClientID)
 }

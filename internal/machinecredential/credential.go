@@ -65,12 +65,14 @@ type storedCredential struct {
 
 // Save persists credential as a single configuration value, then updates the in-memory view.
 func Save(ctx context.Context, config configuration.Configuration, credential Credential) error {
+	// marked on config itself: Clone does not copy the mark, and every workflow runs on a clone
+	config.PersistInStorage(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 	return saveForKey(ctx, config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE, credential)
 }
 
-// SaveSystem persists credential under CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE in the
-// given system-scope configuration, then updates its in-memory view. Unlike Save, a
-// system-scope credential must carry a non-empty Origin so readers can bind requests.
+// SaveSystem writes credential to CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE through the system storage that
+// PrepareSystemStorage returned and config has registered. Unlike Save, a system-scope credential must carry a
+// non-empty Origin so readers can bind requests.
 func SaveSystem(ctx context.Context, config configuration.Configuration, credential Credential) error {
 	if strings.TrimSpace(credential.Origin) == "" {
 		return errors.New("system-scope machine credential requires an origin")
@@ -83,8 +85,6 @@ func saveForKey(ctx context.Context, config configuration.Configuration, key str
 	if err != nil {
 		return err
 	}
-	// marked on config itself: Clone does not copy the mark, and every workflow runs on a clone
-	config.PersistInStorage(key)
 	err = config.SetWithError(ctx, key, value)
 	switch {
 	case errors.Is(err, configuration.ErrNoStorage):

@@ -87,6 +87,16 @@ func TestSaveThenLoad_AcrossConfigurationInstances(t *testing.T) {
 	assert.True(t, original.Equal(loaded.Key), "the multi-line PEM survives the file")
 }
 
+func TestSaveSystem_WithoutASystemStorageNeverWritesTheUserFile(t *testing.T) {
+	open := fileBackedConfig(t)
+	credential := newCredential(t)
+	credential.Origin = "https://api.snyk.io"
+
+	_ = machinecredential.SaveSystem(t.Context(), open(), credential) //nolint:errcheck // only where the value lands is under test
+
+	assert.Empty(t, open().GetString(machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE))
+}
+
 func TestClear_RemovesTheStoredCredential(t *testing.T) {
 	open := fileBackedConfig(t)
 	require.NoError(t, machinecredential.Save(t.Context(), open(), newCredential(t)))

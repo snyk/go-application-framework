@@ -1,7 +1,9 @@
 package machinecredential
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -28,11 +30,11 @@ var (
 	SystemEnrollTrust   []SystemReaderOption
 )
 
-// OpenSystemConfig opens the pinned system-scope configuration for profileName under baseDir
-// and probes directory creation, write/permission/group access, and storage locking without
-// creating or modifying the target credential file.
-// The trust options are the reader's, so the file is written under the rules it is read under.
-func OpenSystemConfig(ctx context.Context, baseDir, profileName, group string, trustOpts ...SystemReaderOption) (configuration.Configuration, error) {
+// PrepareSystemStorage checks that enrolment can write the system scope file of profileName under baseDir and returns
+// the write-enabled storage of that file. It probes directory creation, permissions, the group, the lock and the
+// existing file's content without creating or modifying the file. The trust options are the reader's, so the file is
+// written under the rules it is read under. Reads through the storage keep the reader's trust check.
+func PrepareSystemStorage(ctx context.Context, baseDir, profileName, group string, trustOpts ...SystemReaderOption) (configuration.ScopedStorage, error) {
 	trust := newSystemReader(nil, trustOpts...)
 	if err := checkSystemWritePlatform(trust.ownerUID); err != nil {
 		return nil, err
@@ -57,12 +59,9 @@ func OpenSystemConfig(ctx context.Context, baseDir, profileName, group string, t
 		}
 		mode = fileperms.FILEPERM_640
 	}
-	opts := []configuration.Opts{
-		configuration.WithPinnedFile(path),
-		configuration.WithPinnedFileMode(mode),
-	}
+	fileOpts := []configuration.JsonOption{configuration.WithFileMode(mode)}
 	if gid >= 0 {
-		opts = append(opts, configuration.WithPinnedFileGroup(gid))
+		fileOpts = append(fileOpts, configuration.WithFileGroup(gid))
 	}
 
 	created, err := ensureSystemDirs(baseDir, dirs)
@@ -85,35 +84,100 @@ func OpenSystemConfig(ctx context.Context, baseDir, profileName, group string, t
 		return nil, err
 	}
 
-	// Open and parse path while holding the storage lock so preflight validates both lock
-	// acquisition and file contents without racing a writer.
-	target, err := openLockedSystemConfig(ctx, configuration.NewJsonStorage(path), opts)
-	if err != nil {
+	file := configuration.NewJsonStorage(path, fileOpts...)
+	if err = checkLockedSystemFile(ctx, file, path); err != nil {
 		return nil, err
 	}
 	rollback = false
-	return target, nil
+	return &systemWriteStorage{read: newSystemStorage(trust, baseDir, profileName), file: file}, nil
 }
 
-func openLockedSystemConfig(ctx context.Context, probeStorage configuration.Storage, opts []configuration.Opts) (configuration.Configuration, error) {
+// checkLockedSystemFile parses path while holding the storage lock so preflight validates both lock
+// acquisition and file contents without racing a writer.
+func checkLockedSystemFile(ctx context.Context, file configuration.Storage, path string) error {
 	lockCtx, cancel := context.WithTimeout(ctx, systemStorageLockTimeout)
 	defer cancel()
-	if err := probeStorage.Lock(lockCtx, systemStorageLockRetryWait); err != nil {
+	if err := file.Lock(lockCtx, systemStorageLockRetryWait); err != nil {
 		const msg = "the configuration storage cannot be locked"
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("%s: %v", msg, err) //nolint:errorlint // a host maps a wrapped context.DeadlineExceeded to its own exit code
+			return fmt.Errorf("%s: %v", msg, err) //nolint:errorlint // a host maps a wrapped context.DeadlineExceeded to its own exit code
 		}
-		return nil, fmt.Errorf("%s: %w", msg, err)
+		return fmt.Errorf("%s: %w", msg, err)
 	}
-	target, openErr := configuration.NewWithError(opts...)
-	unlockErr := probeStorage.Unlock()
-	if openErr != nil {
-		return nil, fmt.Errorf("system configuration file cannot be used: %w", openErr)
+	checkErr := checkSystemFileJSON(path)
+	unlockErr := file.Unlock()
+	if checkErr != nil {
+		return fmt.Errorf("system configuration file cannot be used: %w", checkErr)
 	}
-	if unlockErr != nil {
-		return nil, unlockErr
+	return unlockErr
+}
+
+// checkSystemFileJSON accepts a missing or blank file and a JSON object, the files the storage can write to.
+func checkSystemFileJSON(path string) error {
+	content, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	return target, nil
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(content)) == 0 {
+		return nil
+	}
+	var doc map[string]any
+	if err = json.Unmarshal(content, &doc); err != nil {
+		return fmt.Errorf("%s is not valid JSON: %w", path, err)
+	}
+	return nil
+}
+
+// systemWriteStorage is the write-enabled storage of one system scope file. It reads like the read-only storage and
+// writes CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE, and nothing else, to the file under the file's lock.
+type systemWriteStorage struct {
+	read *systemStorage
+	file *configuration.JsonStorage
+}
+
+func (s *systemWriteStorage) Get(config configuration.Configuration, key string) (any, error) {
+	return s.read.Get(config, key)
+}
+
+func (s *systemWriteStorage) Set(key string, value any) error {
+	if err := checkSystemKey(key); err != nil {
+		return err
+	}
+	if err := truncateBlankFile(s.read.path); err != nil {
+		return err
+	}
+	return s.file.Set(key, value)
+}
+
+// truncateBlankFile empties a whitespace-only file, which the reader treats as no credential but JsonStorage cannot
+// parse.
+func truncateBlankFile(path string) error {
+	content, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(content) == 0 || len(bytes.TrimSpace(content)) > 0 {
+		return nil
+	}
+	return os.Truncate(path, 0)
+}
+
+func (s *systemWriteStorage) Refresh(configuration.Configuration, string) error {
+	return nil
+}
+
+func (s *systemWriteStorage) Lock(ctx context.Context, retryDelay time.Duration) error {
+	return s.file.Lock(ctx, retryDelay)
+}
+
+func (s *systemWriteStorage) Unlock() error {
+	return s.file.Unlock()
 }
 
 func lookupGroupID(group string) (int, error) {

@@ -221,6 +221,30 @@ func Test_machineEnroll_systemScopeClearsEngineCache(t *testing.T) {
 	assert.Contains(t, env.config.GetString(machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE), env.server.URL)
 }
 
+func Test_machineEnroll_systemScopeWithTheEngineConfigLeavesItReadOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+	}
+	systemDir := useTempSystemBaseDir(t)
+	env := newEnrollEnv(t)
+	enableSystemScope(env)
+	nop := zerolog.Nop()
+	machinecredential.RegisterSystemCredential(env.config, systemDir, &nop, machinecredential.SystemEnrollTrust...)
+	env.config.Set(flagDeviceToken, env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-ENGINE-CONFIG")))
+	env.config.Set(flagScope, string(auth.CredentialScopeSystem))
+
+	_, err := env.engine.Invoke(WORKFLOWID_MACHINE_ENROLL, workflow.WithConfig(env.engine.GetConfiguration()))
+	require.NoError(t, err)
+
+	systemFile := filepath.Join(systemDir, "snyk.json")
+	stored, err := os.ReadFile(systemFile)
+	require.NoError(t, err)
+	assert.Error(t, env.config.SetWithError(t.Context(), machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE, "{}"))
+	after, err := os.ReadFile(systemFile)
+	require.NoError(t, err)
+	assert.Equal(t, stored, after)
+}
+
 func Test_machineEnroll_systemScopeNamedProfileIsIsolated(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
@@ -392,9 +416,11 @@ func Test_machineEnroll_systemScopeIgnoresUserTokenRegionAndLogsSystemReplacemen
 	assert.Equal(t, env.server.URL, sysCred1.Origin)
 
 	// Reading the previous credential under a stricter mode leaves the file mode alone until the write.
-	groupTarget, err := machinecredential.OpenSystemConfig(t.Context(), systemDir, "", currentGroupName(t), machinecredential.SystemEnrollTrust...)
+	groupStorage, err := machinecredential.PrepareSystemStorage(t.Context(), systemDir, "", currentGroupName(t), machinecredential.SystemEnrollTrust...)
 	require.NoError(t, err)
-	previous, err := loadPreviousIdentity(enrollTarget{config: groupTarget})
+	groupConfig := env.config.Clone()
+	require.NoError(t, configuration.SetScopedStorage(groupConfig, groupStorage, machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE))
+	previous, err := loadPreviousIdentity(groupConfig, false)
 	require.NoError(t, err)
 	assert.Equal(t, sysCred1.ClientID, previous.ClientID)
 	info, err := os.Stat(systemFile)
