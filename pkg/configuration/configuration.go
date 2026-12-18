@@ -143,6 +143,16 @@ type extendedViper struct {
 	ignoredEnvVars []string
 
 	interkeyDependencies map[string][]string
+
+	// scopedStorages is replaced, never changed in place, so a copy of the slice header stays valid.
+	scopedStorages []scopedRegistration
+	// scopedStorageMapping is the mapping of WithScopedStorageMapping. Only Derive uses it.
+	scopedStorageMapping func(ScopedStorage) (ScopedStorage, error)
+}
+
+type scopedRegistration struct {
+	storage ScopedStorage
+	keys    []string
 }
 
 // StandardDefaultValueFunction is a default value function that returns the default value if the existing value is nil.
@@ -468,10 +478,10 @@ func (ev *extendedViper) pinFile() error {
 	path := filepath.Clean(ev.pinnedFile)
 	options := []JsonOption{WithConfiguration(ev), withBlankFileAsEmpty(), withExactNumbers()}
 	if ev.pinnedFileMode != nil {
-		options = append(options, withFileMode(*ev.pinnedFileMode))
+		options = append(options, WithFileMode(*ev.pinnedFileMode))
 	}
 	if ev.pinnedFileGroup != nil {
-		options = append(options, withGroup(*ev.pinnedFileGroup))
+		options = append(options, WithFileGroup(*ev.pinnedFileGroup))
 	}
 	ev.storage = NewJsonStorage(path, options...)
 	ev.configType = jsonFile
@@ -597,6 +607,9 @@ func Derive(base Configuration, opts ...Opts) (Configuration, error) {
 		opt(derived)
 	}
 	hasCache, cacheTTL := src.copyRegistrationsTo(derived)
+	if err := derived.inheritScopedStorages(src.scopedRegistrations()); err != nil {
+		return nil, fmt.Errorf("cannot derive configuration: %w", err)
+	}
 
 	if derived.GetAutomaticEnv() && len(ignoredEnvVarsOf(derived)) > 0 {
 		return nil, errors.New("cannot derive configuration: AutomaticEnv is incompatible with ignored environment variables")
@@ -615,6 +628,46 @@ func Derive(base Configuration, opts ...Opts) (Configuration, error) {
 		WithCachingEnabled(cacheTTL)(derived)
 	}
 	return derived, nil
+}
+
+// WithScopedStorageMapping gives Derive the scoped storage that the result gets for each scoped storage of the base, for
+// the same keys. A nil storage drops the registration, and an error fails Derive. mapping is called once per registration.
+// Without this option, Derive registers the scoped storages of the base on the result. Other constructors ignore it.
+func WithScopedStorageMapping(mapping func(ScopedStorage) (ScopedStorage, error)) Opts {
+	return func(c Configuration) {
+		if ev, ok := c.(*extendedViper); ok {
+			ev.scopedStorageMapping = mapping
+		}
+	}
+}
+
+func (ev *extendedViper) scopedRegistrations() []scopedRegistration {
+	ev.mutex.RLock()
+	defer ev.mutex.RUnlock()
+	return ev.scopedStorages
+}
+
+// inheritScopedStorages registers inherited before the scoped storages of ev, mapped with the scoped storage mapping of ev.
+// It holds no lock while it calls the mapping.
+func (ev *extendedViper) inheritScopedStorages(inherited []scopedRegistration) error {
+	mapped := make([]scopedRegistration, 0, len(inherited))
+	for _, registration := range inherited {
+		if ev.scopedStorageMapping != nil {
+			storage, err := ev.scopedStorageMapping(registration.storage)
+			if err != nil {
+				return err
+			}
+			if storage == nil {
+				continue
+			}
+			registration.storage = storage
+		}
+		mapped = append(mapped, registration)
+	}
+	ev.mutex.Lock()
+	defer ev.mutex.Unlock()
+	ev.scopedStorages = append(mapped, ev.scopedStorages...)
+	return nil
 }
 
 // copyRegistrationsTo copies the registrations of ev to dst, where registrations already in dst win. It reports whether ev
@@ -747,6 +800,7 @@ func (ev *extendedViper) Clone() Configuration {
 		panic("cloned configuration is of different type")
 	}
 	evClone.ignoredEnvVars = slices.Clone(ev.ignoredEnvVars)
+	evClone.scopedStorages = ev.scopedStorages
 	evClone.loadErr = ev.loadErr
 
 	for k, v := range ev.alternativeKeys {
@@ -782,6 +836,15 @@ func (ev *extendedViper) clearCache(key string) {
 // Set sets a configuration value.
 func (ev *extendedViper) Set(key string, value interface{}) {
 	ev.mutex.Lock()
+	if scoped := ev.scopedStorageFor(key); scoped != nil {
+		ev.mutex.Unlock()
+		//nolint:errcheck // Set has no error return; SetWithError reports it
+		_ = scoped.Set(key, value)
+		ev.mutex.Lock()
+		ev.clearCache(key)
+		ev.mutex.Unlock()
+		return
+	}
 	localStorage := ev.storage
 	isPersisted := ev.persistedKeys[key]
 	ev.viper.Set(key, value)
@@ -834,6 +897,11 @@ func (ev *extendedViper) bindEnv(key string) error {
 
 // IsSet returns true if a value for the given key was explicitly set
 func (ev *extendedViper) IsSet(key string) bool {
+	if scoped := ev.scopedStorage(key); scoped != nil {
+		value, err := scoped.Get(ev, key)
+		return err == nil && value != nil && value != "" && !IsKeyDeleted(value)
+	}
+
 	ev.mutex.RLock()
 	defer ev.mutex.RUnlock()
 
@@ -858,6 +926,11 @@ func (ev *extendedViper) Unset(key string) {
 	//
 	// Fair point but here is a pragmatic workaround.
 
+	if ev.scopedStorage(key) != nil {
+		ev.Set(key, keyDeleted)
+		return
+	}
+
 	// If we're unsetting a key, we're intending to persist it.
 	ev.PersistInStorage(key)
 
@@ -874,6 +947,10 @@ func (ev *extendedViper) Unset(key string) {
 // SetWithError implements Configuration.SetWithError.
 func (ev *extendedViper) SetWithError(ctx context.Context, key string, value interface{}) error {
 	ev.mutex.Lock()
+	if scoped := ev.scopedStorageFor(key); scoped != nil {
+		ev.mutex.Unlock()
+		return ev.persistThenApply(ctx, scoped, []string{key}, value)
+	}
 	if !ev.persistedKeys[key] {
 		ev.viper.Set(key, value)
 		ev.clearCache(key)
@@ -881,16 +958,24 @@ func (ev *extendedViper) SetWithError(ctx context.Context, key string, value int
 		return nil
 	}
 	ev.mutex.Unlock()
-	return ev.persistThenApply(ctx, []string{key}, value)
+	return ev.persistThenApply(ctx, nil, []string{key}, value)
 }
 
 // UnsetWithError implements Configuration.UnsetWithError.
 func (ev *extendedViper) UnsetWithError(ctx context.Context, key string) error {
-	return ev.persistThenApply(ctx, append([]string{key}, ev.GetAlternativeKeys(key)...), keyDeleted)
+	if scoped := ev.scopedStorage(key); scoped != nil {
+		return ev.persistThenApply(ctx, scoped, []string{key}, keyDeleted)
+	}
+	return ev.persistThenApply(ctx, nil, append([]string{key}, ev.GetAlternativeKeys(key)...), keyDeleted)
 }
 
-func (ev *extendedViper) persistThenApply(ctx context.Context, keys []string, value interface{}) error {
-	storage := ev.GetStorage()
+// persistThenApply writes keys to the storage of ev under its lock, then to memory. With a scoped storage, it writes keys
+// to scoped instead and keeps them out of memory.
+func (ev *extendedViper) persistThenApply(ctx context.Context, scoped ScopedStorage, keys []string, value interface{}) error {
+	var storage Storage = scoped
+	if scoped == nil {
+		storage = ev.GetStorage()
+	}
 	if !hasStorage(storage) {
 		return ErrNoStorage
 	}
@@ -908,7 +993,9 @@ func (ev *extendedViper) persistThenApply(ctx context.Context, keys []string, va
 	ev.mutex.Lock()
 	defer ev.mutex.Unlock()
 	for _, key := range keys {
-		ev.viper.Set(key, value)
+		if scoped == nil {
+			ev.viper.Set(key, value)
+		}
 		ev.clearCache(key)
 	}
 	return nil
@@ -932,6 +1019,7 @@ func (ev *extendedViper) GetWithError(key string) (interface{}, error) {
 
 	ev.mutex.Lock()
 	defaultFunc = ev.defaultValues[key]
+	scoped := ev.scopedStorageFor(key)
 
 	// if enabled use cache
 	cacheEnabled, cacheDuration = ev.getCacheSettings()
@@ -947,19 +1035,24 @@ func (ev *extendedViper) GetWithError(key string) (interface{}, error) {
 		}
 	}
 
-	value, err = ev.get(key)
-	ev.mutex.Unlock()
+	if scoped != nil {
+		ev.mutex.Unlock()
+		value, err = scoped.Get(ev, key)
+	} else {
+		value, err = ev.get(key)
+		ev.mutex.Unlock()
+	}
 
 	// if nothing was found in the cache, try to execute the default function
 	if defaultFunc != nil {
 		var defErr error
 		value, defErr = defaultFunc(ev, value)
 		err = errors.Join(err, defErr)
+	}
 
-		// if enabled and no error occurred, store value in cache
-		if cacheEnabled && err == nil {
-			localDefaultCache.Set(key, value, cacheDuration)
-		}
+	// if enabled and no error occurred, store value in cache
+	if cacheEnabled && err == nil && (defaultFunc != nil || scoped != nil) {
+		localDefaultCache.Set(key, value, cacheDuration)
 	}
 
 	return value, err
@@ -1482,4 +1575,41 @@ func nonEmptyEnvVarNames() map[string]struct{} {
 		}
 	}
 	return names
+}
+
+// SetScopedStorage makes storage the only source of keys in config. Viper, environment variables, flags, alternative keys
+// and the configuration file are not consulted for them. Get, Set, Unset, SetWithError, UnsetWithError and IsSet go to
+// storage. A later registration of a key wins. It returns an error for a configuration that this package did not create.
+func SetScopedStorage(config Configuration, storage ScopedStorage, keys ...string) error {
+	ev, ok := config.(*extendedViper)
+	if !ok {
+		return fmt.Errorf("cannot set a scoped storage on configuration of type %T", config)
+	}
+	if storage == nil {
+		return errors.New("cannot set a nil scoped storage")
+	}
+	ev.mutex.Lock()
+	defer ev.mutex.Unlock()
+	ev.scopedStorages = append(slices.Clone(ev.scopedStorages), scopedRegistration{storage: storage, keys: slices.Clone(keys)})
+	for _, key := range keys {
+		ev.clearCache(key)
+	}
+	return nil
+}
+
+// scopedStorage returns the scoped storage registered last for key, or nil.
+func (ev *extendedViper) scopedStorage(key string) ScopedStorage {
+	ev.mutex.RLock()
+	defer ev.mutex.RUnlock()
+	return ev.scopedStorageFor(key)
+}
+
+// scopedStorageFor returns the scoped storage registered last for key, or nil. The caller holds the mutex.
+func (ev *extendedViper) scopedStorageFor(key string) ScopedStorage {
+	for i := len(ev.scopedStorages) - 1; i >= 0; i-- {
+		if slices.ContainsFunc(ev.scopedStorages[i].keys, func(k string) bool { return strings.EqualFold(k, key) }) {
+			return ev.scopedStorages[i].storage
+		}
+	}
+	return nil
 }
