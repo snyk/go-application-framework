@@ -494,3 +494,64 @@ func Test_Registry_LogsIgnoredEnvVarNamesOnly(t *testing.T) {
 	assert.Equal(t, []string{`profile "work" ignores the environment variables SNYK_TOKEN, SNYK_OAUTH_TOKEN`}, debugMessagesOf(t, logs.String()))
 	assert.NotContains(t, logs.String(), "secret-value")
 }
+
+// fakeScopedStorage is a read-only scoped storage whose Get returns value. pkg/mocks cannot be used here: it imports
+// this package through pkg/workflow.
+type fakeScopedStorage struct {
+	configuration.EmptyStorage
+	value string
+}
+
+func (f *fakeScopedStorage) Get(configuration.Configuration, string) (any, error) {
+	return f.value, nil
+}
+
+// perProfileFake gives each profile a copy whose value is the profile name.
+type perProfileFake struct {
+	fakeScopedStorage
+	copyErr error
+}
+
+func (f *perProfileFake) ForProfile(name string) (configuration.ScopedStorage, error) {
+	if f.copyErr != nil {
+		return nil, f.copyErr
+	}
+	return &perProfileFake{fakeScopedStorage: fakeScopedStorage{value: name}}, nil
+}
+
+func Test_Registry_ProfileGetsItsOwnCopyOfAPerProfileScopedStorage(t *testing.T) {
+	env := newTestRegistry(t)
+	require.NoError(t, configuration.SetScopedStorage(env.base, &perProfileFake{fakeScopedStorage: fakeScopedStorage{value: "base"}}, "scoped"))
+
+	work, err := env.reg.Profile("work")
+	require.NoError(t, err)
+	home, err := env.reg.Profile("home")
+	require.NoError(t, err)
+	def, err := env.reg.Profile(DefaultName)
+	require.NoError(t, err)
+
+	assert.Equal(t, "work", work.Configuration().GetString("scoped"))
+	assert.Equal(t, "home", home.Configuration().GetString("scoped"))
+	assert.Equal(t, "base", def.Configuration().GetString("scoped"))
+}
+
+func Test_Registry_ScopedStorageWithoutProfilesIsDropped(t *testing.T) {
+	env := newTestRegistry(t)
+	require.NoError(t, configuration.SetScopedStorage(env.base, &fakeScopedStorage{value: "base"}, "scoped"))
+	writeProfile(t, env.dir, "work", `{"scoped": "from-profile-file"}`)
+
+	work, err := env.reg.Profile("work")
+	require.NoError(t, err)
+
+	assert.Equal(t, "from-profile-file", work.Configuration().GetString("scoped"))
+	assert.Equal(t, "base", env.base.GetString("scoped"))
+}
+
+func Test_Registry_ScopedStorageCopyFailureIsUnavailable(t *testing.T) {
+	env := newTestRegistry(t)
+	storage := &perProfileFake{fakeScopedStorage: fakeScopedStorage{value: "base"}, copyErr: errors.New("no copy")}
+	require.NoError(t, configuration.SetScopedStorage(env.base, storage, "scoped"))
+
+	_, err := env.reg.Profile("work")
+	assertCatalogError(t, err, codeUnavailable, `Profile "work" cannot be loaded.`)
+}

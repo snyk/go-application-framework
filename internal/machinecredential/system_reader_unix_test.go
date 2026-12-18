@@ -65,9 +65,15 @@ func (f *systemFixture) resolve(t *testing.T) string {
 	config := configuration.NewWithOpts()
 	logger := zerolog.New(f.logs)
 	RegisterSystemCredential(config, f.baseDir, &logger, WithTrustedOwner(f.ownerUID), WithTrustRoot(f.root))
+	if f.profile != "" {
+		registry, err := profile.NewFileRegistry(t.TempDir(), config)
+		require.NoError(t, err)
+		p, err := registry.Profile(f.profile)
+		require.NoError(t, err)
+		config = p.Configuration()
+	}
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 	config.Set(CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE, "planted")
-	profile.SetMarker(config, f.profile)
 	return config.GetString(CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE)
 }
 

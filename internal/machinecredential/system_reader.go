@@ -11,7 +11,7 @@ import (
 )
 
 // CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE holds the JSON encoded credential of a machine enrolled at system scope.
-// Only the default function RegisterSystemCredential registers supplies it.
+// Only the system storage that RegisterSystemCredential registers supplies it.
 const CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE = "INTERNAL_SYSTEM_MACHINE_IDENTITY_STORAGE"
 
 // maxSystemFileSize bounds how much of a system scope file is read. A credential is well under 1 KiB.

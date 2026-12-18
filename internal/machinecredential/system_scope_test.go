@@ -50,7 +50,7 @@ func newSystemScopeConfig(t *testing.T, baseDir string, reads *atomic.Int32, opt
 	return config
 }
 
-func TestRegisterSystemCredential_FlagOffNeverReadsTheFile(t *testing.T) {
+func TestSystemStorage_FlagOffNeverReadsTheFile(t *testing.T) {
 	baseDir := t.TempDir()
 	writeSystemFile(t, baseDir, "", systemValue)
 	config := configuration.NewWithOpts()
@@ -65,7 +65,7 @@ func TestRegisterSystemCredential_FlagOffNeverReadsTheFile(t *testing.T) {
 	assert.Empty(t, config.GetString(CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE))
 }
 
-func TestRegisterSystemCredential_IgnoresEveryOtherSource(t *testing.T) {
+func TestSystemStorage_IgnoresEveryOtherSource(t *testing.T) {
 	for name, fileValue := range map[string]string{"with a system file": systemValue, "without a system file": ""} {
 		t.Run(name, func(t *testing.T) {
 			baseDir := t.TempDir()
@@ -88,23 +88,24 @@ func TestRegisterSystemCredential_IgnoresEveryOtherSource(t *testing.T) {
 	}
 }
 
-func TestRegisterSystemCredential_EachProfileReadsItsOwnFile(t *testing.T) {
+func TestSystemStorage_EachProfileReadsOnlyItsOwnFile(t *testing.T) {
 	baseDir := t.TempDir()
 	writeSystemFile(t, baseDir, "", systemValue)
 	writeSystemFile(t, baseDir, "work", "work-value")
 	var reads atomic.Int32
 	base := newSystemScopeConfig(t, baseDir, &reads)
-
-	derived, err := configuration.Derive(base)
+	registry, err := profile.NewFileRegistry(t.TempDir(), base)
 	require.NoError(t, err)
-	profile.SetMarker(derived, "work")
-	derived.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 
-	assert.Equal(t, "work-value", derived.GetString(CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE))
-	assert.Equal(t, systemValue, base.GetString(CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE))
+	for name, want := range map[string]string{"work": "work-value", "home": "", profile.DefaultName: systemValue} {
+		p, profileErr := registry.Profile(name)
+		require.NoError(t, profileErr)
+		p.Configuration().Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
+		assert.Equal(t, want, p.Configuration().GetString(CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE), name)
+	}
 }
 
-func TestRegisterSystemCredential_CloneKeepsTheDefaultFunction(t *testing.T) {
+func TestSystemStorage_CloneSharesTheStorage(t *testing.T) {
 	baseDir := t.TempDir()
 	writeSystemFile(t, baseDir, "", systemValue)
 	var reads atomic.Int32
@@ -114,7 +115,39 @@ func TestRegisterSystemCredential_CloneKeepsTheDefaultFunction(t *testing.T) {
 	assert.Equal(t, systemValue, clone.GetString(CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE))
 }
 
-func TestRegisterSystemCredential_FollowsTheConfigurationCache(t *testing.T) {
+func TestSystemStorage_RefusesWrites(t *testing.T) {
+	baseDir := t.TempDir()
+	writeSystemFile(t, baseDir, "", systemValue)
+	path, err := SystemFilePath(baseDir, "")
+	require.NoError(t, err)
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var reads atomic.Int32
+	config := newSystemScopeConfig(t, baseDir, &reads)
+
+	require.Error(t, config.SetWithError(t.Context(), CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE, "planted"))
+	require.Error(t, config.UnsetWithError(t.Context(), CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE))
+
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	assert.Equal(t, systemValue, config.GetString(CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE))
+}
+
+func TestSystemStorage_RefusesEveryOtherKey(t *testing.T) {
+	baseDir := t.TempDir()
+	var reads atomic.Int32
+	storage := newSystemStorage(newSystemReader(nil, withPlainReads(&reads)), baseDir, "")
+	config := configuration.NewWithOpts()
+	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
+
+	_, err := storage.Get(config, configuration.AUTHENTICATION_TOKEN)
+	require.Error(t, err)
+	require.Error(t, storage.Set(configuration.AUTHENTICATION_TOKEN, "value"))
+	assert.Zero(t, reads.Load())
+}
+
+func TestSystemStorage_FollowsTheConfigurationCache(t *testing.T) {
 	t.Run("caching on reads the file once", func(t *testing.T) {
 		baseDir := t.TempDir()
 		writeSystemFile(t, baseDir, "", systemValue)
@@ -139,7 +172,7 @@ func TestRegisterSystemCredential_FollowsTheConfigurationCache(t *testing.T) {
 	})
 }
 
-func TestRegisterSystemCredential_ConcurrentResolvesAgree(t *testing.T) {
+func TestSystemStorage_ConcurrentResolvesAgree(t *testing.T) {
 	for name, opts := range map[string][]configuration.Opts{
 		"caching off": nil,
 		"caching on":  {configuration.WithCachingEnabled(time.Hour)},
@@ -161,7 +194,7 @@ func TestRegisterSystemCredential_ConcurrentResolvesAgree(t *testing.T) {
 	}
 }
 
-func TestRegisterSystemCredential_AnUnusableBaseDirectoryIsReportedOnce(t *testing.T) {
+func TestSystemStorage_AnUnusableBaseDirectoryIsReportedOnce(t *testing.T) {
 	logs := &bytes.Buffer{}
 	logger := zerolog.New(logs)
 	config := configuration.NewWithOpts()
