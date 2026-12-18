@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/snyk/go-application-framework/internal/api/contract"
+	"github.com/snyk/go-application-framework/internal/machinecredential"
 	internalmocks "github.com/snyk/go-application-framework/internal/mocks"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
@@ -889,6 +890,20 @@ func TestCheckOrganizations(t *testing.T) {
 			})
 		}
 	})
+	t.Run("with machine credential", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		logger := zerolog.Nop()
+		mockNA := mocks.NewMockNetworkAccess(ctrl)
+		mockApiClient := internalmocks.NewMockApiClient(ctrl)
+		config := configuration.NewWithOpts()
+		config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+		config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, `{"client_id":"c","private_key_pem":"k"}`)
+
+		orgs, err := NewCheckerWithApiClient(mockNA, &logger, config, mockApiClient).CheckOrganizations(100)
+
+		require.NoError(t, err)
+		assert.Nil(t, orgs)
+	})
 }
 
 func TestCheckConnectivityHandlesOrgError(t *testing.T) {
@@ -938,4 +953,32 @@ func TestCheckConnectivityHandlesOrgError(t *testing.T) {
 	// Verify other fields are still populated correctly
 	assert.True(t, result.TokenPresent, "Expected TokenPresent to be true when token is configured")
 	assert.Empty(t, result.Organizations, "Expected Organizations to be empty when fetch fails")
+}
+
+func TestCheckConnectivityReportsATokenOnAnEnrolledMachine(t *testing.T) {
+	t.Setenv("SNYK_TOKEN", "")
+	t.Setenv("SNYK_OAUTH_TOKEN", "")
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	cleanup := SetSnykHostsForTesting([]string{"api.snyk.io"})
+	defer cleanup()
+	ctrl := gomock.NewController(t)
+	mockNA := mocks.NewMockNetworkAccess(ctrl)
+	mockApiClient := internalmocks.NewMockApiClient(ctrl)
+	logger := zerolog.Nop()
+	config := configuration.NewWithOpts()
+	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, `{"client_id":"c","private_key_pem":"k"}`)
+	mockNA.EXPECT().GetUnauthorizedHttpClient().Return(server.Client()).AnyTimes()
+	// no org expectations: the API answers a machine token's org listing with a 500
+
+	result, err := NewCheckerWithApiClient(mockNA, &logger, config, mockApiClient).CheckConnectivity()
+
+	require.NoError(t, err)
+	assert.True(t, result.TokenPresent, "the machine credential authenticates")
+	assert.True(t, result.OrgCheckSkipped)
+	assert.Empty(t, result.Organizations)
+	assert.NoError(t, result.OrgCheckError)
 }
