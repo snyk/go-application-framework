@@ -2,6 +2,7 @@ package machinecredential_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,33 +16,90 @@ import (
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
-func mustSymlink(t *testing.T, target, link string) {
-	t.Helper()
-	if err := os.Symlink(target, link); err != nil {
-		t.Skipf("cannot create symlink: %v", err)
+func testWriteOpts(trustRoot string) []machinecredential.SystemWriteOption {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return []machinecredential.SystemWriteOption{
+		machinecredential.WithWriteTrustedOwner(uint32(os.Geteuid())), //nolint:gosec // uid fits in uint32
+		machinecredential.WithWriteTrustRoot(trustRoot),
 	}
 }
 
-func TestOpenSystemConfig_OpensWithoutCreatingCredentialFile(t *testing.T) {
-	baseDir := filepath.Join(t.TempDir(), "snyk-system")
+func mustSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	err := os.Symlink(target, link)
+	if runtime.GOOS == "windows" && err != nil {
+		t.Skipf("cannot create symlink on Windows without developer mode: %v", err)
+	}
+	require.NoError(t, err)
+}
 
-	cfg, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "")
+func TestOpenSystemConfig_RejectsWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-only fail-closed check")
+	}
+	baseDir := filepath.Join(t.TempDir(), "snyk-system")
+	_, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not supported")
+	assert.NoDirExists(t, baseDir)
+}
+
+func TestOpenSystemConfig_OpensWithoutCreatingCredentialFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+	}
+	root := t.TempDir()
+	baseDir := filepath.Join(root, "snyk-system")
+
+	cfg, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "", testWriteOpts(root)...)
 	require.NoError(t, err)
 	assert.NoFileExists(t, filepath.Join(baseDir, "snyk.json"))
 
 	cred := newCredential(t)
 	cred.Origin = "https://api.snyk.io"
-	require.NoError(t, machinecredential.Save(t.Context(), cfg, cred))
+	require.NoError(t, machinecredential.SaveSystem(t.Context(), cfg, cred))
+
+	rawBytes, err := os.ReadFile(filepath.Join(baseDir, "snyk.json"))
+	require.NoError(t, err)
+	var rawMap map[string]any
+	require.NoError(t, json.Unmarshal(rawBytes, &rawMap))
+	assert.Len(t, rawMap, 1)
+	assert.Contains(t, rawMap, machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE)
 
 	reopened, err := configuration.NewWithError(configuration.WithPinnedFile(filepath.Join(baseDir, "snyk.json")))
 	require.NoError(t, err)
-	loaded, err := machinecredential.Load(reopened)
+	loaded, err := machinecredential.ReadPreviousSystemIdentity(t.Context(), reopened)
 	require.NoError(t, err)
 	assert.Equal(t, cred.ClientID, loaded.ClientID)
 	assert.Equal(t, cred.Origin, loaded.Origin)
+
+	_, userErr := machinecredential.Load(reopened)
+	assert.ErrorIs(t, userErr, machinecredential.ErrNotEnrolled)
+}
+
+func TestSaveSystem_RejectsEmptyOrigin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+	}
+	root := t.TempDir()
+	baseDir := filepath.Join(root, "snyk-system")
+	cfg, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "", testWriteOpts(root)...)
+	require.NoError(t, err)
+
+	cred := newCredential(t)
+	cred.Origin = ""
+	err = machinecredential.SaveSystem(t.Context(), cfg, cred)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "origin")
+	assert.NoFileExists(t, filepath.Join(baseDir, "snyk.json"))
 }
 
 func TestOpenSystemConfig_RejectsUnsafeAndCorruptPaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+	}
 	tests := []struct {
 		name    string
 		profile string
@@ -117,18 +175,47 @@ func TestOpenSystemConfig_RejectsUnsafeAndCorruptPaths(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			baseDir := filepath.Join(t.TempDir(), "snyk-system")
+			root := t.TempDir()
+			baseDir := filepath.Join(root, "snyk-system")
 			if tc.setup != nil {
 				baseDir = tc.setup(t, baseDir)
 			}
-			_, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, tc.profile, "")
+			_, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, tc.profile, "", testWriteOpts(root)...)
 			require.Error(t, err)
 		})
 	}
 }
 
+func TestOpenSystemConfig_SaveSystemRechecksSymlinkUnderLock(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+	}
+	root := t.TempDir()
+	baseDir := filepath.Join(root, "snyk-system")
+	cfg, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "", testWriteOpts(root)...)
+	require.NoError(t, err)
+
+	victim := filepath.Join(t.TempDir(), "victim.json")
+	require.NoError(t, os.WriteFile(victim, []byte(`{"untouched":true}`), 0o600))
+	mustSymlink(t, victim, filepath.Join(baseDir, "snyk.json"))
+
+	cred := newCredential(t)
+	cred.Origin = "https://api.snyk.io"
+	err = machinecredential.SaveSystem(t.Context(), cfg, cred)
+	require.Error(t, err)
+
+	got, readErr := os.ReadFile(victim)
+	require.NoError(t, readErr)
+	assert.Equal(t, `{"untouched":true}`, string(got))
+}
+
 func TestOpenSystemConfig_LockTimeoutDoesNotWrapDeadlineExceeded(t *testing.T) {
-	baseDir := t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+	}
+	root := t.TempDir()
+	baseDir := filepath.Join(root, "snyk-system")
+	require.NoError(t, os.MkdirAll(baseDir, 0o755))
 	holder, err := configuration.NewWithError(configuration.WithPinnedFile(filepath.Join(baseDir, "snyk.json")))
 	require.NoError(t, err)
 	require.NoError(t, holder.GetStorage().Lock(t.Context(), time.Millisecond))
@@ -137,17 +224,8 @@ func TestOpenSystemConfig_LockTimeoutDoesNotWrapDeadlineExceeded(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 
-	_, err = machinecredential.OpenSystemConfig(ctx, baseDir, "", "")
+	_, err = machinecredential.OpenSystemConfig(ctx, baseDir, "", "", testWriteOpts(root)...)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "cannot be locked")
 	assert.NotErrorIs(t, err, context.DeadlineExceeded)
-}
-
-func TestOpenSystemConfig_RejectsGroupOnWindows(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows-only group rejection")
-	}
-	_, err := machinecredential.OpenSystemConfig(t.Context(), filepath.Join(t.TempDir(), "snyk"), "", "staff")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "Unix")
 }
