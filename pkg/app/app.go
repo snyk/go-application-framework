@@ -186,7 +186,7 @@ func lookupTenantId(engine workflow.Engine, c configuration.Configuration, apiCl
 
 	// only a machine can read its own record
 	if auth.CredentialKind(c.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL)) == auth.CredentialKindMachine {
-		if origin := machinecredential.BoundOrigin(c, true); origin != "" {
+		if origin := machinecredential.BoundOrigin(c, auth.CurrentCredentialScope(c) == auth.CredentialScopeSystem); origin != "" {
 			apiClient = apiClientFactory(origin, client)
 		}
 		return apiClient.GetMachineTenantId(context.Background())
@@ -222,7 +222,7 @@ func defaultFuncApiUrl(globalConfig configuration.Configuration, logger *zerolog
 			if temp, ok := existingValue.(string); ok {
 				urlString = temp
 			}
-		} else if origin := machinecredential.BoundOrigin(config, auth.CurrentCredential(config) == auth.CredentialKindMachine); origin != "" {
+		} else if origin := machinecredential.BoundOrigin(config, auth.CurrentCredentialScope(config) == auth.CredentialScopeSystem); origin != "" {
 			return origin, nil
 		}
 

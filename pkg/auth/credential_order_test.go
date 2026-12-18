@@ -95,7 +95,9 @@ type credentialOrderCase struct {
 	// system is the content of the system scope file, or nil when there is none.
 	system   func(t *testing.T, server *fakeapi.Server) *systemFile
 	wantKind auth.CredentialKind
-	check    func(t *testing.T, server *fakeapi.Server, req *http.Request, err error)
+	// wantScope is CredentialScopeUser when empty.
+	wantScope auth.CredentialScope
+	check     func(t *testing.T, server *fakeapi.Server, req *http.Request, err error)
 }
 
 func registeredMachine(t *testing.T, server *fakeapi.Server) string {
@@ -470,12 +472,13 @@ func Test_CredentialOrder(t *testing.T) {
 			check:    sendsHeader(""),
 		},
 		{
-			name:     "broken system scope file: every request fails naming the file",
-			stored:   func(*testing.T, *fakeapi.Server) map[string]any { return nil },
-			system:   func(*testing.T, *fakeapi.Server) *systemFile { return &systemFile{content: `{"half":`} },
-			env:      flagOn,
-			wantKind: auth.CredentialKindMachine,
-			check:    failsWithCatalogDetail("snyk.json cannot be used"),
+			name:      "broken system scope file: every request fails naming the file",
+			stored:    func(*testing.T, *fakeapi.Server) map[string]any { return nil },
+			system:    func(*testing.T, *fakeapi.Server) *systemFile { return &systemFile{content: `{"half":`} },
+			env:       flagOn,
+			wantKind:  auth.CredentialKindMachine,
+			wantScope: auth.CredentialScopeSystem,
+			check:     failsWithCatalogDetail("snyk.json cannot be used"),
 		},
 		{
 			name: "system scope key planted in the user file: no credential",
@@ -497,8 +500,9 @@ func Test_CredentialOrder(t *testing.T) {
 				t.Helper()
 				return &systemFile{content: systemDocument(t, systemMachine(t, server, true))}
 			},
-			env:      flagOn,
-			wantKind: auth.CredentialKindMachine,
+			env:       flagOn,
+			wantKind:  auth.CredentialKindMachine,
+			wantScope: auth.CredentialScopeSystem,
 			check: func(t *testing.T, server *fakeapi.Server, req *http.Request, err error) {
 				t.Helper()
 				require.NoError(t, err)
@@ -516,9 +520,10 @@ func Test_CredentialOrder(t *testing.T) {
 				t.Helper()
 				return &systemFile{content: systemDocument(t, systemMachine(t, server, true))}
 			},
-			env:      flagOn,
-			wantKind: auth.CredentialKindMachine,
-			check:    sendsMachineToken,
+			env:       flagOn,
+			wantKind:  auth.CredentialKindMachine,
+			wantScope: auth.CredentialScopeSystem,
+			check:     sendsMachineToken,
 		},
 		{
 			name: "system scope with a cached token of another client: a new token is minted",
@@ -530,9 +535,10 @@ func Test_CredentialOrder(t *testing.T) {
 				t.Helper()
 				return &systemFile{content: systemDocument(t, systemMachine(t, server, true))}
 			},
-			env:      flagOn,
-			wantKind: auth.CredentialKindMachine,
-			check:    sendsMachineToken,
+			env:       flagOn,
+			wantKind:  auth.CredentialKindMachine,
+			wantScope: auth.CredentialScopeSystem,
+			check:     sendsMachineToken,
 		},
 		{
 			name: "logout: user token keys deleted, nothing else stored",
@@ -565,6 +571,11 @@ func Test_CredentialOrder(t *testing.T) {
 				}
 
 				assert.Equal(t, string(tc.wantKind), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+				wantScope := tc.wantScope
+				if wantScope == "" {
+					wantScope = auth.CredentialScopeUser
+				}
+				assert.Equal(t, wantScope, auth.CurrentCredentialScope(config))
 
 				req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
 				require.NoError(t, err)
