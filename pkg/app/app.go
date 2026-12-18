@@ -22,6 +22,7 @@ import (
 	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/configprofile"
 	"github.com/snyk/go-application-framework/internal/constants"
+	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineid"
 	"github.com/snyk/go-application-framework/internal/presenters"
 	"github.com/snyk/go-application-framework/internal/utils"
@@ -468,6 +469,9 @@ func initConfiguration(engine workflow.Engine, config configuration.Configuratio
 		return appUrl, nil
 	})
 
+	config.AddDefaultValue(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, configuration.StandardDefaultValueFunction(false))
+	systemScopeDir, _ := machinecredential.SystemBaseDir() //nolint:errcheck // RegisterSystemCredential reports an unusable directory
+	machinecredential.RegisterSystemCredential(config, systemScopeDir, logger)
 	if err = auth.RegisterActiveCredential(config); err != nil {
 		logger.Print("Failed to add dependency for the active credential:", err)
 	}
