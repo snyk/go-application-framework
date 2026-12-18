@@ -109,6 +109,9 @@ const (
 	// Feature flag to enable native implementation for code, used in code-client-go's code workflow
 	FF_CODE_NATIVE_IMPLEMENTATION string = "internal_snyk_code_native_implementation"
 
+	// MANAGED_MODE_SYSTEM_SCOPE_ENABLED (boolean) opts in to system-scope machine credential enrollment and reading
+	MANAGED_MODE_SYSTEM_SCOPE_ENABLED string = "internal_managed_mode_system_scope_enabled"
+
 	// ---------
 	// workflow execution configuration
 	// ---------

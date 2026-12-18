@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -105,8 +106,8 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 			return nil, err
 		}
 	}
-	if err = forgetUserToken(invocationCtx.Context(), storeTimeout, invocationCtx.GetEnhancedLogger(), config, engineConfig); err != nil {
-		return nil, fmt.Errorf("enrolled as client %s, but the token stored by `snyk auth` could not be removed and will be used instead of the machine credential; remove the stored token instead of enrolling again: %w", credential.ClientID, err)
+	if err = forgetStoredTokens(invocationCtx.Context(), storeTimeout, invocationCtx.GetEnhancedLogger(), config, engineConfig); err != nil {
+		return nil, fmt.Errorf("enrolled as client %s, but a stored token could not be removed; the machine credential is used, but remove the stored token instead of enrolling again: %w", credential.ClientID, err)
 	}
 	return enrollmentData(enrollment, config.GetBool(jsonFlag))
 }
@@ -161,26 +162,46 @@ func storeEnrollment(ctx context.Context, timeout time.Duration, config configur
 	return nil
 }
 
-// forgetUserToken removes the token a person logged in with from the storage and from both in-memory
-// views, so the enrolled machine authenticates as itself from now on. Like machinecredential.Clear it
-// writes through the storage under its lock. Authenticators constructed before this keep their token
-// object until they refresh it.
-func forgetUserToken(ctx context.Context, timeout time.Duration, logger *zerolog.Logger, config, engineConfig configuration.Configuration) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	defer cancel()
-	storage := config.GetStorage()
-	if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
-		return fmt.Errorf("failed locking the configuration storage: %w", err)
-	}
-	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
+// legacyTokenKey is the stored form of configuration.AUTHENTICATION_TOKEN. Only the CLI registers it as an
+// alternative key, so it is removed on its own.
+const legacyTokenKey = "api"
 
-	// The key is usually persisted, so these Sets may write an empty value; the deletion must come last.
-	config.Set(auth.CONFIG_KEY_OAUTH_TOKEN, "")
-	engineConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, "")
-	if err := storage.Set(auth.CONFIG_KEY_OAUTH_TOKEN, struct{}{}); err != nil {
+// forgetStoredTokens removes every login stored by `snyk auth`, and the previous client's machine token, from
+// the storage and from both in-memory views, so the enrolled machine authenticates as the new client from now
+// on. Authenticators constructed before this keep their token object until they refresh it.
+func forgetStoredTokens(ctx context.Context, timeout time.Duration, logger *zerolog.Logger, config, engineConfig configuration.Configuration) error {
+	ctx = context.WithoutCancel(ctx)
+	// the machine token leaves both configurations first: a later failure must not leave the previous client's token in use
+	configs := []configuration.Configuration{config}
+	if engineConfig != config {
+		configs = append(configs, engineConfig)
+	}
+	var errs []error
+	var failedStorages []configuration.Storage
+	for _, key := range []string{auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, configuration.AUTHENTICATION_TOKEN, legacyTokenKey} {
+		for _, c := range configs {
+			storage := c.GetStorage()
+			// config is usually a clone sharing the engine's storage: a failure is reported once
+			if storage != nil && slices.Contains(failedStorages, storage) {
+				continue
+			}
+			// a timeout per call: a storage that timed out must not leave the other one an expired context
+			callCtx, cancel := context.WithTimeout(ctx, timeout)
+			err := c.UnsetWithError(callCtx, key)
+			cancel()
+			switch {
+			case errors.Is(err, configuration.ErrNoStorage):
+				c.Unset(key)
+			case err != nil:
+				failedStorages = append(failedStorages, storage)
+				errs = append(errs, fmt.Errorf("removing %s: %w", key, err))
+			}
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	logger.Debug().Msg("removed the user token stored by `snyk auth`, if there was one")
+	logger.Debug().Msg("removed the tokens stored before enrolling, if there were any")
 	return nil
 }
 

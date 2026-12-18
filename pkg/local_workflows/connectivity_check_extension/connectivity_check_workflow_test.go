@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -50,9 +51,12 @@ func TestProxyDetectionWithNetworkAccess(t *testing.T) {
 }
 
 func TestJSONOutputWithOrganizations(t *testing.T) {
+	var orgsAuthorization atomic.Value
+	orgsAuthorization.Store("")
 	// Create test server that returns organizations
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/rest/orgs") {
+			orgsAuthorization.Store(r.Header.Get("Authorization"))
 			// Return mock organizations
 			response := `{
 				"data": [
@@ -108,6 +112,10 @@ func TestJSONOutputWithOrganizations(t *testing.T) {
 	// Verify token is detected
 	if !result.TokenPresent {
 		t.Error("Expected token to be present")
+	}
+
+	if got := orgsAuthorization.Load(); got != "token test-token" {
+		t.Errorf("Expected the orgs request to carry 'token test-token', got %q", got)
 	}
 
 	// Verify organizations were fetched

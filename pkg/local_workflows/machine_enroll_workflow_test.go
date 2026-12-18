@@ -699,7 +699,12 @@ func (e *enrollEnv) storeUserToken(t *testing.T) string {
 
 func (e *enrollEnv) storedValues(t *testing.T) map[string]any {
 	t.Helper()
-	content, err := os.ReadFile(filepath.Join(e.configDir(), "snyk.json"))
+	return storedJSON(t, filepath.Join(e.configDir(), "snyk.json"))
+}
+
+func storedJSON(t *testing.T, path string) map[string]any {
+	t.Helper()
+	content, err := os.ReadFile(path)
 	require.NoError(t, err)
 	var values map[string]any
 	require.NoError(t, json.Unmarshal(content, &values))
@@ -724,6 +729,45 @@ func Test_machineEnroll_removesTheStoredUserToken(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func Test_machineEnroll_removesThePreviousMachineToken(t *testing.T) {
+	env := newEnrollEnv(t)
+	env.enrollMachine(t)
+	res, err := env.whoami(t, "")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, res.StatusCode)
+	require.Contains(t, env.storedValues(t), auth.CONFIG_KEY_MACHINE_TOKEN, "the first client's token is cached")
+	invokeConfig := env.config.Clone()
+	invokeConfig.Set(flagDeviceToken, env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-2")))
+
+	_, err = env.engine.InvokeWithConfig(WORKFLOWID_MACHINE_ENROLL, invokeConfig)
+
+	require.NoError(t, err)
+	assert.NotContains(t, env.storedValues(t), auth.CONFIG_KEY_MACHINE_TOKEN)
+	for name, config := range map[string]configuration.Configuration{"workflow": invokeConfig, "engine": env.config} {
+		assert.Empty(t, config.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "%s configuration", name)
+	}
+}
+
+func Test_machineEnroll_removesTheStoredAPIToken(t *testing.T) {
+	env := newEnrollEnv(t)
+	// as the CLI stores an API token: in memory under snyk_token, in the file under its stored form
+	env.config.PersistInStorage(legacyTokenKey)
+	env.config.Set(legacyTokenKey, "api-token")
+	env.config.Set(configuration.AUTHENTICATION_TOKEN, "api-token")
+	require.Contains(t, env.storedValues(t), legacyTokenKey)
+	invokeConfig := env.config.Clone()
+	invokeConfig.Set(flagDeviceToken, env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-1")))
+
+	_, err := env.engine.InvokeWithConfig(WORKFLOWID_MACHINE_ENROLL, invokeConfig)
+
+	require.NoError(t, err)
+	assert.NotContains(t, env.storedValues(t), legacyTokenKey)
+	for name, config := range map[string]configuration.Configuration{"workflow": invokeConfig, "engine": env.config} {
+		assert.Empty(t, config.GetString(configuration.AUTHENTICATION_TOKEN), "%s configuration", name)
+		assert.Empty(t, config.GetString(legacyTokenKey), "%s configuration", name)
+	}
+}
+
 func Test_machineEnroll_rejectedEnrollmentKeepsTheStoredUserToken(t *testing.T) {
 	env := newEnrollEnv(t)
 	userToken := env.storeUserToken(t)
@@ -742,24 +786,26 @@ func Test_machineEnroll_failedUserTokenRemovalNamesTheClient(t *testing.T) {
 	storage.EXPECT().Refresh(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	storage.EXPECT().Set("storage-check", struct{}{}).Return(nil)
 	storage.EXPECT().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, gomock.Any()).Return(nil)
-	gomock.InOrder(
-		storage.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, "").Return(nil),
-		storage.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, gomock.Any()).DoAndReturn(func(_ string, value any) error {
-			assert.True(t, configuration.IsKeyDeleted(value), "the deletion marker is written last")
-			return errDiskFull
-		}),
-	)
+	// removed first, so the previous client's token is never sent after a failure
+	storage.EXPECT().Set(auth.CONFIG_KEY_MACHINE_TOKEN, gomock.Any()).Return(nil).MinTimes(1)
+	storage.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, gomock.Any()).DoAndReturn(func(_ string, value any) error {
+		assert.True(t, configuration.IsKeyDeleted(value), "the deletion marker is written")
+		return errDiskFull
+	}) // both configurations share this storage, so it is tried once and later keys skip it
+	env.config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "previous-client-token")
 	env.config.SetStorage(storage)
 	invokeConfig := env.config.Clone()
-	invokeConfig.PersistInStorage(auth.CONFIG_KEY_OAUTH_TOKEN)
 	invokeConfig.Set(flagDeviceToken, env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-1")))
 
 	output, err := env.engine.InvokeWithConfig(WORKFLOWID_MACHINE_ENROLL, invokeConfig)
 
 	require.ErrorIs(t, err, errDiskFull)
+	assert.Empty(t, env.engine.GetConfiguration().GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "the engine no longer holds the previous client's token")
 	assert.Nil(t, output)
-	assert.Contains(t, err.Error(), "enrolled as client client-1, but the token stored by `snyk auth` could not be removed")
+	assert.Contains(t, err.Error(), "enrolled as client client-1, but a stored token could not be removed")
+	assert.Contains(t, err.Error(), "the machine credential is used")
 	assert.Contains(t, err.Error(), "instead of enrolling again")
+	assert.Contains(t, err.Error(), "removing "+auth.CONFIG_KEY_OAUTH_TOKEN+": disk full")
 	assert.NotContains(t, err.Error(), "private_key_pem")
 	_, err = machinecredential.Load(env.engine.GetConfiguration())
 	assert.NoError(t, err, "the saved credential is still published to the engine")
@@ -779,13 +825,13 @@ func (e *enrollEnv) expireStoredAccessToken(t *testing.T) {
 	var values map[string]any
 	require.NoError(t, json.Unmarshal(content, &values))
 	var token map[string]any
-	tokenJSON, ok := values[auth.CONFIG_KEY_OAUTH_TOKEN].(string)
-	require.True(t, ok, "stored oauth token is not a string")
+	tokenJSON, ok := values[auth.CONFIG_KEY_MACHINE_TOKEN].(string)
+	require.True(t, ok, "stored machine token is not a string")
 	require.NoError(t, json.Unmarshal([]byte(tokenJSON), &token))
 	token["expiry"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
 	expired, err := json.Marshal(token)
 	require.NoError(t, err)
-	values[auth.CONFIG_KEY_OAUTH_TOKEN] = string(expired)
+	values[auth.CONFIG_KEY_MACHINE_TOKEN] = string(expired)
 	content, err = json.Marshal(values)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, content, 0o600))
@@ -966,6 +1012,7 @@ func (e *enrollEnv) whoami(t *testing.T, authorization string) (*http.Response, 
 // switchEnvironment changes the API URL and drops the cached access token, as `snyk config environment` does.
 func (e *enrollEnv) switchEnvironment(apiURL string) {
 	e.config.Unset(auth.CONFIG_KEY_OAUTH_TOKEN)
+	e.config.Unset(auth.CONFIG_KEY_MACHINE_TOKEN)
 	e.config.PersistInStorage(configuration.API_URL)
 	e.config.Set(configuration.API_URL, apiURL)
 }
@@ -1133,5 +1180,66 @@ func Test_machineEnroll_fleetKeyReadableByOthersIsWarnedAboutAndStillEnrolls(t *
 				assert.Contains(t, logs.String(), "defaultMode 0400")
 			}
 		})
+	}
+}
+
+func Test_forgetStoredTokens_aFailedStorageStillClearsEveryKeyFromTheOtherConfiguration(t *testing.T) {
+	failing := mocks.NewMockStorage(gomock.NewController(t))
+	failing.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	failing.EXPECT().Unlock().Return(nil).AnyTimes()
+	failing.EXPECT().Set(auth.CONFIG_KEY_MACHINE_TOKEN, gomock.Any()).Return(nil)
+	failing.EXPECT().Set(auth.CONFIG_KEY_OAUTH_TOKEN, gomock.Any()).Return(errDiskFull)
+	config := configuration.NewWithOpts()
+	config.SetStorage(failing)
+	path := filepath.Join(t.TempDir(), "snyk.json")
+	engineConfig := configuration.NewWithOpts()
+	storage := configuration.NewJsonStorage(path)
+	engineConfig.SetStorage(storage)
+	keys := []string{auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, configuration.AUTHENTICATION_TOKEN, legacyTokenKey}
+	for _, key := range keys {
+		require.NoError(t, storage.Set(key, "stored-"+key))
+		engineConfig.Set(key, "stored-"+key)
+	}
+	logger := zerolog.Nop()
+
+	err := forgetStoredTokens(t.Context(), time.Minute, &logger, config, engineConfig)
+
+	require.ErrorIs(t, err, errDiskFull)
+	assert.Equal(t, "removing "+auth.CONFIG_KEY_OAUTH_TOKEN+": disk full", err.Error(), "the failure is reported once, with its key")
+	stored := storedJSON(t, path)
+	for _, key := range keys {
+		assert.Empty(t, engineConfig.GetString(key), key)
+		assert.NotContains(t, stored, key)
+	}
+}
+
+func Test_forgetStoredTokens_aTimedOutStorageLeavesTheOtherStorageItsOwnTimeout(t *testing.T) {
+	mockCtl := gomock.NewController(t)
+	stuck := mocks.NewMockStorage(mockCtl)
+	stuck.EXPECT().Lock(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, _ time.Duration) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}).Times(1)
+	config := configuration.NewWithOpts()
+	config.SetStorage(stuck)
+	healthy := mocks.NewMockStorage(mockCtl)
+	healthy.EXPECT().Lock(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, _ time.Duration) error {
+		return ctx.Err()
+	}).AnyTimes()
+	healthy.EXPECT().Unlock().Return(nil).AnyTimes()
+	healthy.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	engineConfig := configuration.NewWithOpts()
+	engineConfig.SetStorage(healthy)
+	keys := []string{auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, configuration.AUTHENTICATION_TOKEN, legacyTokenKey}
+	for _, key := range keys {
+		engineConfig.Set(key, "stored-"+key)
+	}
+	logger := zerolog.Nop()
+
+	err := forgetStoredTokens(t.Context(), 50*time.Millisecond, &logger, config, engineConfig)
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	for _, key := range keys {
+		assert.Empty(t, engineConfig.GetString(key), key)
 	}
 }
