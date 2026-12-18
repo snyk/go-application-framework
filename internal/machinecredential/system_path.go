@@ -4,23 +4,25 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strings"
 
+	"github.com/snyk/go-application-framework/internal/configprofile"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
 )
 
-const (
-	systemConfigFileName = "snyk.json"
-	systemProfilesDir    = "snyk_profiles"
-)
-
-var profileNamePattern = regexp.MustCompile("^[a-z0-9_-]+$")
+const systemConfigFileName = "snyk.json"
 
 // SystemBaseDir returns the fixed OS-specific directory holding system-scope credential files.
 // User profile-directory overrides and user environment variables do not change it.
 func SystemBaseDir() (string, error) {
 	return systemBaseDir()
+}
+
+func unixSystemBaseDir(goos string) string {
+	if goos == "darwin" {
+		return "/Library/Application Support/Snyk"
+	}
+	return "/etc/snyk"
 }
 
 func windowsSystemBaseDir(programData string) (string, error) {
@@ -45,8 +47,8 @@ func hasUNCPrefix(p string) bool {
 }
 
 // SystemFilePath returns the system-scope credential file path for profileName under baseDir.
-// Empty or "default" selects <baseDir>/snyk.json; any other name must match ^[a-z0-9_-]+$ and
-// selects <baseDir>/snyk_profiles/<name>.json.
+// Empty or "default" selects <baseDir>/snyk.json; any other name must pass configprofile.ValidateName
+// and selects <baseDir>/snyk_profiles/<name>.json.
 func SystemFilePath(baseDir, profileName string) (string, error) {
 	if baseDir == "" || strings.ContainsRune(baseDir, 0) || hasUNCPrefix(baseDir) || !filepath.IsAbs(baseDir) {
 		return "", fmt.Errorf("system configuration directory %q must be a local absolute path", baseDir)
@@ -54,8 +56,8 @@ func SystemFilePath(baseDir, profileName string) (string, error) {
 	if profileName == "" || profileName == profile.DefaultName {
 		return filepath.Join(baseDir, systemConfigFileName), nil
 	}
-	if !profileNamePattern.MatchString(profileName) {
-		return "", fmt.Errorf("invalid profile name %q: use lowercase letters, digits, \"-\" or \"_\"", profileName)
+	if err := configprofile.ValidateName(profileName); err != nil {
+		return "", err
 	}
-	return filepath.Join(baseDir, systemProfilesDir, profileName+".json"), nil
+	return filepath.Join(baseDir, configprofile.DirName, profileName+configprofile.FileExt), nil
 }

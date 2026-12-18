@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/snyk/go-application-framework/internal/api"
@@ -97,10 +98,17 @@ func encode(credential Credential) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	origin := credential.Origin
+	if origin != "" {
+		origin, err = CanonicalOrigin(origin)
+		if err != nil {
+			return "", fmt.Errorf("failed encoding machine credential origin: %w", err)
+		}
+	}
 	value, err := json.Marshal(storedCredential{
 		ClientID:      credential.ClientID,
 		PrivateKeyPEM: string(keyPEM),
-		Origin:        credential.Origin,
+		Origin:        origin,
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed encoding machine credential: %w", err)
@@ -126,7 +134,14 @@ func Load(config configuration.Configuration) (Credential, error) {
 	if err != nil {
 		return Credential{}, err
 	}
-	return Credential{ClientID: stored.ClientID, Key: key, Origin: stored.Origin}, nil
+	origin := stored.Origin
+	if origin != "" {
+		origin, err = CanonicalOrigin(origin)
+		if err != nil {
+			return Credential{}, fmt.Errorf("machine credential has invalid origin: %w", err)
+		}
+	}
+	return Credential{ClientID: stored.ClientID, Key: key, Origin: origin}, nil
 }
 
 // Identity is a loaded credential that signs client assertions without exposing its key.
@@ -184,25 +199,33 @@ func CanonicalOrigin(rawURL string) (string, error) {
 	if err != nil || u.Hostname() == "" || u.User != nil {
 		return "", errors.New("API URL must be a valid http(s) URL")
 	}
-	u.Scheme = strings.ToLower(u.Scheme)
-	if u.Scheme != "http" && u.Scheme != "https" {
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
 		return "", errors.New("API URL must be a valid http(s) URL")
 	}
 	host := strings.ToLower(u.Hostname())
 	port := u.Port()
-	if (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
-		port = ""
+	if port != "" {
+		portNum, parseErr := strconv.ParseUint(port, 10, 16)
+		if parseErr != nil || portNum == 0 {
+			return "", errors.New("API URL must be a valid http(s) URL")
+		}
+		if (scheme == "https" && portNum == 443) || (scheme == "http" && portNum == 80) {
+			port = ""
+		} else {
+			port = strconv.FormatUint(portNum, 10)
+		}
 	}
+	var canonicalHost string
 	switch {
 	case port != "":
-		u.Host = net.JoinHostPort(host, port)
+		canonicalHost = net.JoinHostPort(host, port)
 	case strings.Contains(host, ":"):
-		u.Host = "[" + host + "]"
+		canonicalHost = "[" + host + "]"
 	default:
-		u.Host = host
+		canonicalHost = host
 	}
-	u.Path, u.RawPath, u.RawQuery, u.Fragment = "", "", "", ""
-	return api.GetCanonicalApiUrl(*u)
+	return api.GetCanonicalApiUrl(url.URL{Scheme: scheme, Host: canonicalHost})
 }
 
 // Clear removes the stored credential. A failure is returned, and the in-memory view is only cleared once
