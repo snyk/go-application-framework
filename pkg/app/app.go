@@ -20,7 +20,9 @@ import (
 	"github.com/snyk/go-httpauth/pkg/httpauth"
 
 	"github.com/snyk/go-application-framework/internal/api"
+	"github.com/snyk/go-application-framework/internal/configprofile"
 	"github.com/snyk/go-application-framework/internal/constants"
+	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineid"
 	"github.com/snyk/go-application-framework/internal/presenters"
 	"github.com/snyk/go-application-framework/internal/utils"
@@ -51,7 +53,7 @@ const (
 	orgLookupDefaultFailed      OrgLookup = "default_failed"
 
 	// defaultProfileDirName is the name of the profile directory in the default storage directory.
-	defaultProfileDirName = "snyk_profiles"
+	defaultProfileDirName = configprofile.DirName
 )
 
 type instrumentationRecorder struct {
@@ -109,7 +111,7 @@ func defaultFuncOrganization(engine workflow.Engine, config configuration.Config
 		logger.Print("Failed to add dependency for ORGANIZATION:", err)
 	}
 	// the organization is looked up with these credentials, so a clone changing them must not reuse a cached value
-	for _, credentialKey := range []string{configuration.AUTHENTICATION_TOKEN, configuration.AUTHENTICATION_BEARER_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN} {
+	for _, credentialKey := range []string{configuration.AUTHENTICATION_TOKEN, configuration.AUTHENTICATION_BEARER_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, auth.CONFIG_KEY_MACHINE_TOKEN} {
 		err = config.AddKeyDependency(configuration.ORGANIZATION, credentialKey)
 		if err != nil {
 			logger.Print("Failed to add dependency for ORGANIZATION:", err)
@@ -158,7 +160,7 @@ func defaultFuncOrganization(engine workflow.Engine, config configuration.Config
 
 func defaultFuncTenantId(engine workflow.Engine, config configuration.Configuration, logger *zerolog.Logger, apiClientFactory func(url string, client *http.Client) api.ApiClient) configuration.DefaultValueFunction {
 	// the tenant is looked up with these credentials and for this org, so a clone changing them must not reuse a cached value
-	for _, key := range []string{configuration.API_URL, configuration.AUTHENTICATION_TOKEN, configuration.AUTHENTICATION_BEARER_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, auth.CONFIG_KEY_ACTIVE_CREDENTIAL, configuration.ORGANIZATION} {
+	for _, key := range []string{configuration.API_URL, configuration.AUTHENTICATION_TOKEN, configuration.AUTHENTICATION_BEARER_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_ACTIVE_CREDENTIAL, configuration.ORGANIZATION} {
 		if err := config.AddKeyDependency(configuration.TENANT, key); err != nil {
 			logger.Print("Failed to add dependency for TENANT:", err)
 		}
@@ -202,9 +204,10 @@ func defaultFuncApiUrl(globalConfig configuration.Configuration, logger *zerolog
 	if err != nil {
 		logger.Print("Failed to add dependency for API_URL:", err)
 	}
-	err = globalConfig.AddKeyDependency(configuration.API_URL, auth.CONFIG_KEY_OAUTH_TOKEN)
-	if err != nil {
-		logger.Print("Failed to add dependency for API_URL:", err)
+	for _, key := range []string{auth.CONFIG_KEY_OAUTH_TOKEN, auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_ACTIVE_CREDENTIAL} {
+		if err = globalConfig.AddKeyDependency(configuration.API_URL, key); err != nil {
+			logger.Print("Failed to add dependency for API_URL:", err)
+		}
 	}
 
 	callback := func(config configuration.Configuration, existingValue interface{}) (interface{}, error) {
@@ -218,8 +221,8 @@ func defaultFuncApiUrl(globalConfig configuration.Configuration, logger *zerolog
 			}
 		}
 
-		// If an oauth token is provided, with a URL in the audience claim, use that instead
-		urlFromOauthToken, err := auth.GetAudienceClaimFromOauthToken(config.GetString(auth.CONFIG_KEY_OAUTH_TOKEN))
+		// If the active credential has an oauth token with a URL in the audience claim, use that instead
+		urlFromOauthToken, err := auth.GetAudienceClaimFromOauthToken(config.GetString(auth.ActiveOAuthTokenKey(config)))
 		if err != nil {
 			logger.Warn().Err(err).Msg("failed to read oauth token")
 		}
@@ -466,6 +469,9 @@ func initConfiguration(engine workflow.Engine, config configuration.Configuratio
 		return appUrl, nil
 	})
 
+	config.AddDefaultValue(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, configuration.StandardDefaultValueFunction(false))
+	systemScopeDir, _ := machinecredential.SystemBaseDir() //nolint:errcheck // RegisterSystemCredential reports an unusable directory
+	machinecredential.RegisterSystemCredential(config, systemScopeDir, logger)
 	if err = auth.RegisterActiveCredential(config); err != nil {
 		logger.Print("Failed to add dependency for the active credential:", err)
 	}

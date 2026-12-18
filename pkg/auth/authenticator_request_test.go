@@ -100,7 +100,7 @@ func Test_CreateAuthenticator_StoredMachineCredentialAndValidCachedToken_UsesCac
 
 	config := newActiveCredentialConfig(t)
 	config.Set(configuration.API_URL, srv.URL)
-	config.Set(CONFIG_KEY_OAUTH_TOKEN, string(cached))
+	config.Set(CONFIG_KEY_MACHINE_TOKEN, string(cached))
 	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
 	storeMachineCredential(t, config)
 

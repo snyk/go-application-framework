@@ -59,7 +59,7 @@ func StoredClientCredential(config configuration.Configuration) (clientID, priva
 
 // CreateAuthenticator returns the authenticator of the credential that CONFIG_KEY_ACTIVE_CREDENTIAL picks.
 func CreateAuthenticator(config configuration.Configuration, httpClient *http.Client) Authenticator {
-	switch currentCredential(config) {
+	switch CurrentCredential(config) {
 	case CredentialKindMachine:
 		// a stored credential that cannot be read is an error rather than a reason to fall back
 		identity, err := machinecredential.LoadIdentity(config)
@@ -76,18 +76,18 @@ func CreateAuthenticator(config configuration.Configuration, httpClient *http.Cl
 	// read again for every request, so a PAT or API token stored later is sent. A later OAuth login or
 	// enrolment needs a new authenticator.
 	return NewTokenAuthenticator(func() string {
-		if currentCredential(config) != CredentialKindUser {
+		if CurrentCredential(config) != CredentialKindUser {
 			return ""
 		}
 		return GetAuthHeader(config)
 	})
 }
 
-// currentCredential reads CONFIG_KEY_ACTIVE_CREDENTIAL, or computes it when the key is unregistered or names
+// CurrentCredential reads CONFIG_KEY_ACTIVE_CREDENTIAL, or computes it when the key is unregistered or names
 // no known kind.
-// TODO(EE-1750): once clones stop sharing the key-dependency map and AddKeyDependency dedupes, consider
+// TODO: once clones stop sharing the key-dependency map and AddKeyDependency dedupes, consider
 // registering the key here so unregistered configurations get caching.
-func currentCredential(config configuration.Configuration) CredentialKind {
+func CurrentCredential(config configuration.Configuration) CredentialKind {
 	switch kind := CredentialKind(config.GetString(CONFIG_KEY_ACTIVE_CREDENTIAL)); kind {
 	case CredentialKindUser, CredentialKindMachine, CredentialKindNone:
 		return kind

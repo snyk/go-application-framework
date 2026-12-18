@@ -101,7 +101,7 @@ func Test_AuthEntryPointDI_WithoutStorage_RefusesBeforeTheLogin(t *testing.T) {
 			invocationCtx.EXPECT().GetAnalytics().Return(analytics.New()).AnyTimes()
 			invocationCtx.EXPECT().Context().Return(t.Context()).AnyTimes()
 
-			err := AuthEntryPointDI(invocationCtx, &logger, engine, authenticator)
+			err := AuthEntryPointDI(invocationCtx, &logger, engine, builtOn(authenticator, nil))
 
 			assertConfigNotPersistedError(t, err, "The login is refused", noHomeDirectoryReason)
 			assert.ErrorIs(t, err, configuration.ErrNoHomeDirectory, "the storage error is the cause")
@@ -138,7 +138,7 @@ func Test_AuthEntryPointDI_ProfileWithoutStorage_RefusesBeforeTheLogin(t *testin
 	invocationCtx.EXPECT().GetAnalytics().Return(analytics.New()).AnyTimes()
 	invocationCtx.EXPECT().Context().Return(t.Context()).AnyTimes()
 
-	err := AuthEntryPointDI(invocationCtx, &logger, engine, authenticator)
+	err := AuthEntryPointDI(invocationCtx, &logger, engine, builtOn(authenticator, nil))
 
 	assertConfigNotPersistedError(t, err, "The login is refused", "the configured configuration file cannot be used")
 	assert.ErrorIs(t, err, configuration.ErrPinnedFileUnusable, "the storage error is the cause")
@@ -156,8 +156,9 @@ func Test_AuthEntryPointDI_InMemoryConfiguration_LogsIn(t *testing.T) {
 	engine := mocks.NewMockEngine(mockCtl)
 	engine.EXPECT().GetConfiguration().Return(globalConfig).AnyTimes()
 	authenticator := mocks.NewMockAuthenticator(mockCtl)
+	var loginConfig configuration.Configuration
 	authenticator.EXPECT().Authenticate().DoAndReturn(func() error {
-		localConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, newToken)
+		loginConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, newToken)
 		return nil
 	})
 	invocationCtx := mocks.NewMockInvocationContext(mockCtl)
@@ -166,7 +167,7 @@ func Test_AuthEntryPointDI_InMemoryConfiguration_LogsIn(t *testing.T) {
 	invocationCtx.EXPECT().GetAnalytics().Return(analytics.New()).AnyTimes()
 	invocationCtx.EXPECT().Context().Return(t.Context()).AnyTimes()
 
-	require.NoError(t, AuthEntryPointDI(invocationCtx, &logger, engine, authenticator))
+	require.NoError(t, AuthEntryPointDI(invocationCtx, &logger, engine, builtOn(authenticator, &loginConfig)))
 
 	assert.Equal(t, newToken, globalConfig.GetString(auth.CONFIG_KEY_OAUTH_TOKEN))
 }
