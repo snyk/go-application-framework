@@ -3,6 +3,8 @@
 package machinecredential_test
 
 import (
+	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"os/user"
@@ -10,12 +12,21 @@ import (
 	"strconv"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/pkg/configuration"
 )
+
+func testWriteOpts(trustRoot string) []machinecredential.SystemReaderOption {
+	return []machinecredential.SystemReaderOption{
+		machinecredential.WithTrustedOwner(uint32(os.Geteuid())), //nolint:gosec // uid fits in uint32
+		machinecredential.WithTrustRoot(trustRoot),
+	}
+}
 
 func currentUserGroup(t *testing.T) (name string, gid int) {
 	t.Helper()
@@ -211,4 +222,54 @@ func TestOpenSystemConfig_UnixUnknownGroupAndUnwritableDirFail(t *testing.T) {
 		require.Error(t, err)
 		assert.NoDirExists(t, filepath.Join(baseDir, "snyk_profiles"))
 	})
+}
+
+func TestOpenSystemConfig_OpensWithoutCreatingCredentialFile(t *testing.T) {
+	root := t.TempDir()
+	baseDir := filepath.Join(root, "snyk-system")
+	systemFile := filepath.Join(baseDir, "snyk.json")
+
+	cfg, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "", testWriteOpts(root)...)
+	require.NoError(t, err)
+	assert.NoFileExists(t, systemFile)
+
+	require.NoError(t, machinecredential.SaveSystem(t.Context(), cfg, newSystemCred(t)))
+	rawBytes, err := os.ReadFile(systemFile)
+	require.NoError(t, err)
+	var rawMap map[string]any
+	require.NoError(t, json.Unmarshal(rawBytes, &rawMap))
+	assert.Len(t, rawMap, 1)
+	assert.Contains(t, rawMap, machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE)
+}
+
+func TestSaveSystem_RejectsEmptyOrigin(t *testing.T) {
+	root := t.TempDir()
+	baseDir := filepath.Join(root, "snyk-system")
+	cfg, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "", testWriteOpts(root)...)
+	require.NoError(t, err)
+
+	cred := newCredential(t)
+	cred.Origin = ""
+	err = machinecredential.SaveSystem(t.Context(), cfg, cred)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "origin")
+	assert.NoFileExists(t, filepath.Join(baseDir, "snyk.json"))
+}
+
+func TestOpenSystemConfig_LockTimeoutDoesNotWrapDeadlineExceeded(t *testing.T) {
+	root := t.TempDir()
+	baseDir := filepath.Join(root, "snyk-system")
+	require.NoError(t, os.MkdirAll(baseDir, 0o755))
+	holder, err := configuration.NewWithError(configuration.WithPinnedFile(filepath.Join(baseDir, "snyk.json")))
+	require.NoError(t, err)
+	require.NoError(t, holder.GetStorage().Lock(t.Context(), time.Millisecond))
+	t.Cleanup(func() { assert.NoError(t, holder.GetStorage().Unlock()) })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+
+	_, err = machinecredential.OpenSystemConfig(ctx, baseDir, "", "", testWriteOpts(root)...)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "cannot be locked")
+	assert.NotErrorIs(t, err, context.DeadlineExceeded)
 }

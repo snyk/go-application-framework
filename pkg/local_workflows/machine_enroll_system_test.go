@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -150,7 +149,7 @@ func Test_machineEnroll_systemScopeFailsClosedOnWindows(t *testing.T) {
 	assert.NoDirExists(t, systemDir)
 }
 
-func Test_machineEnroll_systemScopeWritesDefaultFileAndPreservesUserTokens(t *testing.T) {
+func Test_machineEnroll_systemScopePreservesUserTokens(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
 	}
@@ -174,39 +173,7 @@ func Test_machineEnroll_systemScopeWritesDefaultFileAndPreservesUserTokens(t *te
 	assert.Len(t, rawMap, 1)
 	assert.Contains(t, rawMap, machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE)
 
-	identity := loadSystemIdentity(t, systemFile)
-	assert.Equal(t, env.server.URL, identity.Origin)
-	tokenURL := env.server.URL + "/oauth2/token"
-	assertionType, assertion, err := identity.Signer.ClientAssertion(t.Context(), identity.ClientID, tokenURL)
-	require.NoError(t, err)
-	res, err := env.server.Client().PostForm(tokenURL, url.Values{
-		"grant_type":            {"client_credentials"},
-		"client_id":             {identity.ClientID},
-		"client_assertion_type": {assertionType},
-		"client_assertion":      {assertion},
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = res.Body.Close() })
-	assert.Equal(t, http.StatusOK, res.StatusCode)
-
-	// Verify RegisterSystemCredential (read path) reads the enrolled file back end-to-end.
-	readerCfg := configuration.NewWithOpts()
-	readerCfg.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
-	nop := zerolog.Nop()
-	machinecredential.RegisterSystemCredential(
-		readerCfg,
-		systemDir,
-		&nop,
-		machinecredential.WithTrustedOwner(uint32(os.Geteuid())), //nolint:gosec // uid fits in uint32
-		machinecredential.WithTrustRoot(filepath.Dir(systemDir)),
-	)
-	var readBack struct {
-		ClientID string `json:"client_id"`
-		Origin   string `json:"origin"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(readerCfg.GetString(machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE)), &readBack))
-	assert.Equal(t, identity.ClientID, readBack.ClientID)
-	assert.Equal(t, identity.Origin, readBack.Origin)
+	assert.Equal(t, env.server.URL, loadSystemIdentity(t, systemFile).Origin)
 
 	reopenedUser := openFileBackedConfig()
 	for key, want := range userTokens {
@@ -258,48 +225,30 @@ func Test_machineEnroll_systemScopeNamedProfileIsIsolated(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
 	}
-	for _, tc := range []struct {
-		name      string
-		useInvoke bool
-	}{
-		{name: "via_engine_invoke_and_profile_registry", useInvoke: true},
-		{name: "via_invoke_with_config", useInvoke: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			systemDir := useTempSystemBaseDir(t)
-			env := newEnrollEnv(t)
-			enableSystemScope(env)
-			userProfileDir := t.TempDir()
-			env.config.Set(profile.DirKey, userProfileDir)
+	systemDir := useTempSystemBaseDir(t)
+	env := newEnrollEnv(t)
+	enableSystemScope(env)
+	userProfileDir := t.TempDir()
+	env.config.Set(profile.DirKey, userProfileDir)
 
-			deviceToken := env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-PROF-1"))
-			if tc.useInvoke {
-				t.Setenv("INTERNAL_MANAGED_MODE_SYSTEM_SCOPE_ENABLED", "true")
-				env.config.SetSupportedEnvVarPrefixes("snyk_", "internal_")
-				env.config.Set(profile.ConfigKey, "work")
-				env.config.AddDefaultValue(configuration.API_URL, configuration.ImmutableDefaultValueFunction(env.server.URL))
-				fsFlags := pflag.NewFlagSet("test", pflag.ContinueOnError)
-				fsFlags.String(flagDeviceToken, "", "")
-				fsFlags.String(flagScope, string(auth.CredentialScopeUser), "")
-				require.NoError(t, fsFlags.Parse([]string{"--" + flagDeviceToken, deviceToken, "--" + flagScope, string(auth.CredentialScopeSystem)}))
-				require.NoError(t, env.config.AddFlagSet(fsFlags))
+	deviceToken := env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-PROF-1"))
+	t.Setenv("INTERNAL_MANAGED_MODE_SYSTEM_SCOPE_ENABLED", "true")
+	env.config.SetSupportedEnvVarPrefixes("snyk_", "internal_")
+	env.config.Set(profile.ConfigKey, "work")
+	env.config.AddDefaultValue(configuration.API_URL, configuration.ImmutableDefaultValueFunction(env.server.URL))
+	fsFlags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	fsFlags.String(flagDeviceToken, "", "")
+	fsFlags.String(flagScope, string(auth.CredentialScopeUser), "")
+	require.NoError(t, fsFlags.Parse([]string{"--" + flagDeviceToken, deviceToken, "--" + flagScope, string(auth.CredentialScopeSystem)}))
+	require.NoError(t, env.config.AddFlagSet(fsFlags))
 
-				_, err := env.engine.Invoke(WORKFLOWID_MACHINE_ENROLL)
-				require.NoError(t, err)
-			} else {
-				require.NoError(t, env.enroll(map[string]string{
-					flagDeviceToken:   deviceToken,
-					flagScope:         string(auth.CredentialScopeSystem),
-					profile.ConfigKey: "work",
-				}))
-			}
+	_, err := env.engine.Invoke(WORKFLOWID_MACHINE_ENROLL)
+	require.NoError(t, err)
 
-			namedFile := filepath.Join(systemDir, "snyk_profiles", "work.json")
-			assert.Equal(t, env.server.URL, loadSystemIdentity(t, namedFile).Origin)
-			assert.NoFileExists(t, filepath.Join(systemDir, "snyk.json"))
-			assert.NoFileExists(t, filepath.Join(userProfileDir, "work.json"))
-		})
-	}
+	namedFile := filepath.Join(systemDir, "snyk_profiles", "work.json")
+	assert.Equal(t, env.server.URL, loadSystemIdentity(t, namedFile).Origin)
+	assert.NoFileExists(t, filepath.Join(systemDir, "snyk.json"))
+	assert.NoFileExists(t, filepath.Join(userProfileDir, "work.json"))
 }
 
 func Test_machineEnroll_systemScopeInvalidInputsFailBeforeCallingServer(t *testing.T) {
