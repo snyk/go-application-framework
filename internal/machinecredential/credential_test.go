@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -615,4 +616,25 @@ func TestCanonicalOrigin(t *testing.T) {
 		assert.Empty(t, got, bad)
 		assert.Contains(t, err.Error(), "valid http(s) URL", bad)
 	}
+}
+
+func TestIsOriginHost(t *testing.T) {
+	subdomains := []string{"deeproxy"}
+	for raw, want := range map[string]bool{
+		"https://api.snyk.io/rest/whoami":           true,
+		"HTTPS://API.SNYK.IO:443/v1/user":           true,
+		"https://deeproxy.snyk.io/filters":          true,
+		"https://api.snyk.io.evil.tld/rest":         false,
+		"https://deeproxy.snyk.io.evil.tld/filters": false,
+		"https://api.snyk.io:8443/rest":             false,
+		"http://api.snyk.io/rest":                   false,
+		"https://app.snyk.io/rest":                  false,
+		"https://evil.tld/https://api.snyk.io":      false,
+		"https://user@api.snyk.io/rest":             false,
+	} {
+		u, err := url.Parse(raw)
+		require.NoError(t, err, raw)
+		assert.Equal(t, want, machinecredential.IsOriginHost("https://api.snyk.io", u, subdomains), raw)
+	}
+	assert.False(t, machinecredential.IsOriginHost("https://api.snyk.io", nil, subdomains))
 }
