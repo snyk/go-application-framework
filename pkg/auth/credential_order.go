@@ -28,7 +28,7 @@ var userTokenKeys = []string{configuration.AUTHENTICATION_BEARER_TOKEN, configur
 // key can be read and, with caching enabled, is cached until one of its inputs changes.
 func RegisterActiveCredential(config configuration.Configuration) error {
 	var errs []error
-	for _, key := range append([]string{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, configuration.FF_OAUTH_AUTH_FLOW_ENABLED}, userTokenKeys...) {
+	for _, key := range append([]string{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE, configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, configuration.FF_OAUTH_AUTH_FLOW_ENABLED}, userTokenKeys...) {
 		errs = append(errs, config.AddKeyDependency(CONFIG_KEY_ACTIVE_CREDENTIAL, key))
 	}
 	config.AddDefaultValue(CONFIG_KEY_ACTIVE_CREDENTIAL, func(c configuration.Configuration, _ any) (any, error) {
@@ -55,7 +55,22 @@ func activeCredential(config configuration.Configuration) CredentialKind {
 			return CredentialKindUser
 		}
 	}
+	// a machine credential works only through the OAuth authenticator, and the CLI turns the flag off for an env token
+	if oauthEnabled && machinecredential.HasSystemCredential(config) {
+		return CredentialKindMachine
+	}
 	return CredentialKindNone
+}
+
+// activeMachineKey returns the key of the active machine credential, or "" while no machine credential is active.
+func activeMachineKey(config configuration.Configuration) string {
+	if CurrentCredential(config) != CredentialKindMachine {
+		return ""
+	}
+	if config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE) != "" {
+		return machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE
+	}
+	return machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE
 }
 
 // ActiveOAuthTokenKey returns the key that holds the OAuth token of the active credential: CONFIG_KEY_MACHINE_TOKEN

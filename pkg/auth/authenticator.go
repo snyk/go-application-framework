@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/snyk/error-catalog-golang-public/snyk"
+	"github.com/snyk/error-catalog-golang-public/snyk_errors"
+
 	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
@@ -61,6 +64,9 @@ func StoredClientCredential(config configuration.Configuration) (clientID, priva
 func CreateAuthenticator(config configuration.Configuration, httpClient *http.Client) Authenticator {
 	switch CurrentCredential(config) {
 	case CredentialKindMachine:
+		if activeMachineKey(config) == machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE {
+			return systemMachineAuthenticator(config, httpClient)
+		}
 		// a stored credential that cannot be read is an error rather than a reason to fall back
 		identity, err := machinecredential.LoadIdentity(config)
 		if err != nil {
@@ -81,6 +87,17 @@ func CreateAuthenticator(config configuration.Configuration, httpClient *http.Cl
 		}
 		return GetAuthHeader(config)
 	})
+}
+
+// systemMachineAuthenticator authenticates with the system scope credential, bound to its origin. A broken credential
+// fails every request rather than handing over to another source.
+func systemMachineAuthenticator(config configuration.Configuration, httpClient *http.Client) Authenticator {
+	identity, err := machinecredential.LoadSystemIdentity(config)
+	if err != nil {
+		return &failingAuthenticator{err: &machinecredential.AuthenticationError{Err: snyk.NewUnauthorisedError(
+			"Machine authentication failed: "+err.Error(), snyk_errors.WithCause(err))}}
+	}
+	return NewOAuth2AuthenticatorWithOpts(config, WithHttpClient(httpClient), WithClientIdentity(identity), withBoundOrigin(identity.Origin))
 }
 
 // CurrentCredential reads CONFIG_KEY_ACTIVE_CREDENTIAL, or computes it when the key is unregistered or names

@@ -50,30 +50,33 @@ func GetAudienceClaimFromOauthToken(oauthTokenString string) ([]string, error) {
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 func readAudience(token *oauth2.Token) ([]string, error) {
-	// decode returned id token to get expiry
-	s := strings.Split(token.AccessToken, ".")
-	if len(s) < 2 {
-		return []string{}, errors.New("jws: invalid token received")
-	}
-
-	decoded, err := base64.RawURLEncoding.DecodeString(s[1])
+	decoded, err := decodeTokenPayload(token.AccessToken)
 	if err != nil {
 		return []string{}, err
 	}
+	return audienceFromPayload(decoded)
+}
 
+func decodeTokenPayload(accessToken string) ([]byte, error) {
+	s := strings.Split(accessToken, ".")
+	if len(s) < 2 {
+		return nil, errors.New("jws: invalid token received")
+	}
+	return base64.RawURLEncoding.DecodeString(s[1])
+}
+
+func audienceFromPayload(decoded []byte) ([]string, error) {
 	// try decode as array
 	c := arrayClaimSet{}
-	err = json.NewDecoder(bytes.NewBuffer(decoded)).Decode(&c)
+	err := json.NewDecoder(bytes.NewBuffer(decoded)).Decode(&c)
 	if err == nil {
 		return c.Aud, nil
-	} else {
-		// try decode as single value
-		claimset := jws.ClaimSet{}
-		err = json.NewDecoder(bytes.NewBuffer(decoded)).Decode(&claimset)
-		if err != nil {
-			return []string{}, err
-		}
-
-		return []string{claimset.Aud}, nil
 	}
+	// try decode as single value
+	claimset := jws.ClaimSet{}
+	err = json.NewDecoder(bytes.NewBuffer(decoded)).Decode(&claimset)
+	if err != nil {
+		return []string{}, err
+	}
+	return []string{claimset.Aud}, nil
 }

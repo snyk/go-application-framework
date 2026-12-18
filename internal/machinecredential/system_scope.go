@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -175,4 +176,28 @@ func systemFileOf(config configuration.Configuration) string {
 		return "the system scope file"
 	}
 	return path
+}
+
+// BoundOrigin returns the origin that requests must go to while the system scope machine credential is active, or ""
+// while requests are not bound to an endpoint. machineActive tells whether a machine credential is the active one.
+func BoundOrigin(config configuration.Configuration, machineActive bool) string {
+	if !machineActive || config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE) != "" {
+		return ""
+	}
+	return SystemOrigin(config)
+}
+
+var base64Run = regexp.MustCompile(`[A-Za-z0-9+/=]{16,}`)
+
+// systemSecretTerms returns the key lines of the system scope value without decoding it as JSON, so that a
+// half-written file is redacted too.
+func systemSecretTerms(value string) []string {
+	if !strings.Contains(value, "PRIVATE KEY") {
+		return nil
+	}
+	var terms []string
+	for _, line := range strings.Split(strings.ReplaceAll(value, `\n`, "\n"), "\n") {
+		terms = append(terms, base64Run.FindAllString(line, -1)...)
+	}
+	return terms
 }
