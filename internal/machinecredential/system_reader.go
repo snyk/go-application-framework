@@ -17,8 +17,6 @@ const CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE = "INTERNAL_SYSTEM_MACHINE_IDEN
 // maxSystemFileSize bounds how much of a system scope file is read. A credential is well under 1 KiB.
 const maxSystemFileSize = 16 * 1024
 
-var errSystemScopeUnsupported = errors.New("the system scope is not supported on this platform")
-
 type systemReader struct {
 	logger    *zerolog.Logger
 	ownerUID  uint32
@@ -59,7 +57,7 @@ func newSystemReader(logger *zerolog.Logger, opts ...SystemReaderOption) *system
 func (r *systemReader) read(path, baseDir string) string {
 	content, err := r.readFile(path, filepath.Clean(baseDir), r.ownerUID, r.trustRoot)
 	switch {
-	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errSystemScopeUnsupported):
+	case errors.Is(err, fs.ErrNotExist):
 		return ""
 	case err != nil:
 		r.logger.Warn().Str("file", path).Err(err).Msg("ignoring the system scope machine credential")

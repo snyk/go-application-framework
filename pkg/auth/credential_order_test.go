@@ -177,7 +177,7 @@ func systemDocument(t *testing.T, value string) string {
 func attachSystemFile(t *testing.T, config configuration.Configuration, file *systemFile) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("the system scope is off on Windows")
+		t.Skip("the Windows trust check needs files owned by SYSTEM or Administrators, which a test cannot create")
 	}
 	root := t.TempDir()
 	require.NoError(t, os.Chmod(root, 0o755))
