@@ -108,6 +108,8 @@ type ConnectivityCheckResult struct {
 	Organizations []Organization `json:"organizations"`
 	TokenPresent  bool           `json:"tokenPresent"`
 	OrgCheckError error          `json:"orgCheckError,omitempty"`
+	// OrgCheckSkipped is set when a machine credential is active: the API does not list organizations for it.
+	OrgCheckSkipped bool `json:"orgCheckSkipped,omitempty"`
 }
 
 // AddTODO adds a new TODO item to the result

@@ -37,6 +37,8 @@ import (
 
 	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/constants"
+	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/internal/mocks"
 	"github.com/snyk/go-application-framework/pkg/analytics"
 	v20241015 "github.com/snyk/go-application-framework/pkg/apiclients/feature_flag_gateway/2024-10-15"
@@ -1284,15 +1286,20 @@ func Test_auth_oauth(t *testing.T) {
 		mockInvocationContext.EXPECT().Context().Return(t.Context()).AnyTimes()
 		mockInvocationContext.EXPECT().GetEngine().Return(engine).AnyTimes()
 
+		var loginConfig configuration.Configuration
 		mockAuthenticator := pkgMocks.NewMockAuthenticator(mockCtl)
 		mockAuthenticator.EXPECT().Authenticate().DoAndReturn(func() error {
 			// Simulate successful OAuth authentication by setting the token
-			invocationConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, expectedOAuthToken)
+			loginConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, expectedOAuthToken)
 			return nil
 		})
+		newAuthenticator := func(c configuration.Configuration) auth.Authenticator {
+			loginConfig = c
+			return mockAuthenticator
+		}
 
 		// Execute the auth workflow
-		err := localworkflows.AuthEntryPointDI(mockInvocationContext, logger, engine, mockAuthenticator)
+		err := localworkflows.AuthEntryPointDI(mockInvocationContext, logger, engine, newAuthenticator)
 		assert.NoError(t, err)
 
 		// Verify that the OAuth token was set on the global config
@@ -1322,14 +1329,19 @@ func Test_auth_oauth(t *testing.T) {
 		mockInvocationContext.EXPECT().Context().Return(t.Context()).AnyTimes()
 
 		// First authentication with US token
+		var loginConfig configuration.Configuration
 		mockAuthenticator := pkgMocks.NewMockAuthenticator(mockCtl)
 		mockAuthenticator.EXPECT().Authenticate().DoAndReturn(func() error {
-			invocationConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, firstOAuthToken)
+			loginConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, firstOAuthToken)
 			return nil
 		})
+		newAuthenticator := func(c configuration.Configuration) auth.Authenticator {
+			loginConfig = c
+			return mockAuthenticator
+		}
 
 		// Execute first auth workflow
-		err := localworkflows.AuthEntryPointDI(mockInvocationContext, logger, engine, mockAuthenticator)
+		err := localworkflows.AuthEntryPointDI(mockInvocationContext, logger, engine, newAuthenticator)
 		assert.NoError(t, err)
 
 		// Verify first OAuth token was set
@@ -1345,12 +1357,12 @@ func Test_auth_oauth(t *testing.T) {
 
 		// Mock second authentication
 		mockAuthenticator.EXPECT().Authenticate().DoAndReturn(func() error {
-			invocationConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, secondOAuthToken)
+			loginConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, secondOAuthToken)
 			return nil
 		})
 
 		// Execute second workflow
-		err = localworkflows.AuthEntryPointDI(mockInvocationContext, logger, engine, mockAuthenticator)
+		err = localworkflows.AuthEntryPointDI(mockInvocationContext, logger, engine, newAuthenticator)
 		assert.NoError(t, err)
 
 		// Verify second OAuth token was set
@@ -2322,4 +2334,98 @@ func Test_defaultFuncOrganization_CachedClonesReResolveWithTheirOwnToken(t *test
 	clonedConfig.Set(configuration.AUTHENTICATION_BEARER_TOKEN, tokenB)
 
 	assert.Equal(t, orgB, clonedConfig.GetString(configuration.ORGANIZATION))
+}
+
+func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredential(t *testing.T) {
+	const machineRegion, userRegion = "https://api.eu.snyk.io", "https://api.au.snyk.io"
+	key, err := machineenrollment.GenerateKey()
+	require.NoError(t, err)
+	scratch := configuration.NewWithOpts()
+	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "client-1", Key: key}))
+	machineCredential := scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+
+	tests := []struct {
+		name   string
+		values map[string]string
+		want   string
+	}{
+		{
+			name: "machine: the region of the machine token",
+			values: map[string]string{
+				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
+				auth.CONFIG_KEY_MACHINE_TOKEN:                         createOAuthTokenWithAudience(t, machineRegion),
+				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithAudience(t, userRegion),
+			},
+			want: machineRegion,
+		},
+		{
+			name: "user: the region of the user token, not of a machine token left behind",
+			values: map[string]string{
+				auth.CONFIG_KEY_MACHINE_TOKEN: createOAuthTokenWithAudience(t, machineRegion),
+				auth.CONFIG_KEY_OAUTH_TOKEN:   createOAuthTokenWithAudience(t, userRegion),
+			},
+			want: userRegion,
+		},
+		{
+			name: "machine enrolled before the upgrade: the configured region, not the token under the OAuth key",
+			values: map[string]string{
+				configuration.API_URL: machineRegion,
+				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
+				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithAudience(t, userRegion),
+			},
+			want: machineRegion,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := configuration.NewWithOpts()
+			CreateAppEngineWithOptions(WithConfiguration(config))
+			config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+			for key, value := range tt.values {
+				config.Set(key, value)
+			}
+
+			assert.Equal(t, tt.want, config.GetString(configuration.API_URL))
+		})
+	}
+}
+
+func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredentialWithCachingOn(t *testing.T) {
+	const machineRegion, otherMachineRegion, userRegion = "https://api.eu.snyk.io", "https://api.us.snyk.io", "https://api.au.snyk.io"
+	key, err := machineenrollment.GenerateKey()
+	require.NoError(t, err)
+	scratch := configuration.NewWithOpts()
+	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "client-1", Key: key}))
+	machineCredential := scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+
+	newConfig := func(t *testing.T) configuration.Configuration {
+		t.Helper()
+		config := configuration.NewWithOpts(configuration.WithCachingEnabled(time.Hour))
+		CreateAppEngineWithOptions(WithConfiguration(config))
+		config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+		return config
+	}
+
+	t.Run("the machine token changes", func(t *testing.T) {
+		config := newConfig(t)
+		config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machineCredential)
+		config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, createOAuthTokenWithAudience(t, machineRegion))
+		require.Equal(t, machineRegion, config.GetString(configuration.API_URL))
+
+		config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, createOAuthTokenWithAudience(t, otherMachineRegion))
+
+		assert.Equal(t, otherMachineRegion, config.GetString(configuration.API_URL))
+	})
+
+	t.Run("the user enrolls the machine", func(t *testing.T) {
+		config := newConfig(t)
+		config.Set(auth.CONFIG_KEY_OAUTH_TOKEN, createOAuthTokenWithAudience(t, userRegion))
+		config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, createOAuthTokenWithAudience(t, machineRegion))
+		require.Equal(t, userRegion, config.GetString(configuration.API_URL))
+
+		config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machineCredential)
+
+		assert.Equal(t, machineRegion, config.GetString(configuration.API_URL))
+	})
 }

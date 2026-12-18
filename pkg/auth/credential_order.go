@@ -40,7 +40,8 @@ func RegisterActiveCredential(config configuration.Configuration) error {
 // activeCredential decides by presence only, so a broken or expired credential fails instead of handing over.
 func activeCredential(config configuration.Configuration) CredentialKind {
 	// the CLI turns the flag off for SNYK_TOKEN and SNYK_OAUTH_TOKEN, so an env token wins over the machine.
-	// the machine wins a tie with a user token: its cached token is stored under CONFIG_KEY_OAUTH_TOKEN
+	// the machine wins a tie with a user token. Login and enrolment replace each other, so both are stored only
+	// during a login, after a cleanup that failed, or in a hand-edited file.
 	oauthEnabled := config.GetBool(configuration.FF_OAUTH_AUTH_FLOW_ENABLED)
 	if oauthEnabled && config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE) != "" {
 		return CredentialKindMachine
@@ -55,4 +56,13 @@ func activeCredential(config configuration.Configuration) CredentialKind {
 		}
 	}
 	return CredentialKindNone
+}
+
+// ActiveOAuthTokenKey returns the key that holds the OAuth token of the active credential: CONFIG_KEY_MACHINE_TOKEN
+// for a machine, CONFIG_KEY_OAUTH_TOKEN for a user or when no credential is active.
+func ActiveOAuthTokenKey(config configuration.Configuration) string {
+	if CurrentCredential(config) == CredentialKindMachine {
+		return CONFIG_KEY_MACHINE_TOKEN
+	}
+	return CONFIG_KEY_OAUTH_TOKEN
 }
