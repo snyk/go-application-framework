@@ -186,6 +186,9 @@ func lookupTenantId(engine workflow.Engine, c configuration.Configuration, apiCl
 
 	// only a machine can read its own record
 	if auth.CredentialKind(c.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL)) == auth.CredentialKindMachine {
+		if origin := machinecredential.BoundOrigin(c, auth.CurrentCredentialScope(c) == auth.CredentialScopeSystem); origin != "" {
+			apiClient = apiClientFactory(origin, client)
+		}
 		return apiClient.GetMachineTenantId(context.Background())
 	}
 
@@ -204,7 +207,7 @@ func defaultFuncApiUrl(globalConfig configuration.Configuration, logger *zerolog
 	if err != nil {
 		logger.Print("Failed to add dependency for API_URL:", err)
 	}
-	for _, key := range []string{auth.CONFIG_KEY_OAUTH_TOKEN, auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_ACTIVE_CREDENTIAL} {
+	for _, key := range []string{auth.CONFIG_KEY_OAUTH_TOKEN, auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_ACTIVE_CREDENTIAL, machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE} {
 		if err = globalConfig.AddKeyDependency(configuration.API_URL, key); err != nil {
 			logger.Print("Failed to add dependency for API_URL:", err)
 		}
@@ -219,6 +222,8 @@ func defaultFuncApiUrl(globalConfig configuration.Configuration, logger *zerolog
 			if temp, ok := existingValue.(string); ok {
 				urlString = temp
 			}
+		} else if origin := machinecredential.BoundOrigin(config, auth.CurrentCredentialScope(config) == auth.CredentialScopeSystem); origin != "" {
+			return origin, nil
 		}
 
 		// If the active credential has an oauth token with a URL in the audience claim, use that instead

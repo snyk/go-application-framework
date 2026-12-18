@@ -15,6 +15,7 @@ import (
 
 	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/mocks"
 	"github.com/snyk/go-application-framework/pkg/networking/middleware"
@@ -311,4 +312,50 @@ func TestAuthHeaderMiddleware_MachineAuthenticationError(t *testing.T) {
 		assert.Equal(t, "token caller-set", s.authorization)
 		assert.Equal(t, "token caller-set", s.sessionToken)
 	})
+}
+
+func Test_AddAuthenticationHeader_BoundSystemCredentialAuthenticatesOnlyItsOriginHosts(t *testing.T) {
+	key, err := machineenrollment.GenerateKey()
+	require.NoError(t, err)
+	scratch := configuration.NewWithOpts()
+	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "system-client", Key: key, Origin: "https://api.snyk.io"}))
+	config := configuration.NewWithOpts()
+	config.Set(machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE, scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
+	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	config.Set(configuration.API_URL, "https://api.snyk.io")
+	config.Set(configuration.AUTHENTICATION_SUBDOMAINS, []string{"deeproxy"})
+
+	for raw, wantAuth := range map[string]bool{
+		"https://api.snyk.io/rest/whoami":           true,
+		"https://deeproxy.snyk.io/filters":          true,
+		"https://api.snyk.io.evil.tld/rest/whoami":  false,
+		"https://deeproxy.snyk.io.evil.tld/filters": false,
+		"https://api.snyk.io:8443/rest/whoami":      false,
+	} {
+		t.Run(raw, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			authenticator := mocks.NewMockAuthenticator(ctrl)
+			if wantAuth {
+				authenticator.EXPECT().AddAuthenticationHeader(gomock.Any()).DoAndReturn(func(r *http.Request) error {
+					r.Header.Set("Authorization", "Bearer machine")
+					return nil
+				})
+			}
+			req, err := http.NewRequest(http.MethodGet, raw, http.NoBody)
+			require.NoError(t, err)
+			var sent *http.Request
+			next := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				sent = r
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
+			})
+			res, err := middleware.NewAuthHeaderMiddleware(config, authenticator, next).RoundTrip(req)
+			require.NoError(t, err)
+			_ = res.Body.Close()
+			if wantAuth {
+				assert.Equal(t, "Bearer machine", sent.Header.Get("Authorization"))
+			} else {
+				assert.Empty(t, sent.Header.Values("Authorization"))
+			}
+		})
+	}
 }

@@ -160,7 +160,14 @@ func addAuthenticationHeader(
 	apiUrl := config.GetString(configuration.API_URL)
 	additionalSubdomains := config.GetStringSlice(configuration.AUTHENTICATION_SUBDOMAINS)
 	additionalUrls := config.GetStringSlice(configuration.AUTHENTICATION_ADDITIONAL_URLS)
-	requiresAuth, err = ShouldRequireAuthentication(apiUrl, request.URL, additionalSubdomains, additionalUrls)
+	if origin := machinecredential.BoundOrigin(config, auth.CurrentCredentialScope(config) == auth.CredentialScopeSystem); origin != "" {
+		// Requests to another configured API URL reach the authenticator so that it fails them with its binding error.
+		apiOrigin, _ := machinecredential.CanonicalOrigin(apiUrl) //nolint:errcheck // an invalid API URL matches no request
+		requiresAuth = machinecredential.IsOriginHost(origin, request.URL, additionalSubdomains) ||
+			machinecredential.IsOriginHost(apiOrigin, request.URL, additionalSubdomains)
+	} else {
+		requiresAuth, err = ShouldRequireAuthentication(apiUrl, request.URL, additionalSubdomains, additionalUrls)
+	}
 
 	if !requiresAuth {
 		return false, err

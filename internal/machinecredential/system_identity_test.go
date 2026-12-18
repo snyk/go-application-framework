@@ -71,6 +71,7 @@ func TestLoadSystemIdentity(t *testing.T) {
 	assert.Equal(t, "machine-client", identity.ClientID)
 	assert.Equal(t, "https://api.eu.snyk.io", identity.Origin)
 	assert.NotNil(t, identity.Signer)
+	assert.Equal(t, "https://api.eu.snyk.io", machinecredential.BoundOrigin(config, true))
 
 	for name, value := range map[string]string{
 		"not JSON":     `{"client_id":"machine-client","private_key_pem":"` + strings.ReplaceAll(keyPEM, "\n", `\n`),
@@ -94,4 +95,29 @@ func TestLoadSystemIdentity(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSecretTerms_CoverAnUndecodableSystemValue(t *testing.T) {
+	keyPEM := validKeyPEM(t)
+	config := configuration.NewWithOpts()
+	config.Set(machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE, `{"client_id":"machine-client","private_key_pem":"`+strings.ReplaceAll(keyPEM, "\n", `\n`))
+
+	terms := machinecredential.SecretTerms(config)
+
+	for _, line := range strings.Split(keyPEM, "\n") {
+		if len(line) >= 16 && !strings.HasPrefix(line, "-----") {
+			assert.Contains(t, terms, line)
+		}
+	}
+	assert.NotContains(t, terms, "machine-client")
+}
+
+func TestBoundOrigin(t *testing.T) {
+	config := configuration.NewWithOpts()
+	config.Set(machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE, systemValue(t, map[string]string{
+		"client_id": "machine-client", "private_key_pem": validKeyPEM(t), "origin": "https://api.eu.snyk.io",
+	}))
+
+	assert.Equal(t, "https://api.eu.snyk.io", machinecredential.BoundOrigin(config, true))
+	assert.Empty(t, machinecredential.BoundOrigin(config, false), "the system scope credential is not the active one")
 }
