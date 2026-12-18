@@ -12,6 +12,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +53,27 @@ func useTempSystemBaseDir(t *testing.T) string {
 	}
 	setTestSystemBaseDir(t, func() (string, error) { return baseDir, nil }, opts...)
 	return baseDir
+}
+
+func requireSystemWritePrivileges(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return
+	}
+	probeDir := filepath.Join(t.TempDir(), "snyk-privilege-probe")
+	if _, err := machinecredential.OpenSystemConfig(t.Context(), probeDir, "", ""); err != nil && strings.Contains(err.Error(), "administrator privileges") {
+		t.Skipf("Windows system-scope workflow test requires elevated privileges: %v", err)
+	}
+}
+
+func systemReaderTestOpts(systemDir string) []machinecredential.SystemReaderOption {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return []machinecredential.SystemReaderOption{
+		machinecredential.WithTrustedOwner(uint32(os.Geteuid())), //nolint:gosec // uid fits in uint32
+		machinecredential.WithTrustRoot(filepath.Dir(systemDir)),
+	}
 }
 
 func enableSystemScope(env *enrollEnv) {
@@ -124,27 +146,8 @@ func Test_machineEnroll_systemScopeIsGatedWhenDisabled(t *testing.T) {
 	assert.Equal(t, 1, env.server.ClientCount())
 }
 
-func Test_machineEnroll_systemScopeFailsClosedOnWindows(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows-only fail-closed check")
-	}
-	systemDir := useTempSystemBaseDir(t)
-	env := newEnrollEnv(t)
-	enableSystemScope(env)
-
-	err := env.enroll(map[string]string{
-		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-WIN")),
-		flagScope:       scopeSystem,
-	})
-	require.Error(t, err)
-	assert.Equal(t, 0, env.server.ClientCount(), "single-use device token must not be spent on Windows")
-	assert.NoDirExists(t, systemDir)
-}
-
 func Test_machineEnroll_systemScopeWritesDefaultFileAndPreservesUserTokens(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
-	}
+	requireSystemWritePrivileges(t)
 	systemDir := useTempSystemBaseDir(t)
 	env := newEnrollEnv(t)
 	enableSystemScope(env)
@@ -188,8 +191,7 @@ func Test_machineEnroll_systemScopeWritesDefaultFileAndPreservesUserTokens(t *te
 		readerCfg,
 		systemDir,
 		&nop,
-		machinecredential.WithTrustedOwner(uint32(os.Geteuid())), //nolint:gosec // uid fits in uint32
-		machinecredential.WithTrustRoot(filepath.Dir(systemDir)),
+		systemReaderTestOpts(systemDir)...,
 	)
 	var readBack struct {
 		ClientID string `json:"client_id"`
@@ -212,9 +214,7 @@ func Test_machineEnroll_systemScopeWritesDefaultFileAndPreservesUserTokens(t *te
 }
 
 func Test_machineEnroll_systemScopeClearsEngineCache(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
-	}
+	requireSystemWritePrivileges(t)
 	systemDir := useTempSystemBaseDir(t)
 	env := newEnrollEnv(t)
 	env.config = openFileBackedConfig(configuration.WithCachingEnabled(time.Hour))
@@ -226,8 +226,7 @@ func Test_machineEnroll_systemScopeClearsEngineCache(t *testing.T) {
 		env.config,
 		systemDir,
 		&nop,
-		machinecredential.WithTrustedOwner(uint32(os.Geteuid())), //nolint:gosec // uid fits in uint32
-		machinecredential.WithTrustRoot(filepath.Dir(systemDir)),
+		systemReaderTestOpts(systemDir)...,
 	)
 	env.engine = workflow.NewWorkFlowEngine(env.config)
 	require.NoError(t, InitMachineEnrollWorkflow(env.engine))
@@ -246,9 +245,7 @@ func Test_machineEnroll_systemScopeClearsEngineCache(t *testing.T) {
 }
 
 func Test_machineEnroll_systemScopeNamedProfileIsIsolated(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
-	}
+	requireSystemWritePrivileges(t)
 	for _, tc := range []struct {
 		name      string
 		useInvoke bool
@@ -354,7 +351,7 @@ func Test_machineEnroll_systemScopeInvalidInputsFailBeforeCallingServer(t *testi
 
 func Test_machineEnroll_systemScopeFailedEnrolmentLeavesExistingStateIntact(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+		t.Skip("--group permission preservation is Unix-only")
 	}
 	systemDir := useTempSystemBaseDir(t)
 	systemFile := filepath.Join(systemDir, "snyk.json")
@@ -398,9 +395,7 @@ func Test_machineEnroll_systemScopeFailedEnrolmentLeavesExistingStateIntact(t *t
 }
 
 func Test_machineEnroll_systemScopeIgnoresUserTokenRegionAndLogsSystemReplacement(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
-	}
+	requireSystemWritePrivileges(t)
 	systemDir := useTempSystemBaseDir(t)
 	env := newEnrollEnv(t)
 	enableSystemScope(env)

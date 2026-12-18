@@ -25,8 +25,7 @@ const (
 )
 
 type systemWriteConfig struct {
-	ownerUID  uint32
-	trustRoot string
+	platform platformWriteConfig
 }
 
 // SystemWriteOption changes what the trust check of OpenSystemConfig expects.
@@ -35,17 +34,17 @@ type SystemWriteOption func(*systemWriteConfig)
 // WithWriteTrustedOwner expects uid, instead of root, to run enrollment and own the system file
 // and its directories. It exists for tests, which cannot create files owned by root.
 func WithWriteTrustedOwner(uid uint32) SystemWriteOption {
-	return func(c *systemWriteConfig) { c.ownerUID = uid }
+	return func(c *systemWriteConfig) { c.platform.setTrustedOwner(uid) }
 }
 
 // WithWriteTrustRoot stops the ancestor directory check at dir instead of "/". It exists for
 // tests, whose temporary directory sits below directories they do not own.
 func WithWriteTrustRoot(dir string) SystemWriteOption {
-	return func(c *systemWriteConfig) { c.trustRoot = dir }
+	return func(c *systemWriteConfig) { c.platform.setTrustRoot(dir) }
 }
 
 func newSystemWriteConfig(opts ...SystemWriteOption) systemWriteConfig {
-	cfg := systemWriteConfig{trustRoot: "/"}
+	cfg := systemWriteConfig{platform: defaultPlatformWriteConfig()}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -78,7 +77,7 @@ func (s *systemStorage) Lock(ctx context.Context, retryDelay time.Duration) erro
 // creating or modifying the target credential file.
 func OpenSystemConfig(ctx context.Context, baseDir, profileName, group string, writeOpts ...SystemWriteOption) (configuration.Configuration, error) {
 	trust := newSystemWriteConfig(writeOpts...)
-	if err := checkSystemWritePlatform(trust.ownerUID); err != nil {
+	if err := checkSystemWritePlatform(trust); err != nil {
 		return nil, err
 	}
 	path, err := SystemFilePath(baseDir, profileName)
@@ -112,7 +111,7 @@ func OpenSystemConfig(ctx context.Context, baseDir, profileName, group string, w
 		opts = append(opts, configuration.WithPinnedFileGroup(gid))
 	}
 
-	created, err := ensureSystemDirs(baseDir, dirs)
+	created, err := ensureSystemDirs(baseDir, dirs, trust)
 	if err != nil {
 		return nil, fmt.Errorf("system configuration directory cannot be created: %w", err)
 	}
@@ -128,7 +127,7 @@ func OpenSystemConfig(ctx context.Context, baseDir, profileName, group string, w
 	}
 	// Probe with a temp file and lock check instead of CheckStorage so preflight never leaves an
 	// empty snyk.json or widens an existing 0640 file's permissions if enrolment fails.
-	if err = probeSystemWrite(targetDir, mode, gid, group); err != nil {
+	if err = probeSystemWrite(targetDir, mode, gid, group, trust); err != nil {
 		return nil, err
 	}
 
@@ -292,51 +291,31 @@ func lookupGroupID(group string) (int, error) {
 }
 
 func checkSystemPath(baseDir string, dirs []string, path string, trust systemWriteConfig) error {
-	if err := checkSystemAncestors(baseDir, trust.ownerUID, trust.trustRoot); err != nil {
+	if err := checkSystemAncestors(baseDir, trust); err != nil {
 		return err
 	}
 	for _, dir := range dirs {
-		info, err := os.Lstat(dir)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("system configuration directory %q cannot be checked: %w", dir, err)
-		}
-		if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("system configuration directory %q is not a directory", dir)
-		}
-		if err = checkSystemPathOwnership(dir, info, trust.ownerUID); err != nil {
-			return fmt.Errorf("system configuration directory %q is not trusted: %w", dir, err)
+		if err := checkSystemDir(dir, trust); err != nil {
+			return err
 		}
 	}
 	for _, file := range []string{path, path + ".lock"} {
-		info, err := os.Lstat(file)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("system configuration file %q cannot be checked: %w", file, err)
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("system configuration file %q is not a regular file", file)
-		}
-		if err = checkSystemPathOwnership(file, info, trust.ownerUID); err != nil {
-			return fmt.Errorf("system configuration file %q is not trusted: %w", file, err)
+		if err := checkSystemFile(file, trust); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// ensureSystemDirs creates missing system directories and sets 0755 on newly created ones
-// so a restrictive root umask does not block local users from traversing them.
-func ensureSystemDirs(baseDir string, dirs []string) ([]string, error) {
+// ensureSystemDirs creates missing system directories with the platform's required permissions
+// (0755 on Unix independent of umask, or a protected DACL on Windows).
+func ensureSystemDirs(baseDir string, dirs []string, trust systemWriteConfig) ([]string, error) {
 	if err := os.MkdirAll(filepath.Dir(baseDir), fileperms.FILEPERM_755); err != nil {
 		return nil, err
 	}
 	var created []string
 	for _, dir := range dirs {
-		err := os.Mkdir(dir, fileperms.FILEPERM_755)
+		err := createSystemDir(dir, trust)
 		if errors.Is(err, os.ErrExist) {
 			continue
 		}
@@ -345,12 +324,6 @@ func ensureSystemDirs(baseDir string, dirs []string) ([]string, error) {
 			return nil, err
 		}
 		created = append(created, dir)
-		if runtime.GOOS != "windows" {
-			if err = os.Chmod(dir, fileperms.FILEPERM_755); err != nil {
-				rollbackSystemDirs(created)
-				return nil, err
-			}
-		}
 	}
 	return created, nil
 }
@@ -363,7 +336,7 @@ func rollbackSystemDirs(created []string) {
 	}
 }
 
-func probeSystemWrite(dir string, mode fs.FileMode, gid int, group string) error {
+func probeSystemWrite(dir string, mode fs.FileMode, gid int, group string, trust systemWriteConfig) error {
 	tmp, err := os.CreateTemp(dir, ".snyk-enroll-check-*")
 	if err != nil {
 		return fmt.Errorf("cannot write to system configuration directory %q: %w", dir, err)
@@ -389,6 +362,9 @@ func probeSystemWrite(dir string, mode fs.FileMode, gid int, group string) error
 	}
 	if err = tmp.Chmod(mode); err != nil {
 		return fmt.Errorf("cannot set permissions %#o in %q: %w", mode, dir, err)
+	}
+	if err = verifyProbeFileSecurity(tmp, trust); err != nil {
+		return err
 	}
 	if err = tmp.Close(); err != nil {
 		return fmt.Errorf("cannot close probe file in %q: %w", dir, err)

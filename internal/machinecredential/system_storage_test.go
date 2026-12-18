@@ -35,20 +35,9 @@ func mustSymlink(t *testing.T, target, link string) {
 	require.NoError(t, err)
 }
 
-func TestOpenSystemConfig_RejectsWindows(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows-only fail-closed check")
-	}
-	baseDir := filepath.Join(t.TempDir(), "snyk-system")
-	_, err := machinecredential.OpenSystemConfig(t.Context(), baseDir, "", "")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not supported")
-	assert.NoDirExists(t, baseDir)
-}
-
 func TestOpenSystemConfig_OpensWithoutCreatingCredentialFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+		t.Skip("covered with Windows NTFS ACL fixtures in system_storage_windows_test.go")
 	}
 	root := t.TempDir()
 	baseDir := filepath.Join(root, "snyk-system")
@@ -81,7 +70,7 @@ func TestOpenSystemConfig_OpensWithoutCreatingCredentialFile(t *testing.T) {
 
 func TestSaveSystem_RejectsEmptyOrigin(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+		t.Skip("covered with Windows NTFS ACL fixtures in system_storage_windows_test.go")
 	}
 	root := t.TempDir()
 	baseDir := filepath.Join(root, "snyk-system")
@@ -98,7 +87,7 @@ func TestSaveSystem_RejectsEmptyOrigin(t *testing.T) {
 
 func TestOpenSystemConfig_RejectsUnsafeAndCorruptPaths(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+		t.Skip("covered with Windows NTFS ACL fixtures in system_storage_windows_test.go")
 	}
 	tests := []struct {
 		name    string
@@ -188,7 +177,7 @@ func TestOpenSystemConfig_RejectsUnsafeAndCorruptPaths(t *testing.T) {
 
 func TestOpenSystemConfig_SaveSystemRechecksSymlinkUnderLock(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+		t.Skip("covered with Windows NTFS ACL fixtures in system_storage_windows_test.go")
 	}
 	root := t.TempDir()
 	baseDir := filepath.Join(root, "snyk-system")
@@ -211,7 +200,7 @@ func TestOpenSystemConfig_SaveSystemRechecksSymlinkUnderLock(t *testing.T) {
 
 func TestOpenSystemConfig_LockTimeoutDoesNotWrapDeadlineExceeded(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+		t.Skip("covered with Windows NTFS ACL fixtures in system_storage_windows_test.go")
 	}
 	root := t.TempDir()
 	baseDir := filepath.Join(root, "snyk-system")
