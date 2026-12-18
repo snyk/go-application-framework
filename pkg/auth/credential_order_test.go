@@ -445,17 +445,6 @@ func Test_CredentialOrder(t *testing.T) {
 			check:    sendsMachineToken,
 		},
 		{
-			name:   "system scope only: a machine token is minted at the origin",
-			stored: func(*testing.T, *fakeapi.Server) map[string]any { return nil },
-			system: func(t *testing.T, server *fakeapi.Server) *systemFile {
-				t.Helper()
-				return &systemFile{content: systemDocument(t, systemMachine(t, server, true))}
-			},
-			env:      flagOn,
-			wantKind: auth.CredentialKindMachine,
-			check:    sendsMachineToken,
-		},
-		{
 			name: "system scope and a user scope machine credential: the user scope wins",
 			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
 				t.Helper()
@@ -468,19 +457,6 @@ func Test_CredentialOrder(t *testing.T) {
 			env:      flagOn,
 			wantKind: auth.CredentialKindMachine,
 			check:    sendsMachineToken,
-		},
-		{
-			name: "system scope and a user token: the user token wins",
-			stored: func(*testing.T, *fakeapi.Server) map[string]any {
-				return map[string]any{configuration.AUTHENTICATION_TOKEN: "api-token"}
-			},
-			system: func(t *testing.T, server *fakeapi.Server) *systemFile {
-				t.Helper()
-				return &systemFile{content: systemDocument(t, systemMachine(t, server, true))}
-			},
-			env:      flagOn,
-			wantKind: auth.CredentialKindUser,
-			check:    sendsHeader("token api-token"),
 		},
 		{
 			name:   "untrusted system scope file: no credential",

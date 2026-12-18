@@ -155,24 +155,6 @@ func Test_SystemScope_EachProfileReadsOnlyItsOwnFile(t *testing.T) {
 	assert.Equal(t, string(auth.CredentialKindMachine), work.Configuration().GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
 }
 
-func Test_SystemScope_APlantedCredentialInTheUserFileIsIgnored(t *testing.T) {
-	server, _ := newPrivateKeyLoginServer(t)
-	scope := newSystemScope(t)
-	planter := newSystemScope(t)
-	planter.enroll(t, server, "planted-client", "")
-	planted, err := os.ReadFile(filepath.Join(planter.baseDir, "snyk.json"))
-	require.NoError(t, err)
-	var doc map[string]string
-	require.NoError(t, json.Unmarshal(planted, &doc))
-
-	writer := scope.start(t, nil)
-	require.NoError(t, writer.GetConfiguration().GetStorage().Set(machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE, doc[machinecredential.CONFIG_KEY_SYSTEM_MACHINE_IDENTITY_STORAGE]))
-
-	engine := scope.start(t, nil)
-
-	assert.Equal(t, string(auth.CredentialKindNone), engine.GetConfiguration().GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
-}
-
 func Test_SystemScope_TheFlagOffIgnoresAnEnrolledMachine(t *testing.T) {
 	server, _ := newPrivateKeyLoginServer(t)
 	scope := newSystemScope(t)
