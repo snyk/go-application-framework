@@ -91,3 +91,97 @@ func (mr *MockStorageMockRecorder) Unlock() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Unlock", reflect.TypeOf((*MockStorage)(nil).Unlock))
 }
+
+// MockScopedStorage is a mock of ScopedStorage interface.
+type MockScopedStorage struct {
+	ctrl     *gomock.Controller
+	recorder *MockScopedStorageMockRecorder
+}
+
+// MockScopedStorageMockRecorder is the mock recorder for MockScopedStorage.
+type MockScopedStorageMockRecorder struct {
+	mock *MockScopedStorage
+}
+
+// NewMockScopedStorage creates a new mock instance.
+func NewMockScopedStorage(ctrl *gomock.Controller) *MockScopedStorage {
+	mock := &MockScopedStorage{ctrl: ctrl}
+	mock.recorder = &MockScopedStorageMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockScopedStorage) EXPECT() *MockScopedStorageMockRecorder {
+	return m.recorder
+}
+
+// Get mocks base method.
+func (m *MockScopedStorage) Get(config configuration.Configuration, key string) (any, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Get", config, key)
+	ret0, _ := ret[0].(any)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Get indicates an expected call of Get.
+func (mr *MockScopedStorageMockRecorder) Get(config, key interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MockScopedStorage)(nil).Get), config, key)
+}
+
+// Lock mocks base method.
+func (m *MockScopedStorage) Lock(ctx context.Context, retryDelay time.Duration) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Lock", ctx, retryDelay)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Lock indicates an expected call of Lock.
+func (mr *MockScopedStorageMockRecorder) Lock(ctx, retryDelay interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Lock", reflect.TypeOf((*MockScopedStorage)(nil).Lock), ctx, retryDelay)
+}
+
+// Refresh mocks base method.
+func (m *MockScopedStorage) Refresh(config configuration.Configuration, key string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Refresh", config, key)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Refresh indicates an expected call of Refresh.
+func (mr *MockScopedStorageMockRecorder) Refresh(config, key interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Refresh", reflect.TypeOf((*MockScopedStorage)(nil).Refresh), config, key)
+}
+
+// Set mocks base method.
+func (m *MockScopedStorage) Set(key string, value any) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Set", key, value)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Set indicates an expected call of Set.
+func (mr *MockScopedStorageMockRecorder) Set(key, value interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Set", reflect.TypeOf((*MockScopedStorage)(nil).Set), key, value)
+}
+
+// Unlock mocks base method.
+func (m *MockScopedStorage) Unlock() error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Unlock")
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Unlock indicates an expected call of Unlock.
+func (mr *MockScopedStorageMockRecorder) Unlock() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Unlock", reflect.TypeOf((*MockScopedStorage)(nil).Unlock))
+}

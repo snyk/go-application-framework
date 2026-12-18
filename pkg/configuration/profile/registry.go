@@ -31,6 +31,12 @@ type fileRegistry struct {
 
 var _ Registry = (*fileRegistry)(nil)
 
+// perProfileStorage is a scoped storage that gives each derived profile its own copy. A scoped storage that does not
+// implement it is not registered on derived profiles.
+type perProfileStorage interface {
+	ForProfile(name string) (configuration.ScopedStorage, error)
+}
+
 // FileRegistryOption configures a registry that NewFileRegistry returns.
 type FileRegistryOption func(*fileRegistry)
 
@@ -126,7 +132,15 @@ func (r *fileRegistry) load(name string) (*profileImpl, error) {
 		}
 	}
 
-	deriveOpts := []configuration.Opts{configuration.WithPinnedFile(path)}
+	deriveOpts := []configuration.Opts{
+		configuration.WithPinnedFile(path),
+		configuration.WithScopedStorageMapping(func(storage configuration.ScopedStorage) (configuration.ScopedStorage, error) {
+			if p, ok := storage.(perProfileStorage); ok {
+				return p.ForProfile(name)
+			}
+			return nil, nil //nolint:nilnil // a nil storage drops it from the profile
+		}),
+	}
 	if len(r.ignoredEnvVars) > 0 {
 		deriveOpts = append(deriveOpts, configuration.WithIgnoredEnvVars(r.ignoredEnvVars...))
 		r.logger.Debug().Msgf("profile %q ignores the environment variables %s", name, strings.Join(r.ignoredEnvVars, ", "))

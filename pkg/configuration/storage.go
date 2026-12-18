@@ -34,6 +34,14 @@ type Storage interface {
 	Unlock() error
 }
 
+// ScopedStorage is the only source of the keys it is registered for with SetScopedStorage. Get reads a key when the
+// configuration reads it, outside the configuration lock, so it may read other keys of config. Unset and
+// UnsetWithError pass the deleted marker to Set; IsKeyDeleted detects it.
+type ScopedStorage interface {
+	Storage
+	Get(config Configuration, key string) (any, error)
+}
+
 type EmptyStorage struct{}
 
 func (*EmptyStorage) Set(string, any) error {
@@ -137,13 +145,13 @@ func withExactNumbers() JsonOption {
 	return func(s *JsonStorage) { s.exactNumbers = true }
 }
 
-// withFileMode sets the mode Set gives the file and Refresh keeps it within. It is 0600 by default.
-func withFileMode(mode fs.FileMode) JsonOption {
+// WithFileMode sets the mode Set gives the file and Refresh keeps it within. It is 0600 by default.
+func WithFileMode(mode fs.FileMode) JsonOption {
 	return func(s *JsonStorage) { s.fileMode = mode.Perm() }
 }
 
-// withGroup makes Set give the file the group gid. It has no effect on Windows.
-func withGroup(gid int) JsonOption {
+// WithFileGroup makes Set give the file the group gid. It has no effect on Windows.
+func WithFileGroup(gid int) JsonOption {
 	return func(s *JsonStorage) { s.group = gid }
 }
 
