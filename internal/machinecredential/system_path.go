@@ -7,10 +7,22 @@ import (
 	"strings"
 
 	"github.com/snyk/go-application-framework/internal/configprofile"
+	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
 )
 
 const systemConfigFileName = "snyk.json"
+
+// SystemScopeEnabled reports whether system-scope enrollment and system-scope credential reading
+// are enabled on config via configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED (defaults to false).
+// Callers that cache decisions derived from SystemScopeEnabled (such as active credential
+// selection) should register a dependency on that key.
+func SystemScopeEnabled(config configuration.Configuration) bool {
+	if config == nil {
+		return false
+	}
+	return config.GetBool(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED)
+}
 
 // SystemBaseDir returns the fixed OS-specific directory holding system-scope credential files.
 // User profile-directory overrides and user environment variables do not change it.
