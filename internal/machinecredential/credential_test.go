@@ -284,7 +284,7 @@ func TestSave_FailsWithoutWritingWhenTheLockCannotBeTaken(t *testing.T) {
 
 func TestSigner_AssertionVerifiesAgainstTheKey(t *testing.T) {
 	credential := newCredential(t)
-	signer := machinecredential.NewSigner(credential.Key)
+	signer := machinecredential.NewKeySigner(credential.Key)
 
 	assertionType, assertion, err := signer.ClientAssertion(t.Context(), "client-1", "https://api.example.test/oauth2/token")
 
@@ -360,7 +360,10 @@ func TestSave_ReturnsTheStorageErrorAndKeepsNothingInMemory(t *testing.T) {
 	assert.Empty(t, config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
 }
 
-var _ auth.ClientAssertionProvider = (*machinecredential.Signer)(nil)
+var (
+	_ auth.ClientAssertionProvider = (*machinecredential.KeySigner)(nil)
+	_ machinecredential.Signer     = auth.ClientAssertionProvider(nil)
+)
 
 func TestSecretTerms_SkipShortPEMLines(t *testing.T) {
 	config := configuration.NewWithOpts()

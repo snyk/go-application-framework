@@ -103,7 +103,7 @@ func (e *enrollEnv) enrollForData(flags map[string]string) ([]workflow.Data, err
 func requestToken(t *testing.T, server *fakeapi.Server, credential machinecredential.Credential) *http.Response {
 	t.Helper()
 	tokenURL := server.URL + "/oauth2/token"
-	assertionType, assertion, err := machinecredential.NewSigner(credential.Key).ClientAssertion(t.Context(), credential.ClientID, tokenURL)
+	assertionType, assertion, err := machinecredential.NewKeySigner(credential.Key).ClientAssertion(t.Context(), credential.ClientID, tokenURL)
 	require.NoError(t, err)
 
 	res, err := server.Client().PostForm(tokenURL, url.Values{

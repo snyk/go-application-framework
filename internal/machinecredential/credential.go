@@ -149,7 +149,7 @@ type Identity struct {
 	ClientID string
 	// Origin is the API origin the credential is bound to, or "" when it is not bound.
 	Origin string
-	Signer *Signer
+	Signer Signer
 }
 
 // LoadIdentity reads the stored credential as an Identity, or returns ErrNotEnrolled when there is none.
@@ -163,7 +163,7 @@ func LoadIdentity(config configuration.Configuration) (Identity, error) {
 
 // Identity returns credential as an Identity, for a credential that is not stored yet.
 func (c Credential) Identity() Identity {
-	return Identity{ClientID: c.ClientID, Origin: c.Origin, Signer: NewSigner(c.Key)}
+	return Identity{ClientID: c.ClientID, Origin: c.Origin, Signer: NewKeySigner(c.Key)}
 }
 
 // SecretTerms returns the values of the stored credentials that must not appear in logs: the PEM of
