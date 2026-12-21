@@ -641,3 +641,14 @@ func TestIsOriginHost(t *testing.T) {
 	}
 	assert.False(t, machinecredential.IsOriginHost("https://api.snyk.io", nil, subdomains))
 }
+
+func TestIsOriginHost_IgnoresSubdomainsThatAreNotOneLabel(t *testing.T) {
+	for subdomain, target := range map[string]string{
+		"api.eu": "https://api.eu.snyk.io/rest",
+		"$":      "https://$.snyk.io/rest",
+	} {
+		u, err := url.Parse(target)
+		require.NoError(t, err, target)
+		assert.False(t, machinecredential.IsOriginHost("https://api.snyk.io", u, []string{subdomain}), subdomain)
+	}
+}
