@@ -56,3 +56,27 @@ func HasPathPrefix(u, base *url.URL) bool {
 	o, b := parseOrigin(u), parseOrigin(base)
 	return b.path == "" || o.path == b.path || strings.HasPrefix(o.path, b.path+"/")
 }
+
+// IsSubdomainOf reports whether host is below domain on DNS-label boundaries, with at least one extra label.
+// host is a bare hostname such as "api.eu.snyk.io", without scheme, port or path (url.URL.Hostname gives one).
+// domain is a bare domain such as "snyk.io". Both are lowercased, and the domain is also trimmed of surrounding space.
+// A trailing dot on host is not ignored, so callers that want that must trim it first.
+func IsSubdomainOf(host, domain string) bool {
+	host = strings.ToLower(host)
+	domain = strings.ToLower(strings.TrimSpace(domain))
+	if domain == "" {
+		return false
+	}
+	hostLabels := strings.Split(host, ".")
+	domainLabels := strings.Split(domain, ".")
+	if len(hostLabels) <= len(domainLabels) {
+		return false
+	}
+	offset := len(hostLabels) - len(domainLabels)
+	for i, label := range domainLabels {
+		if hostLabels[offset+i] != label {
+			return false
+		}
+	}
+	return true
+}
