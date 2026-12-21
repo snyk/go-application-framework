@@ -31,6 +31,12 @@ type fileRegistry struct {
 
 var _ Registry = (*fileRegistry)(nil)
 
+// perProfileStorage is a layer storage that gives each derived profile its own copy. A layer storage that does not
+// implement it is dropped from derived profiles.
+type perProfileStorage interface {
+	ForProfile(name string) (configuration.LayerStorage, error)
+}
+
 // FileRegistryOption configures a registry that NewFileRegistry returns.
 type FileRegistryOption func(*fileRegistry)
 
@@ -126,7 +132,15 @@ func (r *fileRegistry) load(name string) (*profileImpl, error) {
 		}
 	}
 
-	deriveOpts := []configuration.Opts{configuration.WithPinnedFile(path)}
+	deriveOpts := []configuration.Opts{
+		configuration.WithPinnedFile(path),
+		configuration.WithLayerMapping(func(storage configuration.LayerStorage) (configuration.LayerStorage, error) {
+			if p, ok := storage.(perProfileStorage); ok {
+				return p.ForProfile(name)
+			}
+			return nil, nil //nolint:nilnil // a nil storage drops it from the profile
+		}),
+	}
 	if len(r.ignoredEnvVars) > 0 {
 		deriveOpts = append(deriveOpts, configuration.WithIgnoredEnvVars(r.ignoredEnvVars...))
 		r.logger.Debug().Msgf("profile %q ignores the environment variables %s", name, strings.Join(r.ignoredEnvVars, ", "))

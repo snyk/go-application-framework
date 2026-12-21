@@ -494,3 +494,63 @@ func Test_Registry_LogsIgnoredEnvVarNamesOnly(t *testing.T) {
 	assert.Equal(t, []string{`profile "work" ignores the environment variables SNYK_TOKEN, SNYK_OAUTH_TOKEN`}, debugMessagesOf(t, logs.String()))
 	assert.NotContains(t, logs.String(), "secret-value")
 }
+
+// fakeLayerStorage is a read-only layer storage whose Get returns value. pkg/mocks cannot be used here: it imports
+// this package through pkg/workflow.
+type fakeLayerStorage struct {
+	configuration.EmptyStorage
+	value string
+}
+
+func (f *fakeLayerStorage) Get(configuration.Configuration, string) (any, error) {
+	return f.value, nil
+}
+
+// perProfileFake gives each profile a copy whose value is the profile name.
+type perProfileFake struct {
+	fakeLayerStorage
+	copyErr error
+}
+
+func (f *perProfileFake) ForProfile(name string) (configuration.LayerStorage, error) {
+	if f.copyErr != nil {
+		return nil, f.copyErr
+	}
+	return &perProfileFake{fakeLayerStorage: fakeLayerStorage{value: name}}, nil
+}
+
+func Test_Registry_ProfileGetsItsOwnCopyOfAPerProfileLayer(t *testing.T) {
+	env := newTestRegistry(t)
+	require.NoError(t, configuration.AddLayer(env.base, "test", &perProfileFake{fakeLayerStorage: fakeLayerStorage{value: "base"}}, "layered"))
+
+	work, err := env.reg.Profile("work")
+	require.NoError(t, err)
+	home, err := env.reg.Profile("home")
+	require.NoError(t, err)
+	def, err := env.reg.Profile(DefaultName)
+	require.NoError(t, err)
+
+	assert.Equal(t, "work", work.Configuration().GetString("layered"))
+	assert.Equal(t, "home", home.Configuration().GetString("layered"))
+	assert.Equal(t, "base", def.Configuration().GetString("layered"))
+}
+
+func Test_Registry_LayerWithoutProfilesIsDropped(t *testing.T) {
+	env := newTestRegistry(t)
+	require.NoError(t, configuration.AddLayer(env.base, "test", &fakeLayerStorage{value: "base"}, "layered"))
+
+	work, err := env.reg.Profile("work")
+	require.NoError(t, err)
+
+	assert.Empty(t, work.Configuration().GetString("layered"))
+	assert.Equal(t, "base", env.base.GetString("layered"))
+}
+
+func Test_Registry_LayerCopyFailureIsUnavailable(t *testing.T) {
+	env := newTestRegistry(t)
+	storage := &perProfileFake{fakeLayerStorage: fakeLayerStorage{value: "base"}, copyErr: errors.New("no copy")}
+	require.NoError(t, configuration.AddLayer(env.base, "test", storage, "layered"))
+
+	_, err := env.reg.Profile("work")
+	assertCatalogError(t, err, codeUnavailable, `Profile "work" cannot be loaded.`)
+}
