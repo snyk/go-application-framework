@@ -164,10 +164,10 @@ type Identity struct {
 // from SystemLayer must name its origin, and its error names the file without repeating its content.
 func LoadIdentity(config configuration.Configuration) (Identity, error) {
 	value, system, err := readStored(config)
-	if err != nil {
-		return Identity{}, err
+	var credential Credential
+	if err == nil {
+		credential, err = decode(value, system)
 	}
-	credential, err := decode(value, system)
 	switch {
 	case system && err != nil && !errors.Is(err, ErrNotEnrolled):
 		return Identity{}, fmt.Errorf("the system scope machine credential in %s cannot be used: %w", systemFileOf(config), err)

@@ -15,6 +15,8 @@ const maxSystemFileSize = 16 * 1024
 
 var errSystemScopeUnsupported = errors.New("the system scope is not supported on this platform")
 
+var errSystemFileNotJSON = errors.New("the file is not a JSON object")
+
 type systemReader struct {
 	logger    *zerolog.Logger
 	ownerUID  uint32
@@ -49,32 +51,24 @@ func newSystemReader(logger *zerolog.Logger, opts ...SystemReaderOption) *system
 	return r
 }
 
-// read returns the system scope credential stored in the file at path under baseDir: the stored value of a trusted
-// file, the raw text of a trusted file that is not JSON, so that loading it fails, and "" otherwise. A file that
-// exists but fails the trust check is reported as a warning.
-func (r *systemReader) read(path, baseDir string) string {
+// read returns the settings of the trusted file at path under baseDir. A missing file, one that fails the trust check
+// and a blank file give no settings; a file that fails the trust check is reported as a warning. A trusted file that is
+// not a JSON object is an error, which does not repeat the content.
+func (r *systemReader) read(path, baseDir string) (map[string]any, error) {
 	content, err := r.readFile(path, filepath.Clean(baseDir), r.ownerUID, r.trustRoot)
 	switch {
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errSystemScopeUnsupported):
-		return ""
+		return map[string]any{}, nil
 	case err != nil:
-		r.logger.Warn().Str("file", path).Err(err).Msg("ignoring the system scope machine credential")
-		return ""
+		r.logger.Warn().Str("file", path).Err(err).Msg("ignoring the system scope file")
+		return map[string]any{}, nil
 	}
 	if len(bytes.TrimSpace(content)) == 0 {
-		return ""
+		return map[string]any{}, nil
 	}
 	var doc map[string]any
-	if err = json.Unmarshal(content, &doc); err != nil {
-		return string(content)
+	if json.Unmarshal(content, &doc) != nil {
+		return nil, errSystemFileNotJSON
 	}
-	switch value := doc[CONFIG_KEY_MACHINE_IDENTITY_STORAGE].(type) {
-	case nil:
-		return ""
-	case string:
-		return value
-	default:
-		encoded, _ := json.Marshal(value) //nolint:errcheck // a decoded JSON value always encodes
-		return string(encoded)
-	}
+	return doc, nil
 }

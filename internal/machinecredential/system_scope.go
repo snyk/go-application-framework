@@ -88,7 +88,19 @@ func (s *systemStorage) Get(config configuration.Configuration, key string) (any
 		s.reportPathErr()
 		return "", nil //nolint:nilerr // an unusable base directory leaves the key empty, as a missing file does
 	}
-	return s.reader.read(s.path, s.baseDir), nil
+	doc, err := s.reader.read(s.path, s.baseDir)
+	if err != nil {
+		return nil, err
+	}
+	switch value := doc[key].(type) {
+	case nil:
+		return "", nil
+	case string:
+		return value, nil
+	default:
+		encoded, _ := json.Marshal(value) //nolint:errcheck // a decoded JSON value always encodes
+		return string(encoded), nil
+	}
 }
 
 func (s *systemStorage) Set(key string, _ any) error {
@@ -128,11 +140,12 @@ func BoundOrigin(config configuration.Configuration) string {
 	return origin
 }
 
-// readStored returns the stored credential and whether it came from SystemLayer, both from one read.
+// readStored returns the stored credential and whether it came from SystemLayer, both from one read. On an error it
+// reports whether SystemLayer failed.
 func readStored(config configuration.Configuration) (string, bool, error) {
 	value, layer, err := configuration.GetWithLayer(config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 	if err != nil {
-		return "", false, err
+		return "", layer == SystemLayer, err
 	}
 	stored, ok := value.(string)
 	if !ok {

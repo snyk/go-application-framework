@@ -55,14 +55,19 @@ func (f *systemFixture) write(t *testing.T, content string) {
 	require.NoError(t, os.Chmod(f.path, 0o644))
 }
 
-// resolve reads the credential key from the system storage with the system scope on.
-func (f *systemFixture) resolve(t *testing.T) string {
+// get reads the credential key from the system storage with the system scope on.
+func (f *systemFixture) get(t *testing.T) (any, error) {
 	t.Helper()
 	logger := zerolog.New(f.logs)
 	storage := newSystemStorage(newSystemReader(&logger, WithTrustedOwner(f.ownerUID), WithTrustRoot(f.root)), f.baseDir, "")
 	config := configuration.NewWithOpts()
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
-	value, err := storage.Get(config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	return storage.Get(config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+}
+
+func (f *systemFixture) resolve(t *testing.T) string {
+	t.Helper()
+	value, err := f.get(t)
 	require.NoError(t, err)
 	text, ok := value.(string)
 	require.True(t, ok)
@@ -77,6 +82,7 @@ func TestSystemReader(t *testing.T) {
 	for name, tc := range map[string]struct {
 		arrange func(t *testing.T, f *systemFixture)
 		want    string
+		wantErr error
 		warning string
 	}{
 		"trusted file gives the stored value": {
@@ -92,9 +98,9 @@ func TestSystemReader(t *testing.T) {
 		"file without the key is absent": {
 			arrange: func(t *testing.T, f *systemFixture) { t.Helper(); f.write(t, `{"snyk_token":"a-setting"}`) },
 		},
-		"broken JSON gives the raw text": {
+		"broken JSON is an error without the content": {
 			arrange: func(t *testing.T, f *systemFixture) { t.Helper(); f.write(t, `{"half":`) },
-			want:    `{"half":`,
+			wantErr: errSystemFileNotJSON,
 		},
 		"owned by someone else": {
 			arrange: func(t *testing.T, f *systemFixture) {
@@ -185,6 +191,13 @@ func TestSystemReader(t *testing.T) {
 			f := newSystemFixture(t)
 			tc.arrange(t, f)
 
+			if tc.wantErr != nil {
+				value, err := f.get(t)
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Nil(t, value)
+				assert.NotContains(t, err.Error(), "half")
+				return
+			}
 			assert.Equal(t, tc.want, f.resolve(t))
 			if tc.warning == "" {
 				assert.Empty(t, f.logs.String())
