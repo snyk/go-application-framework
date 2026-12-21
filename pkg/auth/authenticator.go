@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/snyk/error-catalog-golang-public/snyk"
+	"github.com/snyk/error-catalog-golang-public/snyk_errors"
+
 	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
@@ -63,8 +66,14 @@ func CreateAuthenticator(config configuration.Configuration, httpClient *http.Cl
 	case CredentialKindMachine:
 		// a stored credential that cannot be read is an error rather than a reason to fall back
 		identity, err := machinecredential.LoadIdentity(config)
-		if err != nil {
+		switch {
+		case err != nil && CurrentCredentialScope(config) == CredentialScopeSystem:
+			return &failingAuthenticator{err: &machinecredential.AuthenticationError{Err: snyk.NewUnauthorisedError(
+				"Machine authentication failed: "+err.Error(), snyk_errors.WithCause(err))}}
+		case err != nil:
 			return &failingAuthenticator{err: &machinecredential.AuthenticationError{Err: fmt.Errorf("machine authentication failed, the stored machine credential cannot be used: %w", err)}}
+		case identity.System:
+			return NewOAuth2AuthenticatorWithOpts(config, WithHttpClient(httpClient), WithClientIdentity(identity), withBoundOrigin(identity.Origin))
 		}
 		return NewOAuth2AuthenticatorWithOpts(config, WithHttpClient(httpClient), WithClientIdentity(identity))
 	case CredentialKindUser:
@@ -92,7 +101,8 @@ func CurrentCredential(config configuration.Configuration) CredentialKind {
 	case CredentialKindUser, CredentialKindMachine, CredentialKindNone:
 		return kind
 	}
-	return activeCredential(config)
+	kind, _ := activeCredential(config)
+	return kind
 }
 
 type failingAuthenticator struct {

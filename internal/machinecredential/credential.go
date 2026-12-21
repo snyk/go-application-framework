@@ -155,7 +155,7 @@ type Identity struct {
 	ClientID string
 	// Origin is the API origin the credential is bound to, or "" when it is not bound.
 	Origin string
-	Signer *Signer
+	Signer Signer
 	// System is true for a credential from SystemLayer, the system scope.
 	System bool
 }
@@ -181,18 +181,26 @@ func LoadIdentity(config configuration.Configuration) (Identity, error) {
 
 // Identity returns credential as an Identity, for a credential that is not stored yet.
 func (c Credential) Identity() Identity {
-	return Identity{ClientID: c.ClientID, Origin: c.Origin, Signer: NewSigner(c.Key)}
+	return Identity{ClientID: c.ClientID, Origin: c.Origin, Signer: NewKeySigner(c.Key)}
 }
 
-// SecretTerms returns the values of the stored credential that must not appear in logs: the PEM of
-// the key and each of its lines. The client id is deliberately left out. It reads the stored value
-// without validating it, so it also covers a credential Load rejects.
+// SecretTerms returns the values of the stored credentials that must not appear in logs: the PEM of
+// the key and each of its lines. The client id is deliberately left out. It reads the stored values
+// without validating them, so it also covers a credential Load rejects, and the system scope value
+// even when it is not JSON.
 func SecretTerms(config configuration.Configuration) []string {
-	var stored storedCredential
-	if err := json.Unmarshal([]byte(config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)), &stored); err != nil {
+	value, system, err := readStored(config)
+	if err != nil {
 		return nil
 	}
 	var terms []string
+	if system {
+		terms = systemSecretTerms(value)
+	}
+	var stored storedCredential
+	if err := json.Unmarshal([]byte(value), &stored); err != nil {
+		return terms
+	}
 	if pem := strings.TrimSpace(stored.PrivateKeyPEM); len(pem) >= minSecretTermLength {
 		terms = append(terms, pem)
 	}
@@ -214,19 +222,32 @@ func CheckStorage(ctx context.Context, config configuration.Configuration) error
 // Credential.Origin and used when matching a credential against an API endpoint.
 func CanonicalOrigin(rawURL string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Hostname() == "" || u.User != nil {
+	if err != nil {
 		return "", errors.New("API URL must be a valid http(s) URL")
+	}
+	origin, err := exactOrigin(u)
+	if err != nil {
+		return "", err
+	}
+	return api.GetCanonicalApiUrl(*origin)
+}
+
+// exactOrigin returns the scheme, lowercased host and non-default port of u, without the API host rewrite.
+func exactOrigin(u *url.URL) (*url.URL, error) {
+	invalid := errors.New("API URL must be a valid http(s) URL")
+	if u.Hostname() == "" || u.User != nil {
+		return nil, invalid
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return "", errors.New("API URL must be a valid http(s) URL")
+		return nil, invalid
 	}
 	host := strings.ToLower(u.Hostname())
 	port := u.Port()
 	if port != "" {
 		portNum, parseErr := strconv.ParseUint(port, 10, 16)
 		if parseErr != nil || portNum == 0 {
-			return "", errors.New("API URL must be a valid http(s) URL")
+			return nil, invalid
 		}
 		if (scheme == "https" && portNum == 443) || (scheme == "http" && portNum == 80) {
 			port = ""
@@ -234,16 +255,34 @@ func CanonicalOrigin(rawURL string) (string, error) {
 			port = strconv.FormatUint(portNum, 10)
 		}
 	}
-	var canonicalHost string
 	switch {
 	case port != "":
-		canonicalHost = net.JoinHostPort(host, port)
+		host = net.JoinHostPort(host, port)
 	case strings.Contains(host, ":"):
-		canonicalHost = "[" + host + "]"
-	default:
-		canonicalHost = host
+		host = "[" + host + "]"
 	}
-	return api.GetCanonicalApiUrl(url.URL{Scheme: scheme, Host: canonicalHost})
+	return &url.URL{Scheme: scheme, Host: host}, nil
+}
+
+// IsOriginHost reports whether requestURL goes to origin, or to the subdomain of origin named in subdomains, by
+// exact scheme, host and port.
+func IsOriginHost(origin string, requestURL *url.URL, subdomains []string) bool {
+	if requestURL == nil {
+		return false
+	}
+	target, err := exactOrigin(requestURL)
+	if err != nil {
+		return false
+	}
+	if target.String() == origin {
+		return true
+	}
+	for _, subdomain := range subdomains {
+		if derived, err := api.DeriveSubdomainUrl(origin, subdomain); err == nil && derived == target.String() {
+			return true
+		}
+	}
+	return false
 }
 
 // Clear removes the stored credential. A failure is returned, and the in-memory view is only cleared once
