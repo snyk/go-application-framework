@@ -29,7 +29,7 @@ func (o *oAuth2Authenticator) checkEndpointBinding() error {
 	}
 	return &machinecredential.AuthenticationError{Err: snyk.NewUnauthorisedError(fmt.Sprintf(
 		"This machine is enrolled for %s, but the configured API URL is %s. The machine credential is only sent to %s. "+
-			"Remove the API URL setting, or point it at %s.", o.boundOrigin, apiURL, o.boundOrigin, o.boundOrigin))}
+			"Point the API URL at %s.", o.boundOrigin, apiURL, o.boundOrigin, o.boundOrigin))}
 }
 
 // checkRequestHost fails when a bound credential would authenticate a request to a host other than the bound origin

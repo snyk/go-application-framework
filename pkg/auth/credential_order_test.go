@@ -841,6 +841,28 @@ func Test_SystemMachineToken_IsNotSentToALookAlikeHost(t *testing.T) {
 	sendsMachineToken(t, server, req, authenticator.AddAuthenticationHeader(req))
 }
 
+func Test_SystemMachineToken_AnotherAPIURLFailsWithTheBindingError(t *testing.T) {
+	server := fakeapi.NewServer(t)
+	other := fakeapi.NewServer(t)
+	config := configSources[0].open(t, nil)
+	attachSystemFile(t, config, &systemFile{content: systemDocument(t, systemMachine(t, server, true))})
+	config.Set(configuration.API_URL, other.URL)
+	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	authenticator := auth.CreateAuthenticator(config, server.Client())
+
+	req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
+	require.NoError(t, err)
+	err = authenticator.AddAuthenticationHeader(req)
+
+	require.ErrorAs(t, err, new(*machinecredential.AuthenticationError))
+	var catalogErr snyk_errors.Error
+	require.ErrorAs(t, err, &catalogErr)
+	assert.Contains(t, catalogErr.Detail, "the configured API URL is "+other.URL)
+	assert.Empty(t, req.Header.Values("Authorization"))
+	assert.Zero(t, server.TokenAttempts(), "no token is requested from the bound origin")
+	assert.Zero(t, other.TokenAttempts(), "no token is requested from the other API URL")
+}
+
 func canonical(t *testing.T, rawURL string) string {
 	t.Helper()
 	origin, err := machinecredential.CanonicalOrigin(rawURL)
