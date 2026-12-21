@@ -95,8 +95,8 @@ type credentialOrderCase struct {
 	// system is the content of the system scope file, or nil when there is none.
 	system   func(t *testing.T, server *fakeapi.Server) *systemFile
 	wantKind auth.CredentialKind
-	// wantScope is CredentialScopeUser when empty.
-	wantScope auth.CredentialScope
+	// wantBound is true when requests are bound to the origin of the system scope credential.
+	wantBound bool
 	check     func(t *testing.T, server *fakeapi.Server, req *http.Request, err error)
 }
 
@@ -442,13 +442,12 @@ func Test_CredentialOrder(t *testing.T) {
 			check:    sendsMachineToken,
 		},
 		{
-			name:      "broken system scope file: every request fails naming the file",
-			stored:    func(*testing.T, *fakeapi.Server) map[string]any { return nil },
-			system:    func(*testing.T, *fakeapi.Server) *systemFile { return &systemFile{content: `{"half":`} },
-			env:       flagOn,
-			wantKind:  auth.CredentialKindMachine,
-			wantScope: auth.CredentialScopeSystem,
-			check:     failsWithCatalogDetail("snyk.json cannot be used"),
+			name:     "broken system scope file: every request fails naming the file",
+			stored:   func(*testing.T, *fakeapi.Server) map[string]any { return nil },
+			system:   func(*testing.T, *fakeapi.Server) *systemFile { return &systemFile{content: `{"half":`} },
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check:    failsWithCatalogDetail("snyk.json cannot be used"),
 		},
 		{
 			name: "system scope and a corrupt user scope machine credential: fails, never the system scope credential",
@@ -475,7 +474,7 @@ func Test_CredentialOrder(t *testing.T) {
 			},
 			env:       flagOn,
 			wantKind:  auth.CredentialKindMachine,
-			wantScope: auth.CredentialScopeSystem,
+			wantBound: true,
 			check: func(t *testing.T, server *fakeapi.Server, req *http.Request, err error) {
 				t.Helper()
 				require.NoError(t, err)
@@ -495,7 +494,7 @@ func Test_CredentialOrder(t *testing.T) {
 			},
 			env:       flagOn,
 			wantKind:  auth.CredentialKindMachine,
-			wantScope: auth.CredentialScopeSystem,
+			wantBound: true,
 			check:     sendsMachineToken,
 		},
 		{
@@ -510,7 +509,7 @@ func Test_CredentialOrder(t *testing.T) {
 			},
 			env:       flagOn,
 			wantKind:  auth.CredentialKindMachine,
-			wantScope: auth.CredentialScopeSystem,
+			wantBound: true,
 			check:     sendsMachineToken,
 		},
 		{
@@ -542,11 +541,11 @@ func Test_CredentialOrder(t *testing.T) {
 				}
 
 				assert.Equal(t, string(tc.wantKind), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
-				wantScope := tc.wantScope
-				if wantScope == "" {
-					wantScope = auth.CredentialScopeUser
+				wantOrigin := ""
+				if tc.wantBound {
+					wantOrigin = canonical(t, server.URL)
 				}
-				assert.Equal(t, wantScope, auth.CurrentCredentialScope(config))
+				assert.Equal(t, wantOrigin, auth.ActiveBoundOrigin(config))
 
 				req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
 				require.NoError(t, err)
@@ -825,4 +824,27 @@ func Test_SystemMachineToken_IsNotSentToALookAlikeHost(t *testing.T) {
 	req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
 	require.NoError(t, err)
 	sendsMachineToken(t, server, req, authenticator.AddAuthenticationHeader(req))
+}
+
+func canonical(t *testing.T, rawURL string) string {
+	t.Helper()
+	origin, err := machinecredential.CanonicalOrigin(rawURL)
+	require.NoError(t, err)
+	return origin
+}
+
+func Test_ActiveBoundOrigin_ALoginOverrideIsNotBound(t *testing.T) {
+	server := fakeapi.NewServer(t)
+	config := configuration.NewWithOpts()
+	require.NoError(t, auth.RegisterActiveCredential(config))
+	attachSystemFile(t, config, &systemFile{content: systemDocument(t, systemMachine(t, server, true))})
+	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	require.Equal(t, canonical(t, server.URL), auth.ActiveBoundOrigin(config))
+
+	config.AddDefaultValue(auth.CONFIG_KEY_ACTIVE_CREDENTIAL, func(configuration.Configuration, any) (any, error) {
+		return string(auth.CredentialKindUser), nil
+	})
+	config.ClearCache()
+
+	assert.Empty(t, auth.ActiveBoundOrigin(config))
 }

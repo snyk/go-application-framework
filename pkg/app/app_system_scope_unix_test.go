@@ -227,8 +227,7 @@ func Test_SystemScope_APlantedCredentialIsAUserScopeCredentialAndIsNotBound(t *t
 			config := engine.GetConfiguration()
 
 			assert.Equal(t, string(auth.CredentialKindMachine), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
-			assert.Equal(t, auth.CredentialScopeUser, auth.CurrentCredentialScope(config))
-			assert.Empty(t, machinecredential.BoundOrigin(config))
+			assert.Empty(t, auth.ActiveBoundOrigin(config))
 			assert.NotEqual(t, planted.URL, config.GetString(configuration.API_URL), "the API URL does not default to the planted origin")
 
 			config.Set(configuration.API_URL, api.URL)

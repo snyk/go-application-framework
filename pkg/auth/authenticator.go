@@ -67,7 +67,7 @@ func CreateAuthenticator(config configuration.Configuration, httpClient *http.Cl
 		// a stored credential that cannot be read is an error rather than a reason to fall back
 		identity, err := machinecredential.LoadIdentity(config)
 		switch {
-		case err != nil && CurrentCredentialScope(config) == CredentialScopeSystem:
+		case err != nil && systemScopeActive(config):
 			return &failingAuthenticator{err: &machinecredential.AuthenticationError{Err: snyk.NewUnauthorisedError(
 				"Machine authentication failed: "+err.Error(), snyk_errors.WithCause(err))}}
 		case err != nil:
@@ -92,10 +92,10 @@ func CreateAuthenticator(config configuration.Configuration, httpClient *http.Cl
 	})
 }
 
-// CurrentCredential reads CONFIG_KEY_ACTIVE_CREDENTIAL, or computes it when the key is unregistered or names
-// no known kind.
-// TODO: once clones stop sharing the key-dependency map and AddKeyDependency dedupes, consider
-// registering the key here so unregistered configurations get caching.
+// CurrentCredential returns the kind of credential requests are authenticated with. It reads
+// CONFIG_KEY_ACTIVE_CREDENTIAL, whose default function a login replaces to force the user token. CreateAppEngine
+// registers the key; a configuration built without it has no default function for the key, so the kind is computed
+// here.
 func CurrentCredential(config configuration.Configuration) CredentialKind {
 	switch kind := CredentialKind(config.GetString(CONFIG_KEY_ACTIVE_CREDENTIAL)); kind {
 	case CredentialKindUser, CredentialKindMachine, CredentialKindNone:
@@ -117,4 +117,10 @@ func (f *failingAuthenticator) IsSupported() bool { return true }
 
 func IsKnownOAuthEndpoint(endpoint string) bool {
 	return api.IsFedramp(endpoint)
+}
+
+// systemScopeActive reports whether the machine credential comes from the system scope, from one read.
+func systemScopeActive(config configuration.Configuration) bool {
+	_, scope := activeCredential(config)
+	return scope == credentialScopeSystem
 }
