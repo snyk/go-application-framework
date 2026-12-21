@@ -448,9 +448,11 @@ func authenticateWithPrivateKey(invocationCtx workflow.InvocationContext, logger
 }
 
 // apiURLWithoutStoredTokens hides the stored user and machine tokens, whose region would win over the
-// configured API URL, on a clone: a clone does not inherit the persisted keys, so its Sets never reach the storage.
+// configured API URL, and the system scope, whose bound origin would replace it, on a clone: a clone does not
+// inherit the persisted keys, so its Sets never reach the storage.
 func apiURLWithoutStoredTokens(config configuration.Configuration) string {
 	urlConfig := config.Clone()
+	urlConfig.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, false)
 	urlConfig.Set(configuration.AUTHENTICATION_TOKEN, "")
 	urlConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, "")
 	urlConfig.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "")

@@ -133,6 +133,18 @@ func Test_SystemScope_AnUnsetEndpointSettingDefaultsToTheOrigin(t *testing.T) {
 	assert.Equal(t, server.URL, engine.GetConfiguration().GetString(configuration.API_URL))
 }
 
+func Test_SystemScope_APrivateKeyLoginMintsAtTheConfiguredAPIURL(t *testing.T) {
+	other, keyPEM := newPrivateKeyLoginServer(t)
+	server := fakeapi.NewServer(t)
+	scope := newSystemScope(t)
+	scope.enroll(t, server, "system-client", "")
+
+	engine := scope.start(t, func(c configuration.Configuration) { c.Set(configuration.API_URL, other.URL) })
+
+	require.NoError(t, loginWithPrivateKey(engine, keyPEM))
+	assert.Equal(t, 1, other.TokenRequests, "the login mints its token at the configured API URL")
+}
+
 func Test_SystemScope_ALoginWinsAndALogoutGivesTheMachineBack(t *testing.T) {
 	server, _ := newPrivateKeyLoginServer(t)
 	scope := newSystemScope(t)
