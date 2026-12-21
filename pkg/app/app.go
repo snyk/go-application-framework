@@ -214,6 +214,10 @@ func defaultFuncApiUrl(globalConfig configuration.Configuration, logger *zerolog
 	}
 
 	callback := func(config configuration.Configuration, existingValue interface{}) (interface{}, error) {
+		if origin := auth.ActiveBoundOrigin(config); origin != "" {
+			return origin, nil
+		}
+
 		urlString := constants.SNYK_DEFAULT_API_URL
 		authToken := config.GetString(configuration.AUTHENTICATION_TOKEN)
 
@@ -222,8 +226,6 @@ func defaultFuncApiUrl(globalConfig configuration.Configuration, logger *zerolog
 			if temp, ok := existingValue.(string); ok {
 				urlString = temp
 			}
-		} else if origin := auth.ActiveBoundOrigin(config); origin != "" {
-			return origin, nil
 		}
 
 		// If the active credential has an oauth token with a URL in the audience claim, use that instead

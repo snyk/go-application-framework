@@ -97,26 +97,40 @@ func Test_SystemScope_AnyUserAuthenticatesAsTheMachineAtTheOrigin(t *testing.T) 
 	assert.Positive(t, server.MachineSelfRequests(), "the tenant is looked up at the origin")
 }
 
-func Test_SystemScope_AnotherEndpointSettingSendsNothingThere(t *testing.T) {
+func Test_SystemScope_AnotherEndpointSettingIsIgnored(t *testing.T) {
 	server, _ := newPrivateKeyLoginServer(t)
 	other := fakeapi.NewServer(t)
 	scope := newSystemScope(t)
 	scope.enroll(t, server, "system-client", "")
-
-	engine := scope.start(t, func(c configuration.Configuration) {
+	pointElsewhere := func(c configuration.Configuration) {
 		c.Set(configuration.API_URL, other.URL)
 		c.Set(configuration.AUTHENTICATION_ADDITIONAL_URLS, []string{other.URL})
-	})
+	}
 
-	res, err := get(t, engine, other.URL+"/rest/whoami")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "Authentication error")
-	if res != nil {
-		assert.Equal(t, http.StatusUnauthorized, res.StatusCode)
+	for _, run := range []string{"without a cached token", "with a cached token"} {
+		engine := scope.start(t, pointElsewhere)
+
+		assert.Equal(t, server.URL, engine.GetConfiguration().GetString(configuration.API_URL), run)
+		res, err := get(t, engine, other.URL+"/rest/whoami")
+		require.NoError(t, err, run)
+		assert.Equal(t, http.StatusUnauthorized, res.StatusCode, run)
+		res, err = get(t, engine, server.URL+"/rest/whoami")
+		require.NoError(t, err, run)
+		assert.Equal(t, http.StatusOK, res.StatusCode, run)
 	}
 	assert.Empty(t, other.CredentialHeaders(), "the other endpoint receives no credential")
 	assert.Zero(t, other.TokenAttempts(), "no token is requested from the other endpoint")
-	assert.Zero(t, server.TokenAttempts(), "no token is minted while the endpoint is wrong")
+	assert.Equal(t, 1, server.TokenAttempts(), "the second run reuses the cached token")
+}
+
+func Test_SystemScope_AnUnsetEndpointSettingDefaultsToTheOrigin(t *testing.T) {
+	server, _ := newPrivateKeyLoginServer(t)
+	scope := newSystemScope(t)
+	scope.enroll(t, server, "system-client", "")
+
+	engine := scope.start(t, func(c configuration.Configuration) { c.Unset(configuration.API_URL) })
+
+	assert.Equal(t, server.URL, engine.GetConfiguration().GetString(configuration.API_URL))
 }
 
 func Test_SystemScope_ALoginWinsAndALogoutGivesTheMachineBack(t *testing.T) {
