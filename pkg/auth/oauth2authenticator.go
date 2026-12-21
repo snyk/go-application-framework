@@ -721,7 +721,8 @@ func (o *oAuth2Authenticator) isValid(token *oauth2.Token) bool {
 		return true
 	}
 	minValidity := o.config.GetDuration(CONFIG_KEY_MACHINE_TOKEN_MIN_VALIDITY)
-	return minValidity <= 0 || token.Expiry.IsZero() || token.Expiry.After(time.Now().Add(minValidity))
+	// Round(0) drops the monotonic reading, which stops while the host sleeps, as oauth2 does for its own check.
+	return minValidity <= 0 || token.Expiry.IsZero() || token.Expiry.Round(0).After(time.Now().Add(minValidity))
 }
 
 const syncTokenRefreshRetryDelay = time.Millisecond * 100

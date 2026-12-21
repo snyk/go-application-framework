@@ -35,10 +35,10 @@ func newTokenServer(t *testing.T) *tokenServer {
 		ts.mu.Lock()
 		ts.lastForm = r.Form
 		ts.mu.Unlock()
-		data, err := json.Marshal(&oauth2.Token{
-			AccessToken: "fresh",
-			TokenType:   "bearer",
-			Expiry:      time.Now().Add(time.Hour).UTC(),
+		data, err := json.Marshal(map[string]any{
+			"access_token": "fresh",
+			"token_type":   "bearer",
+			"expires_in":   3600,
 		})
 		assert.NoError(t, err)
 		w.Header().Set("Content-Type", "application/json;charset=UTF-8")
