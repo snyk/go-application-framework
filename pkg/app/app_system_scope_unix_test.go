@@ -312,3 +312,21 @@ func Test_SystemScope_TheEngineCannotWriteTheSystemCredential(t *testing.T) {
 	assert.Equal(t, machinecredential.SystemLayer, layer)
 	assert.Equal(t, string(auth.CredentialKindMachine), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
 }
+
+func Test_SystemScope_AUserScopeEnrolmentTargetsTheConfiguredAPIURL(t *testing.T) {
+	server, _ := newPrivateKeyLoginServer(t)
+	other := fakeapi.NewServer(t)
+	scope := newSystemScope(t)
+	scope.enroll(t, server, "")
+	systemEnrolments := server.EnrollmentRequests()
+
+	engine := scope.start(t, func(c configuration.Configuration) { c.Set(configuration.API_URL, other.URL) })
+	invoke := engine.GetConfiguration().Clone()
+	invoke.Set(machinecredential.CONFIG_KEY_DEVICE_TOKEN, other.IssueDeviceToken(other.RegisterMachine("SERIAL-user")))
+	invoke.Set("scope", "user")
+	_, err := engine.InvokeWithConfig(localworkflows.WORKFLOWID_MACHINE_ENROLL, invoke)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, other.EnrollmentRequests(), "the user scope enrolment goes to the configured API URL")
+	assert.Equal(t, systemEnrolments, server.EnrollmentRequests(), "the bound origin receives no enrolment")
+}
