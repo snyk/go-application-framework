@@ -47,8 +47,8 @@ func activeCredential(config configuration.Configuration) (CredentialKind, Crede
 	oauthEnabled := config.GetBool(configuration.FF_OAUTH_AUTH_FLOW_ENABLED)
 	value, machineLayer, err := configuration.GetWithLayer(config, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 	stored, isString := value.(string)
-	machine := oauthEnabled && err == nil && isString && stored != ""
-	if machine && machineLayer != machinecredential.SystemLayer {
+	present := err == nil && isString && stored != ""
+	if oauthEnabled && present && machineLayer != machinecredential.SystemLayer {
 		return CredentialKindMachine, CredentialScopeUser
 	}
 	for _, key := range userTokenKeys {
@@ -60,8 +60,9 @@ func activeCredential(config configuration.Configuration) (CredentialKind, Crede
 			return CredentialKindUser, CredentialScopeUser
 		}
 	}
-	// the system scope credential comes last, so a user can sign in with another account and a logout returns to it
-	if machine && machineLayer == machinecredential.SystemLayer {
+	// the system scope credential comes last, so a user can sign in with another account and a logout returns to it.
+	// A system file that cannot be read still counts, so that requests fail instead of going out unauthenticated.
+	if oauthEnabled && machineLayer == machinecredential.SystemLayer && (present || err != nil) {
 		return CredentialKindMachine, CredentialScopeSystem
 	}
 	return CredentialKindNone, CredentialScopeUser
