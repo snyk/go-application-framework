@@ -58,10 +58,11 @@ func (o *oAuth2Authenticator) loadToken() (*oauth2.Token, error) {
 	return token, nil
 }
 
-// acceptsCachedToken reports whether a cached token may be reused: always for an unbound credential, and for a bound
-// one only when the token was issued for the bound origin to this client.
+// acceptsCachedToken reports whether a cached token may be reused. The user scope and the system scope machine
+// credentials cache their tokens under one key, so a machine token is reused only when it was issued to this client,
+// and for a bound credential only when it was also issued for the bound origin.
 func (o *oAuth2Authenticator) acceptsCachedToken(token *oauth2.Token) bool {
-	if o.boundOrigin == "" || token == nil {
+	if o.assertionProvider == nil || token == nil {
 		return true
 	}
 	payload, err := decodeTokenPayload(token.AccessToken)
@@ -73,6 +74,9 @@ func (o *oAuth2Authenticator) acceptsCachedToken(token *oauth2.Token) bool {
 	}
 	if json.Unmarshal(payload, &client) != nil || client.Azp != o.assertionClientID {
 		return false
+	}
+	if o.boundOrigin == "" {
+		return true
 	}
 	audience, err := audienceFromPayload(payload)
 	if err != nil {

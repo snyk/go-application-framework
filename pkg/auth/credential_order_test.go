@@ -206,6 +206,7 @@ func Test_CredentialOrder(t *testing.T) {
 	flagOff := map[string]any{configuration.FF_OAUTH_AUTH_FLOW_ENABLED: false}
 	valid := time.Now().Add(20 * time.Minute)
 	expired := time.Now().Add(-time.Minute)
+	cachedMachineToken := unsignedToken(t, map[string]any{"azp": "client-1"})
 
 	cases := []credentialOrderCase{
 		{
@@ -313,12 +314,25 @@ func Test_CredentialOrder(t *testing.T) {
 				t.Helper()
 				return map[string]any{
 					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
-					auth.CONFIG_KEY_MACHINE_TOKEN:                         oauthTokenValue(t, "cached-machine", valid),
+					auth.CONFIG_KEY_MACHINE_TOKEN:                         oauthTokenValue(t, cachedMachineToken, valid),
 				}
 			},
 			env:      flagOn,
 			wantKind: auth.CredentialKindMachine,
-			check:    sendsHeader("Bearer cached-machine"),
+			check:    sendsHeader("Bearer " + cachedMachineToken),
+		},
+		{
+			name: "enroll: a valid cached machine token of another client is not sent, a new one is minted",
+			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
+					auth.CONFIG_KEY_MACHINE_TOKEN:                         oauthTokenValue(t, unsignedToken(t, map[string]any{"aud": []string{server.URL}, "azp": "system-client"}), valid),
+				}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check:    sendsMachineToken,
 		},
 		{
 			name: "enrolled before the machine token had its own key: a fresh machine token is minted, not the old one sent",
@@ -696,12 +710,13 @@ func Test_MachineToken_MintedByAnotherProcessIsReadInsteadOfMintingAgain(t *test
 
 	other := configuration.NewWithOpts(configuration.WithFiles("snyk"))
 	other.PersistInStorage(auth.CONFIG_KEY_MACHINE_TOKEN)
-	other.Set(auth.CONFIG_KEY_MACHINE_TOKEN, oauthTokenValue(t, "other-process", time.Now().Add(20*time.Minute)))
+	otherProcessToken := unsignedToken(t, map[string]any{"azp": "client-1"})
+	other.Set(auth.CONFIG_KEY_MACHINE_TOKEN, oauthTokenValue(t, otherProcessToken, time.Now().Add(20*time.Minute)))
 
 	req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
 	require.NoError(t, err)
 	require.NoError(t, authenticator.AddAuthenticationHeader(req))
-	assert.Equal(t, "Bearer other-process", req.Header.Get("Authorization"))
+	assert.Equal(t, "Bearer "+otherProcessToken, req.Header.Get("Authorization"))
 	assert.Zero(t, server.TokenAttempts(), "no machine token is minted")
 }
 

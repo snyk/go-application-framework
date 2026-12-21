@@ -2,6 +2,7 @@ package auth
 
 import (
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -95,7 +96,8 @@ func Test_CreateAuthenticator_StoredMachineCredentialAndValidCachedToken_UsesCac
 	var tokenCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { tokenCalls.Add(1) }))
 	t.Cleanup(srv.Close)
-	cached, err := json.Marshal(&oauth2.Token{AccessToken: "cached-access-token", TokenType: "bearer", Expiry: time.Now().Add(20 * time.Minute).UTC()})
+	cachedAccessToken := "e30." + base64.RawURLEncoding.EncodeToString([]byte(`{"azp":"client-1"}`)) + "."
+	cached, err := json.Marshal(&oauth2.Token{AccessToken: cachedAccessToken, TokenType: "bearer", Expiry: time.Now().Add(20 * time.Minute).UTC()})
 	require.NoError(t, err)
 
 	config := newActiveCredentialConfig(t)
@@ -107,7 +109,7 @@ func Test_CreateAuthenticator_StoredMachineCredentialAndValidCachedToken_UsesCac
 	req := newRequestForHeaders(t)
 	require.NoError(t, CreateAuthenticator(config, srv.Client()).AddAuthenticationHeader(req))
 
-	assert.Equal(t, "Bearer cached-access-token", req.Header.Get("Authorization"))
+	assert.Equal(t, "Bearer "+cachedAccessToken, req.Header.Get("Authorization"))
 	assert.Zero(t, tokenCalls.Load())
 }
 
