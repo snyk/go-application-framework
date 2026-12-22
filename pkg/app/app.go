@@ -566,6 +566,20 @@ func CreateAppEngineWithOptions(opts ...Opts) workflow.Engine {
 }
 
 func createAppEngine(machineIDOpts []machineid.ResolveOption, opts ...Opts) workflow.Engine {
+	engine := createConfiguredEngine(machineIDOpts, opts...)
+	engine.AddExtensionInitializer(localworkflows.Init)
+	return engine
+}
+
+// CreateConfiguredEngineWithOptions creates a workflow engine with the same configuration defaults as
+// CreateAppEngineWithOptions but registers no workflows. The caller adds an extension initializer for each
+// workflow it invokes, including any workflow those invoke; invoking an unregistered workflow fails. A binary
+// that uses only this constructor does not link the built-in workflows it does not register.
+func CreateConfiguredEngineWithOptions(opts ...Opts) workflow.Engine {
+	return createConfiguredEngine(nil, opts...)
+}
+
+func createConfiguredEngine(machineIDOpts []machineid.ResolveOption, opts ...Opts) workflow.Engine {
 	engine := workflow.NewDefaultWorkFlowEngine()
 
 	for _, opt := range opts {
@@ -576,8 +590,6 @@ func createAppEngine(machineIDOpts []machineid.ResolveOption, opts ...Opts) work
 	if config != nil {
 		initConfiguration(engine, config, engine.GetLogger(), nil, machineIDOpts...)
 	}
-
-	engine.AddExtensionInitializer(localworkflows.Init)
 	return engine
 }
 

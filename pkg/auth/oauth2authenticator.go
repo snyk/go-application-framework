@@ -54,14 +54,17 @@ const (
 	// CONFIG_KEY_MACHINE_TOKEN holds the token minted from a client assertion, so it is never read as a user token.
 	//nolint:gosec // not a token value, but a configuration key
 	CONFIG_KEY_MACHINE_TOKEN string = "INTERNAL_MACHINE_TOKEN_STORAGE"
-	OAUTH_CLIENT_ID          string = "b56d4c2e-b9e1-4d27-8773-ad47eafb0956"
-	CALLBACK_HOSTNAME        string = "127.0.0.1"
-	CALLBACK_PATH            string = "/authorization-code/callback"
-	TIMEOUT_SECONDS                 = 120 * time.Second
-	AUTHENTICATED_MESSAGE           = "Your account has been authenticated."
-	PARAMETER_CLIENT_ID      string = "client-id"
-	PARAMETER_CLIENT_SECRET  string = "client-secret"
-	AUTH_TYPE_OAUTH                 = "oauth"
+	// CONFIG_KEY_MACHINE_TOKEN_MIN_VALIDITY is a time.Duration: a machine token expiring sooner than this is minted again before use. The default 0 keeps the oauth2 default.
+	//nolint:gosec // not a token value, but a configuration key
+	CONFIG_KEY_MACHINE_TOKEN_MIN_VALIDITY string = "internal_machine_token_min_validity"
+	OAUTH_CLIENT_ID                       string = "b56d4c2e-b9e1-4d27-8773-ad47eafb0956"
+	CALLBACK_HOSTNAME                     string = "127.0.0.1"
+	CALLBACK_PATH                         string = "/authorization-code/callback"
+	TIMEOUT_SECONDS                              = 120 * time.Second
+	AUTHENTICATED_MESSAGE                        = "Your account has been authenticated."
+	PARAMETER_CLIENT_ID                   string = "client-id"
+	PARAMETER_CLIENT_SECRET               string = "client-secret"
+	AUTH_TYPE_OAUTH                              = "oauth"
 )
 
 type GrantType int
@@ -652,9 +655,6 @@ func (o *oAuth2Authenticator) addAuthenticationHeader(request *http.Request) err
 	if request == nil {
 		return fmt.Errorf("request must not be nil")
 	}
-	if o.token == nil && o.assertionProvider == nil {
-		return fmt.Errorf("oauth token must not be nil to authorize")
-	}
 
 	ctx := request.Context()
 
@@ -666,8 +666,12 @@ func (o *oAuth2Authenticator) addAuthenticationHeader(request *http.Request) err
 	globalRefreshMutex.Lock()
 	defer globalRefreshMutex.Unlock()
 
+	if o.token == nil && o.assertionProvider == nil {
+		return fmt.Errorf("oauth token must not be nil to authorize")
+	}
+
 	// if the current token is invalid
-	if !o.token.Valid() {
+	if !o.isValid(o.token) {
 		// Ensure oauth token refresh is atomic and does not operate on a stale
 		// token across concurrent processes.
 		cleanup, err := o.syncTokenRefresh(ctx)
@@ -682,7 +686,7 @@ func (o *oAuth2Authenticator) addAuthenticationHeader(request *http.Request) err
 			return err
 		}
 
-		if !token.Valid() {
+		if !o.isValid(token) {
 			// use TokenSource to refresh the token
 			validToken, err := o.tokenRefresherFunc(ctx, o.oauthConfig, o.token)
 			if err != nil {
@@ -707,6 +711,18 @@ func (o *oAuth2Authenticator) addAuthenticationHeader(request *http.Request) err
 	}
 
 	return nil
+}
+
+func (o *oAuth2Authenticator) isValid(token *oauth2.Token) bool {
+	if !token.Valid() {
+		return false
+	}
+	if o.assertionProvider == nil {
+		return true
+	}
+	minValidity := o.config.GetDuration(CONFIG_KEY_MACHINE_TOKEN_MIN_VALIDITY)
+	// Round(0) drops the monotonic reading, which stops while the host sleeps, as oauth2 does for its own check.
+	return minValidity <= 0 || token.Expiry.IsZero() || token.Expiry.Round(0).After(time.Now().Add(minValidity))
 }
 
 const syncTokenRefreshRetryDelay = time.Millisecond * 100
