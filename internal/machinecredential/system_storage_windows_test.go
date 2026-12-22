@@ -536,3 +536,28 @@ func TestOpenSystemWriteStorage_WindowsLockTimeoutDoesNotWrapDeadlineExceeded(t 
 	assert.Contains(t, err.Error(), "cannot be locked")
 	assert.NotErrorIs(t, err, context.DeadlineExceeded)
 }
+
+func TestSaveSystem_WindowsRemovesNewlyCreatedFileOnVerificationFailure(t *testing.T) {
+	f := newWindowsFixture(t, "")
+	require.NoError(t, os.Remove(f.path))
+	f.setDACL(t, f.baseDir,
+		f.grant(f.user, windows.GRANT_ACCESS, windows.GENERIC_ALL, windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT),
+	)
+
+	storage, err := OpenSystemWriteStorage(t.Context(), f.baseDir, "", "", withWindowsWritePolicy(f.policy, f.user))
+	require.NoError(t, err)
+
+	// Add an inherit-only write ACE for BUILTIN\Users after preflight so checkSystemWriteTarget on
+	// baseDir still passes while the newly written snyk.json inherits an untrusted write ACE.
+	users := wellKnownSID(t, windows.WinBuiltinUsersSid)
+	f.setDACL(t, f.baseDir,
+		f.grant(f.user, windows.GRANT_ACCESS, windows.GENERIC_ALL, windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT),
+		f.grant(users, windows.GRANT_ACCESS, windows.FILE_WRITE_DATA, windows.SUB_OBJECTS_ONLY_INHERIT|windows.INHERIT_ONLY),
+	)
+
+	cred := newTestWindowsCredential(t, "client-verify-fail", "https://api.snyk.io")
+	err = SaveSystem(t.Context(), storage, cred)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not trusted")
+	assert.NoFileExists(t, f.path)
+}

@@ -198,13 +198,24 @@ func SaveSystem(ctx context.Context, storage *SystemWriteStorage, credential Cre
 	if err = checkSystemWriteTarget(storage.path, storage.baseDir, storage.trust); err != nil {
 		return fmt.Errorf("system configuration path is not trusted: %w", err)
 	}
+	_, statErr := os.Lstat(storage.path)
+	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		return fmt.Errorf("system configuration path cannot be inspected: %w", statErr)
+	}
+	existed := statErr == nil
 	if err = setSystemCredential(ctx, storage.file, value); err != nil {
 		return fmt.Errorf("failed storing machine credential: %w", err)
 	}
 	if err = hardenWrittenSystemFile(storage.path, storage.trust); err != nil {
+		if !existed {
+			_ = os.Remove(storage.path)
+		}
 		return fmt.Errorf("failed storing machine credential: %w", err)
 	}
 	if err = verifyWrittenSystemFile(storage.path, storage.trust); err != nil {
+		if !existed {
+			_ = os.Remove(storage.path)
+		}
 		return fmt.Errorf("system configuration path is not trusted: %w", err)
 	}
 	return nil
