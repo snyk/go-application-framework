@@ -13,14 +13,13 @@ import (
 // maxSystemFileSize bounds how much of a system scope file is read. A credential is well under 1 KiB.
 const maxSystemFileSize = 16 * 1024
 
-var errSystemScopeUnsupported = errors.New("the system scope is not supported on this platform")
-
 var errSystemFileNotJSON = errors.New("the file is not a JSON object")
 
 type systemReader struct {
 	logger    *zerolog.Logger
 	ownerUID  uint32
 	trustRoot string
+	platform  platformReaderConfig
 	readFile  func(path, baseDir string, ownerUID uint32, trustRoot string) ([]byte, error)
 }
 
@@ -57,7 +56,7 @@ func newSystemReader(logger *zerolog.Logger, opts ...SystemReaderOption) *system
 func (r *systemReader) read(path, baseDir string) (map[string]any, error) {
 	content, err := r.readFile(path, filepath.Clean(baseDir), r.ownerUID, r.trustRoot)
 	switch {
-	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errSystemScopeUnsupported):
+	case errors.Is(err, fs.ErrNotExist):
 		return map[string]any{}, nil
 	case err != nil:
 		r.logger.Warn().Str("file", path).Err(err).Msg("ignoring the system scope file")

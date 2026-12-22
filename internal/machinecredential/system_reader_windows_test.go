@@ -296,6 +296,7 @@ func TestReadTrustedFileWithPolicy_MissingIsNotExist(t *testing.T) {
 
 func TestReadTrustedFile_RejectsAFileTheUserCanWrite(t *testing.T) {
 	f := newWindowsFixture(t, "")
+	f.setDACL(t, f.path, f.grant(wellKnownSID(t, windows.WinBuiltinUsersSid), windows.GRANT_ACCESS, windows.FILE_WRITE_DATA, windows.NO_INHERITANCE))
 
 	_, err := readTrustedFile(f.path, f.baseDir, 0, "")
 
