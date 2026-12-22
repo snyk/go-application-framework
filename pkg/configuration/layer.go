@@ -87,7 +87,7 @@ func GetWithLayer(config Configuration, key string) (value any, layer string, er
 // returns "" and no error, as GetString does. A value that is not a string returns an error.
 func GetStringWithLayer(config Configuration, key string) (value, layer string, err error) {
 	raw, layer, err := GetWithLayer(config, key)
-	if err != nil || raw == nil {
+	if err != nil || raw == nil || IsKeyDeleted(raw) {
 		return "", layer, err
 	}
 	value, ok := raw.(string)

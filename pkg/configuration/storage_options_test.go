@@ -149,7 +149,7 @@ func Test_JsonStorage_InvalidFileOption_WhenRefresh_ThenItFails(t *testing.T) {
 	}
 }
 
-func Test_JsonStorage_SystemScopeModes_WhenSet_ThenTheFileIsWritten(t *testing.T) {
+func Test_JsonStorage_GroupReadableModes_WhenSet_ThenTheFileIsWritten(t *testing.T) {
 	for _, mode := range []fs.FileMode{0o644, 0o640} {
 		t.Run("Given mode "+strconv.FormatUint(uint64(mode), 8), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.json")
