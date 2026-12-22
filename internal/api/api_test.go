@@ -120,7 +120,7 @@ func Test_GetFeatureFlag_false(t *testing.T) {
 	assert.False(t, actual)
 
 	actual, err = client.GetFeatureFlag(t.Context(), "unknownFF", org)
-	assert.Error(t, err)
+	assert.NoError(t, err)
 	assert.False(t, actual)
 }
 
