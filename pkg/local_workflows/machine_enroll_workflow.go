@@ -107,7 +107,7 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 		return nil, err
 	}
 
-	logReplacement := replacedCredentialLogger(invocationCtx, config, target.userScope)
+	logReplacement := replacedCredentialLogger(invocationCtx, config, target)
 	credential := machinecredential.Credential{ClientID: enrollment.ClientID, Key: enrollment.Key, Origin: target.origin}
 	saveFn := machinecredential.Save
 	if !target.userScope {
@@ -337,19 +337,30 @@ func storeFailure(clientID string, usedDeviceToken bool, cause error) error {
 	return fmt.Errorf("enrolled as client %s but the credential could not be stored; the enrollment service created a client for this machine, which an admin may want to revoke: %w", clientID, cause)
 }
 
-// replacedCredentialLogger reads the stored credential now, as storing overwrites it, and returns the
-// function that logs its replacement. It never blocks enrolling: a stored credential that can't be
-// read is replaced too. A credential of the other scope is not replaced, so it is never named.
-func replacedCredentialLogger(invocationCtx workflow.InvocationContext, config configuration.Configuration, userScope bool) func() {
+// replacedCredentialLogger reads the credential that storing overwrites now and returns the function that logs its
+// replacement. It never blocks enrolling: a stored credential that can't be read is replaced too. A credential of the
+// other scope is not replaced, so it is never named. The system scope credential is the one that preflight read from
+// the target file, as the active credential may be a user scope one.
+func replacedCredentialLogger(invocationCtx workflow.InvocationContext, config configuration.Configuration, target enrollTarget) func() {
 	logger := invocationCtx.GetEnhancedLogger()
-	previous, err := machinecredential.LoadIdentity(config)
-	//nolint:errcheck // a failed read still names the layer it stopped at
-	_, layer, _ := configuration.GetWithLayer(config, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	var clientID string
+	var err error
+	if target.userScope {
+		previous, loadErr := machinecredential.LoadIdentity(config)
+		//nolint:errcheck // a failed read still names the layer it stopped at
+		_, layer, _ := configuration.GetWithLayer(config, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+		if (loadErr == nil && previous.System) || (loadErr != nil && layer == machinecredential.SystemLayer) {
+			return func() {}
+		}
+		clientID, err = previous.ClientID, loadErr
+	} else {
+		previous, previousErr := target.systemStorage.Previous()
+		clientID, err = previous.ClientID, previousErr
+	}
 	switch {
-	case err == nil && previous.System != userScope:
-		return func() { logger.Warn().Msgf("replaced the credential of client %s", previous.ClientID) }
-	case err != nil && !errors.Is(err, machinecredential.ErrNotEnrolled) &&
-		(layer == machinecredential.SystemLayer) != userScope:
+	case err == nil:
+		return func() { logger.Warn().Msgf("replaced the credential of client %s", clientID) }
+	case !errors.Is(err, machinecredential.ErrNotEnrolled):
 		return func() { logger.Warn().Err(err).Msg("replaced a stored machine credential that could not be read") }
 	}
 	return func() {}

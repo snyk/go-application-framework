@@ -382,3 +382,76 @@ func Test_machineEnroll_logsOnlyTheReplacementOfACredentialOfTheSameScope(t *tes
 	require.NoError(t, env.enroll(map[string]string{flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-USER"))}))
 	assert.NotContains(t, logs.String(), "replaced", "a user enrolment does not replace the system scope credential")
 }
+
+func Test_machineEnroll_GivenAUserScopeCredential_WhenEnrollingInSystemScopeAgain_ThenTheReplacedSystemScopeClientIsNamed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+	}
+	systemDir := useTempSystemBaseDir(t)
+	env := newEnrollEnv(t)
+	enableSystemScope(env)
+	var logs bytes.Buffer
+	logger := zerolog.New(&logs).Level(zerolog.DebugLevel)
+	env.engine.SetLogger(&logger)
+	require.NoError(t, env.enroll(map[string]string{flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-USER"))}))
+	userCred, err := machinecredential.Load(openFileBackedConfig())
+	require.NoError(t, err)
+	require.NoError(t, env.enroll(map[string]string{
+		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS-A")),
+		flagScope:       string(scopeSystem),
+	}))
+	first := loadSystemIdentity(t, filepath.Join(systemDir, "snyk.json"))
+
+	logs.Reset()
+	require.NoError(t, env.enroll(map[string]string{
+		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS-B")),
+		flagScope:       string(scopeSystem),
+	}))
+
+	assert.Contains(t, logs.String(), "replaced the credential of client "+first.ClientID)
+	assert.NotContains(t, logs.String(), userCred.ClientID)
+}
+
+func Test_machineEnroll_GivenASystemScopeFile_WhenEnrollingInSystemScope_ThenTheReplacementWarningFollowsItsContent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+	}
+	const unreadable = "replaced a stored machine credential that could not be read"
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{name: "Given an empty file, Then nothing is reported", content: ""},
+		{name: "Given a credential that cannot be decoded, Then an unreadable credential is reported", content: `{"INTERNAL_MACHINE_IDENTITY_STORAGE":"not a credential"}`, want: unreadable},
+		{name: "Given a credential that is not a string, Then an unreadable credential is reported", content: `{"INTERNAL_MACHINE_IDENTITY_STORAGE":{"client_id":"not-a-string"}}`, want: unreadable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			systemDir := useTempSystemBaseDir(t)
+			env := newEnrollEnv(t)
+			enableSystemScope(env)
+			var logs bytes.Buffer
+			logger := zerolog.New(&logs).Level(zerolog.DebugLevel)
+			env.engine.SetLogger(&logger)
+			require.NoError(t, env.enroll(map[string]string{flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-USER"))}))
+			require.NoError(t, os.Mkdir(systemDir, 0o755))
+			require.NoError(t, os.Chmod(systemDir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(systemDir, "snyk.json"), []byte(tt.content), 0o644))
+
+			logs.Reset()
+			require.NoError(t, env.enroll(map[string]string{
+				flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS")),
+				flagScope:       string(scopeSystem),
+			}))
+
+			if tt.want == "" {
+				assert.NotContains(t, logs.String(), "replaced")
+				return
+			}
+			assert.Contains(t, logs.String(), tt.want)
+			assert.NotContains(t, logs.String(), "not a credential")
+			assert.NotContains(t, logs.String(), "not-a-string")
+		})
+	}
+}
