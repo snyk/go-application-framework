@@ -3,6 +3,7 @@
 package app
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -329,4 +330,29 @@ func Test_SystemScope_AUserScopeEnrolmentTargetsTheConfiguredAPIURL(t *testing.T
 	require.NoError(t, err)
 	assert.Equal(t, 1, other.EnrollmentRequests(), "the user scope enrolment goes to the configured API URL")
 	assert.Equal(t, systemEnrolments, server.EnrollmentRequests(), "the bound origin receives no enrolment")
+}
+
+func Test_SystemScope_EachProfileReportsTheFleetKeyIDOfItsOwnCredential(t *testing.T) {
+	server := fakeapi.NewServer(t)
+	scope := newSystemScope(t)
+	for file, fleetKeyID := range map[string]string{"snyk.json": "default-fleet-key", filepath.Join("snyk_profiles", "work.json"): "work-fleet-key"} {
+		key, err := machineenrollment.GenerateKey()
+		require.NoError(t, err)
+		scratch := configuration.NewWithOpts()
+		require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "client-" + fleetKeyID, Key: key, Origin: server.URL, FleetKeyID: fleetKeyID}))
+		doc, err := json.Marshal(map[string]string{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)})
+		require.NoError(t, err)
+		path := filepath.Join(scope.baseDir, file)
+		require.NoError(t, os.WriteFile(path, doc, 0o644))
+		require.NoError(t, os.Chmod(path, 0o644))
+	}
+
+	engine := scope.start(t, func(c configuration.Configuration) { c.Set(profile.ConfigKey, "work") })
+	registry, err := workflow.GetProfileRegistry(engine)
+	require.NoError(t, err)
+	work, err := registry.Profile("work")
+	require.NoError(t, err)
+
+	assert.Equal(t, "default-fleet-key", engine.GetConfiguration().GetString(auth.CONFIG_KEY_MACHINE_FLEET_KEY_ID))
+	assert.Equal(t, "work-fleet-key", work.Configuration().GetString(auth.CONFIG_KEY_MACHINE_FLEET_KEY_ID))
 }

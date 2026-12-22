@@ -61,6 +61,9 @@ type Enrollment struct {
 	MachineID string
 	ClientID  string
 	KeyID     string
+	// FleetKeyID is the RFC 7638 thumbprint of the fleet key that authorized the enrollment, or "" for a
+	// device token enrollment.
+	FleetKeyID string
 	// Key is the machine client's private key, which the caller stores. It is the only credential
 	// the machine needs from now on.
 	Key *rsa.PrivateKey
@@ -99,10 +102,19 @@ func EnrollWithFleetKey(ctx context.Context, httpClient *http.Client, apiURL str
 		return Enrollment{}, errors.New("the fleet key must be a P-256 key")
 	}
 
-	return enroll(ctx, httpClient, apiURL, now, func(clientKey crypto.Signer, audience string) (string, string, error) {
-		authorization, err := fleetKeyAuthorization(fleetKey, clientKey, audience, identifiers, now)
-		return methodFleetKey, authorization, err
+	kid, err := thumbprint(&fleetKey.PublicKey)
+	if err != nil {
+		return Enrollment{}, err
+	}
+	enrollment, err := enroll(ctx, httpClient, apiURL, now, func(clientKey crypto.Signer, audience string) (string, string, error) {
+		authorization, authErr := fleetKeyAuthorization(fleetKey, kid, clientKey, audience, identifiers, now)
+		return methodFleetKey, authorization, authErr
 	})
+	if err != nil {
+		return Enrollment{}, err
+	}
+	enrollment.FleetKeyID = kid
+	return enrollment, nil
 }
 
 // enroll generates a client key and sends the enrollment that authorize makes for it. authorize

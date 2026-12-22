@@ -108,7 +108,7 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 	}
 
 	logReplacement := replacedCredentialLogger(invocationCtx, config, target)
-	credential := machinecredential.Credential{ClientID: enrollment.ClientID, Key: enrollment.Key, Origin: target.origin}
+	credential := machinecredential.Credential{ClientID: enrollment.ClientID, Key: enrollment.Key, Origin: target.origin, FleetKeyID: enrollment.FleetKeyID}
 	saveFn := machinecredential.Save
 	if !target.userScope {
 		saveFn = func(ctx context.Context, _ configuration.Configuration, credential machinecredential.Credential) error {

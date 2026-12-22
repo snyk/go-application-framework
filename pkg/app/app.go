@@ -482,6 +482,9 @@ func initConfiguration(engine workflow.Engine, config configuration.Configuratio
 	if err = auth.RegisterActiveCredential(config); err != nil {
 		logger.Print("Failed to add dependency for the active credential:", err)
 	}
+	if err = auth.RegisterMachineFleetKeyID(config); err != nil {
+		logger.Print("Failed to add dependency for the machine fleet key id:", err)
+	}
 
 	config.AddDefaultValue(configuration.ORGANIZATION, defaultFuncOrganization(engine, config, logger, apiClientFactory))
 	config.AddDefaultValue(configuration.ORGANIZATION_SLUG, defaultFuncOrganizationSlug(engine, config, logger, apiClientFactory))
