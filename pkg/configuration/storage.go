@@ -54,9 +54,9 @@ func (*EmptyStorage) Unlock() error {
 
 const (
 	// Nothing is stored under storageCheckKey, so deleting it rewrites the file unchanged.
-	storageCheckKey        = "storage-check"
-	storageCheckTimeout    = 10 * time.Second
-	storageCheckRetryDelay = 100 * time.Millisecond
+	storageCheckKey       = "storage-check"
+	storageCheckTimeout   = 10 * time.Second
+	storageLockRetryDelay = 100 * time.Millisecond
 )
 
 var (
@@ -71,22 +71,30 @@ var (
 // CheckStorage returns why config cannot persist values. Without storage the error matches a sentinel above with
 // errors.Is. A lock or write failure wraps its cause, except a lock still busy at the deadline, which does not wrap
 // context.DeadlineExceeded.
-func CheckStorage(ctx context.Context, config Configuration) error {
+//
+// When the check passes, each of keys that the file holds is loaded into config before the lock is released:
+// a write in place, which the storage falls back to when it cannot replace the file, would tear a later read.
+func CheckStorage(ctx context.Context, config Configuration, keys ...string) error {
 	storage := config.GetStorage()
-	if _, empty := storage.(*EmptyStorage); storage == nil || empty {
+	if !hasStorage(storage) {
 		if ev, ok := config.(*extendedViper); ok && storage == nil && ev.loadErr != nil {
 			return ev.loadErr
 		}
 		return ErrNoStorage
 	}
 
-	return lockAndWrite(ctx, storage)
+	return lockAndWrite(ctx, config, storage, keys)
 }
 
-func lockAndWrite(ctx context.Context, storage Storage) error {
+func hasStorage(storage Storage) bool {
+	_, empty := storage.(*EmptyStorage)
+	return storage != nil && !empty
+}
+
+func lockAndWrite(ctx context.Context, config Configuration, storage Storage, keys []string) error {
 	ctx, cancel := context.WithTimeout(ctx, storageCheckTimeout)
 	defer cancel()
-	if err := storage.Lock(ctx, storageCheckRetryDelay); err != nil {
+	if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
 		const msg = "the configuration storage cannot be locked"
 		switch {
 		case errors.Is(err, context.Canceled):
@@ -100,6 +108,11 @@ func lockAndWrite(ctx context.Context, storage Storage) error {
 	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
 	if err := storage.Set(storageCheckKey, keyDeleted); err != nil {
 		return fmt.Errorf("the configuration file cannot be read and written: %w", err)
+	}
+	for _, key := range keys {
+		if err := storage.Refresh(config, key); err != nil {
+			return fmt.Errorf("failed reading the configuration storage: %w", err)
+		}
 	}
 	return nil
 }
@@ -122,6 +135,30 @@ func withBlankFileAsEmpty() JsonOption {
 // document is rejected in both modes, as json.Unmarshal does. It is off by default.
 func withExactNumbers() JsonOption {
 	return func(s *JsonStorage) { s.exactNumbers = true }
+}
+
+// WithFileMode sets the mode Set gives the file and Refresh keeps it within. It is 0600 by default. A mode without owner
+// read/write, or with group/other write, execute, or non-permission bits, makes Set and Refresh fail.
+func WithFileMode(mode fs.FileMode) JsonOption {
+	return func(s *JsonStorage) {
+		if err := validateFileOptions(&mode, nil); err != nil {
+			s.optionErr = errors.Join(s.optionErr, err)
+			return
+		}
+		s.fileMode = mode.Perm()
+	}
+}
+
+// WithFileGroup makes Set give the file the group gid. It has no effect on Windows. A gid outside [0, math.MaxUint32)
+// makes Set and Refresh fail on all platforms.
+func WithFileGroup(gid int) JsonOption {
+	return func(s *JsonStorage) {
+		if err := validateFileOptions(nil, &gid); err != nil {
+			s.optionErr = errors.Join(s.optionErr, err)
+			return
+		}
+		s.group = gid
+	}
 }
 
 // fileMutexes holds one mutex per absolute, cleaned file path. Set reads and rewrites the whole file, so the writes of all
@@ -161,6 +198,12 @@ type JsonStorage struct {
 	blankFileAsEmpty bool
 	// exactNumbers keeps the text of the numbers of the file when a key is written.
 	exactNumbers bool
+	// fileMode is the mode Set gives the file and Refresh keeps it within.
+	fileMode fs.FileMode
+	// group is the group ID Set gives the file, or -1 to keep the group.
+	group int
+	// optionErr is the error of an invalid WithFileMode or WithFileGroup.
+	optionErr error
 
 	fileInterProcessLock *flock.Flock
 	// fileInProcessLock is a semaphore rather than a sync.Mutex so Lock can give up when ctx is done.
@@ -178,6 +221,8 @@ func WithConfiguration(c Configuration) JsonOption {
 func NewJsonStorage(path string, options ...JsonOption) *JsonStorage {
 	storage := &JsonStorage{
 		path:                 path,
+		fileMode:             fileperms.FILEPERM_600,
+		group:                -1,
 		fileInterProcessLock: flock.New(path + ".lock"),
 		fileInProcessLock:    semaphore.NewWeighted(1),
 	}
@@ -210,6 +255,9 @@ func (s *JsonStorage) getNonEnvVarKey(key string) string {
 }
 
 func (s *JsonStorage) Set(key string, value any) error {
+	if s.optionErr != nil {
+		return s.optionErr
+	}
 	mu := fileMutex(s.path)
 	mu.Lock()
 	defer mu.Unlock()
@@ -252,7 +300,7 @@ func (s *JsonStorage) Set(key string, value any) error {
 	if err != nil {
 		return err
 	}
-	return writeConfigFile(s.path, configJson)
+	return writeConfigFile(s.path, configJson, s.fileMode, s.group)
 }
 
 // decodeConfig decodes a configuration file. With exact numbers, a number keeps its text, and data after the top-level
@@ -275,13 +323,13 @@ func decodeConfig(data []byte, config *map[string]any, exactNumbers bool) error 
 	return nil
 }
 
-// ensureFilePermissions removes non-owner permissions without failing reads if repair fails.
+// ensureFilePermissions removes permissions outside the file mode without failing reads if repair fails.
 func (s *JsonStorage) ensureFilePermissions() {
 	info, err := os.Stat(s.path)
 	if err != nil {
 		return
 	}
-	if mode := info.Mode().Perm() & fileperms.FILEPERM_600; mode != info.Mode().Perm() {
+	if mode := info.Mode().Perm() & s.fileMode; mode != info.Mode().Perm() {
 		_ = os.Chmod(s.path, mode) //nolint:errcheck // Permission repair is best effort when reading.
 	}
 }
@@ -291,7 +339,8 @@ var renameConfigFile = os.Rename
 // writeConfigFile replaces the file in one step, so a crash or a full disk never leaves it truncated.
 // An existing regular file that may not be replaced, such as a bind-mounted file, one in a read-only
 // directory or one another process holds open on Windows, is written in place instead; see canFallBack.
-func writeConfigFile(path string, contents []byte) error {
+// Both paths write at 0600 before applying the requested mode.
+func writeConfigFile(path string, contents []byte, mode fs.FileMode, gid int) error {
 	path, err := resolveConfigPath(path)
 	if err != nil {
 		return err
@@ -301,7 +350,7 @@ func writeConfigFile(path string, contents []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
 		if canOverwrite && canFallBack(err) {
-			return overwriteConfigFile(path, contents)
+			return overwriteConfigFile(path, contents, mode, gid)
 		}
 		return err
 	}
@@ -321,10 +370,21 @@ func writeConfigFile(path string, contents []byte) error {
 	if canOverwrite {
 		matchOwner(tmp.Name(), existing)
 	}
+	if err = applyAccess(tmp.Name(), mode, gid); err != nil {
+		return err
+	}
 	if err = renameConfigFile(tmp.Name(), path); err != nil && canOverwrite && canFallBack(err) {
-		return overwriteConfigFile(path, contents)
+		return overwriteConfigFile(path, contents, mode, gid)
 	}
 	return err
+}
+
+// applyAccess gives the file at path the group gid, unless it is negative, and then the mode.
+func applyAccess(path string, mode fs.FileMode, gid int) error {
+	if err := setGroup(path, gid); err != nil {
+		return err
+	}
+	return os.Chmod(path, mode)
 }
 
 // maxSymlinkHops is a generous bound; the OS applies its own limit when Set reads the file first.
@@ -372,17 +432,23 @@ func physicalPath(path string) (string, error) {
 	return filepath.Join(parent, name), nil
 }
 
-func overwriteConfigFile(path string, contents []byte) error {
+func overwriteConfigFile(path string, contents []byte, mode fs.FileMode, gid int) error {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, fileperms.FILEPERM_600)
 	if err != nil {
 		return err
 	}
-	// Restrict existing files before truncating or writing credentials.
+	// Restrict existing files, and set their group, before truncating or writing credentials.
 	if err = file.Chmod(fileperms.FILEPERM_600); err == nil {
+		err = setGroup(path, gid)
+	}
+	if err == nil {
 		err = file.Truncate(0)
 	}
 	if err == nil {
 		_, err = file.Write(contents)
+	}
+	if err == nil {
+		err = file.Chmod(mode)
 	}
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
@@ -391,6 +457,9 @@ func overwriteConfigFile(path string, contents []byte) error {
 }
 
 func (s *JsonStorage) Refresh(config Configuration, key string) error {
+	if s.optionErr != nil {
+		return s.optionErr
+	}
 	s.ensureFilePermissions()
 	contents, err := os.ReadFile(s.path)
 	if err != nil {

@@ -192,6 +192,8 @@ func configEnvironmentWorkflowEntryPoint(invocationCtx workflow.InvocationContex
 	config.Unset(configuration.TENANT)
 	config.Unset(configuration.AUTHENTICATION_TOKEN)
 	config.Unset(auth.CONFIG_KEY_OAUTH_TOKEN)
+	// the machine credential is kept, so switching back to its region recovers the machine
+	config.Unset(auth.CONFIG_KEY_MACHINE_TOKEN)
 
 	uiErr := userInterface.Output(fmt.Sprintf("You are now using the environment \"%s\".", newEnvUrl))
 	if uiErr != nil {

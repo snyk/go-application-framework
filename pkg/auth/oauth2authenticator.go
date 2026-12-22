@@ -51,14 +51,20 @@ const (
 	//nolint:gosec // not a token value, but a configuration key
 	CONFIG_KEY_ALLOWED_HOSTS        = "INTERNAL_OAUTH_ALLOWED_HOST_DOMAINS"
 	CONFIG_KEY_OAUTH_TOKEN   string = "INTERNAL_OAUTH_TOKEN_STORAGE"
-	OAUTH_CLIENT_ID          string = "b56d4c2e-b9e1-4d27-8773-ad47eafb0956"
-	CALLBACK_HOSTNAME        string = "127.0.0.1"
-	CALLBACK_PATH            string = "/authorization-code/callback"
-	TIMEOUT_SECONDS                 = 120 * time.Second
-	AUTHENTICATED_MESSAGE           = "Your account has been authenticated."
-	PARAMETER_CLIENT_ID      string = "client-id"
-	PARAMETER_CLIENT_SECRET  string = "client-secret"
-	AUTH_TYPE_OAUTH                 = "oauth"
+	// CONFIG_KEY_MACHINE_TOKEN holds the token minted from a client assertion, so it is never read as a user token.
+	//nolint:gosec // not a token value, but a configuration key
+	CONFIG_KEY_MACHINE_TOKEN string = "INTERNAL_MACHINE_TOKEN_STORAGE"
+	// CONFIG_KEY_MACHINE_TOKEN_MIN_VALIDITY is a time.Duration: a machine token expiring sooner than this is minted again before use. The default 0 keeps the oauth2 default.
+	//nolint:gosec // not a token value, but a configuration key
+	CONFIG_KEY_MACHINE_TOKEN_MIN_VALIDITY string = "internal_machine_token_min_validity"
+	OAUTH_CLIENT_ID                       string = "b56d4c2e-b9e1-4d27-8773-ad47eafb0956"
+	CALLBACK_HOSTNAME                     string = "127.0.0.1"
+	CALLBACK_PATH                         string = "/authorization-code/callback"
+	TIMEOUT_SECONDS                              = 120 * time.Second
+	AUTHENTICATED_MESSAGE                        = "Your account has been authenticated."
+	PARAMETER_CLIENT_ID                   string = "client-id"
+	PARAMETER_CLIENT_SECRET               string = "client-secret"
+	AUTH_TYPE_OAUTH                              = "oauth"
 )
 
 type GrantType int
@@ -81,6 +87,7 @@ type oAuth2Authenticator struct {
 	config          configuration.Configuration
 	oauthConfig     *oauth2.Config
 	token           *oauth2.Token
+	tokenKey        string
 	headless        bool
 	grantType       GrantType
 	logger          *zerolog.Logger
@@ -94,6 +101,8 @@ type oAuth2Authenticator struct {
 	assertionProvider ClientAssertionProvider
 	// assertionClientID is the OAuth client id to use with assertionProvider.
 	assertionClientID string
+	// boundOrigin, when set, is the only origin tokens are requested from and sent to.
+	boundOrigin string
 }
 
 func OpenBrowser(authUrl string) {
@@ -109,6 +118,8 @@ func ShutdownServer(server *http.Server) {
 	_ = server.Shutdown(context.Background())
 }
 
+const oauthTokenPath = "/oauth2/token"
+
 func getRedirectUri(port int) string {
 	callback := fmt.Sprintf("http://%s:%d%s", CALLBACK_HOSTNAME, port, CALLBACK_PATH)
 	return callback
@@ -117,7 +128,7 @@ func getRedirectUri(port int) string {
 func getOAuthConfiguration(config configuration.Configuration) *oauth2.Config {
 	apiUrl := config.GetString(configuration.API_URL)
 	appUrl := config.GetString(configuration.WEB_APP_URL)
-	tokenUrl := apiUrl + "/oauth2/token"
+	tokenUrl := apiUrl + oauthTokenPath
 	authUrl := appUrl + "/oauth2/authorize"
 
 	conf := &oauth2.Config{
@@ -144,6 +155,9 @@ func (o *oAuth2Authenticator) getOAuthConfiguration() *oauth2.Config {
 	if o.assertionProvider != nil {
 		conf.ClientID = o.assertionClientID
 		conf.ClientSecret = ""
+	}
+	if o.boundOrigin != "" {
+		conf.Endpoint.TokenURL = o.boundOrigin + oauthTokenPath
 	}
 	return conf
 }
@@ -216,9 +230,14 @@ func randIndex(limit int) (int, error) {
 	return int(n.Int64()), nil
 }
 
-// GetOAuthToken extracts an oauth2.Token from the given configuration instance if available
+// GetOAuthToken extracts the user's oauth2.Token from the given configuration instance if available
 func GetOAuthToken(config configuration.Configuration) (*oauth2.Token, error) {
-	oauthTokenString := config.GetString(CONFIG_KEY_OAUTH_TOKEN)
+	return GetOAuthTokenFromKey(config, CONFIG_KEY_OAUTH_TOKEN)
+}
+
+// GetOAuthTokenFromKey returns the oauth2.Token stored under key, or nil if none is stored.
+func GetOAuthTokenFromKey(config configuration.Configuration, key string) (*oauth2.Token, error) {
+	oauthTokenString := config.GetString(key)
 	if len(oauthTokenString) > 0 {
 		token := &oauth2.Token{}
 		err := json.Unmarshal([]byte(oauthTokenString), token)
@@ -272,9 +291,6 @@ func NewOAuth2AuthenticatorWithOpts(config configuration.Configuration, opts ...
 
 	o.logger = &nopLogger
 	o.config = config
-	//nolint:errcheck // breaking api change needed to fix this
-	o.token, _ = GetOAuthToken(config)
-	config.PersistInStorage(CONFIG_KEY_OAUTH_TOKEN)
 
 	// set defaults
 	o.httpClient = http.DefaultClient
@@ -294,6 +310,15 @@ func NewOAuth2AuthenticatorWithOpts(config configuration.Configuration, opts ...
 	for _, opt := range opts {
 		opt(o)
 	}
+
+	// only the options tell whether tokens are minted from a client assertion
+	o.tokenKey = CONFIG_KEY_OAUTH_TOKEN
+	if o.assertionProvider != nil {
+		o.tokenKey = CONFIG_KEY_MACHINE_TOKEN
+	}
+	//nolint:errcheck // breaking api change needed to fix this
+	o.token, _ = o.loadToken()
+	config.PersistInStorage(o.tokenKey)
 
 	o.oauthConfig = o.getOAuthConfiguration()
 	return o
@@ -327,7 +352,7 @@ func (o *oAuth2Authenticator) persistToken(token *oauth2.Token) error {
 	if err != nil {
 		return err
 	}
-	o.config.Set(CONFIG_KEY_OAUTH_TOKEN, string(tokenstring))
+	o.config.Set(o.tokenKey, string(tokenstring))
 	o.token = token
 	return nil
 }
@@ -337,6 +362,9 @@ func (o *oAuth2Authenticator) Authenticate() error {
 }
 
 func (o *oAuth2Authenticator) CancelableAuthenticate(ctx context.Context) error {
+	if err := o.checkEndpointBinding(); err != nil {
+		return err
+	}
 	var err error
 
 	globalRefreshMutex.Lock()
@@ -580,6 +608,12 @@ func (o *oAuth2Authenticator) modifyTokenUrl(responseInstance string) error {
 }
 
 func (o *oAuth2Authenticator) AddAuthenticationHeader(request *http.Request) error {
+	if err := o.checkEndpointBinding(); err != nil {
+		return err
+	}
+	if err := o.checkRequestHost(request); err != nil {
+		return err
+	}
 	err := o.addAuthenticationHeader(request)
 	if err != nil && o.assertionProvider != nil {
 		return o.machineAuthenticationError(err)
@@ -621,9 +655,6 @@ func (o *oAuth2Authenticator) addAuthenticationHeader(request *http.Request) err
 	if request == nil {
 		return fmt.Errorf("request must not be nil")
 	}
-	if o.token == nil && o.assertionProvider == nil {
-		return fmt.Errorf("oauth token must not be nil to authorize")
-	}
 
 	ctx := request.Context()
 
@@ -635,8 +666,12 @@ func (o *oAuth2Authenticator) addAuthenticationHeader(request *http.Request) err
 	globalRefreshMutex.Lock()
 	defer globalRefreshMutex.Unlock()
 
+	if o.token == nil && o.assertionProvider == nil {
+		return fmt.Errorf("oauth token must not be nil to authorize")
+	}
+
 	// if the current token is invalid
-	if !o.token.Valid() {
+	if !o.isValid(o.token) {
 		// Ensure oauth token refresh is atomic and does not operate on a stale
 		// token across concurrent processes.
 		cleanup, err := o.syncTokenRefresh(ctx)
@@ -646,12 +681,12 @@ func (o *oAuth2Authenticator) addAuthenticationHeader(request *http.Request) err
 		}
 
 		// check if the token in the config is invalid as well
-		token, err := GetOAuthToken(o.config)
+		token, err := o.loadToken()
 		if err != nil {
 			return err
 		}
 
-		if !token.Valid() {
+		if !o.isValid(token) {
 			// use TokenSource to refresh the token
 			validToken, err := o.tokenRefresherFunc(ctx, o.oauthConfig, o.token)
 			if err != nil {
@@ -676,6 +711,18 @@ func (o *oAuth2Authenticator) addAuthenticationHeader(request *http.Request) err
 	}
 
 	return nil
+}
+
+func (o *oAuth2Authenticator) isValid(token *oauth2.Token) bool {
+	if !token.Valid() {
+		return false
+	}
+	if o.assertionProvider == nil {
+		return true
+	}
+	minValidity := o.config.GetDuration(CONFIG_KEY_MACHINE_TOKEN_MIN_VALIDITY)
+	// Round(0) drops the monotonic reading, which stops while the host sleeps, as oauth2 does for its own check.
+	return minValidity <= 0 || token.Expiry.IsZero() || token.Expiry.Round(0).After(time.Now().Add(minValidity))
 }
 
 const syncTokenRefreshRetryDelay = time.Millisecond * 100
@@ -706,10 +753,10 @@ func (o *oAuth2Authenticator) syncTokenRefresh(ctx context.Context) (func(), err
 		//
 		// To avoid this, unconditionally refresh the configuation from its
 		// storage and re-parse the oauth token stored within.
-		if err = storage.Refresh(o.config, CONFIG_KEY_OAUTH_TOKEN); err != nil && !(o.assertionProvider != nil && errors.Is(err, fs.ErrNotExist)) {
+		if err = storage.Refresh(o.config, o.tokenKey); err != nil && !(o.assertionProvider != nil && errors.Is(err, fs.ErrNotExist)) {
 			return cleanup, err
 		}
-		o.token, err = GetOAuthToken(o.config)
+		o.token, err = o.loadToken()
 		if err != nil {
 			return cleanup, err
 		}
