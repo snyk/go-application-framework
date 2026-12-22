@@ -221,14 +221,16 @@ func (a *snykApiClient) GetFeatureFlag(ctx context.Context, flagname string, org
 	//goland:noinspection GoUnhandledErrorResult
 	defer res.Body.Close()
 
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		return defaultResult, nil
+	}
+	if res.StatusCode != http.StatusOK {
+		return defaultResult, fmt.Errorf("unable to retrieve feature flag (status: %d)", res.StatusCode)
+	}
+
 	body, err := io.ReadAll(res.Body)
 	if err != nil {
 		return defaultResult, fmt.Errorf("unable to retrieve feature flag: %w", err)
-	}
-
-	isUnauthorizedOrForbidden := res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden
-	if res.StatusCode != http.StatusOK && !isUnauthorizedOrForbidden {
-		return defaultResult, fmt.Errorf("unable to retrieve feature flag (status: %d)", res.StatusCode)
 	}
 
 	var flag contract.OrgFeatureFlagResponse
@@ -237,7 +239,7 @@ func (a *snykApiClient) GetFeatureFlag(ctx context.Context, flagname string, org
 		return defaultResult, fmt.Errorf("unable to retrieve feature flag (status: %d): %w", res.StatusCode, err)
 	}
 
-	if isUnauthorizedOrForbidden || flag.Code == http.StatusUnauthorized || flag.Code == http.StatusForbidden {
+	if flag.Code == http.StatusUnauthorized || flag.Code == http.StatusForbidden {
 		return defaultResult, nil
 	}
 
