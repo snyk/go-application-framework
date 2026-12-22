@@ -193,12 +193,13 @@ func Test_Layer_GivenADefaultFunction_WhenRead_ThenItReceivesTheLayerValue(t *te
 	}
 }
 
-func Test_Layer_GivenACache_WhenRead_ThenTheValueAndTheLayerAreCachedTogetherUntilADependencyChanges(t *testing.T) {
+func Test_Layer_GivenACacheAndADefaultFunction_WhenRead_ThenTheValueAndTheLayerAreCachedTogetherUntilADependencyChanges(t *testing.T) {
 	config := configuration.NewWithOpts(configuration.WithCachingEnabled(configuration.NoCacheExpiration))
 	storage := mocks.NewMockLayerStorage(gomock.NewController(t))
 	storage.EXPECT().Get(gomock.Any(), layeredKey).Return("from-layer", nil).Times(1)
 	storage.EXPECT().Get(gomock.Any(), layeredKey).Return("changed", nil).AnyTimes()
 	require.NoError(t, configuration.AddLayer(config, testLayer, storage, layeredKey))
+	config.AddDefaultValue(layeredKey, func(_ configuration.Configuration, existing any) (any, error) { return existing, nil })
 	require.NoError(t, config.AddKeyDependency(layeredKey, "feature_enabled"))
 
 	value, layer := readWithLayer(t, config, layeredKey)
@@ -213,6 +214,90 @@ func Test_Layer_GivenACache_WhenRead_ThenTheValueAndTheLayerAreCachedTogetherUnt
 	value, layer = readWithLayer(t, config, layeredKey)
 	assert.Equal(t, "from-user", value)
 	assert.Empty(t, layer)
+}
+
+func Test_Layer_GivenACacheAndNoDefaultFunction_WhenReadTwice_ThenTheLayerIsReadEachTime(t *testing.T) {
+	config := configuration.NewWithOpts(configuration.WithCachingEnabled(configuration.NoCacheExpiration))
+	storage := mocks.NewMockLayerStorage(gomock.NewController(t))
+	gomock.InOrder(
+		storage.EXPECT().Get(gomock.Any(), layeredKey).Return("from-layer", nil),
+		storage.EXPECT().Get(gomock.Any(), layeredKey).Return("changed", nil),
+	)
+	require.NoError(t, configuration.AddLayer(config, testLayer, storage, layeredKey))
+
+	value, layer := readWithLayer(t, config, layeredKey)
+	assert.Equal(t, "from-layer", value)
+	assert.Equal(t, testLayer, layer)
+
+	value, layer = readWithLayer(t, config, layeredKey)
+	assert.Equal(t, "changed", value)
+	assert.Equal(t, testLayer, layer)
+}
+
+func Test_Layer_GivenACacheAndABlockedLayerRead_WhenAValueIsSetMeanwhile_ThenTheSetValueIsKept(t *testing.T) {
+	config := configuration.NewWithOpts(configuration.WithCachingEnabled(configuration.NoCacheExpiration))
+	started := make(chan struct{})
+	release := make(chan struct{})
+	storage := mocks.NewMockLayerStorage(gomock.NewController(t))
+	storage.EXPECT().Get(gomock.Any(), layeredKey).DoAndReturn(func(configuration.Configuration, string) (any, error) {
+		close(started)
+		<-release
+		return "from-layer", nil
+	}).Times(1)
+	require.NoError(t, configuration.AddLayer(config, testLayer, storage, layeredKey))
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, err := configuration.GetWithLayer(config, layeredKey)
+		assert.NoError(t, err)
+	}()
+	<-started
+	config.Set(layeredKey, "from-user")
+	close(release)
+	<-done
+
+	value, layer := readWithLayer(t, config, layeredKey)
+	assert.Equal(t, "from-user", value)
+	assert.Empty(t, layer)
+}
+
+func Test_GetStringWithLayer_GivenAKey_WhenRead_ThenItReturnsTheStringAndItsLayer(t *testing.T) {
+	tests := map[string]struct {
+		layerValue any
+		setup      func(c configuration.Configuration)
+		want       string
+		wantLayer  string
+	}{
+		"unset":           {layerValue: ""},
+		"string in layer": {layerValue: "from-layer", want: "from-layer", wantLayer: testLayer},
+		"string from Set": {layerValue: "from-layer", setup: func(c configuration.Configuration) { c.Set(layeredKey, "from-set") }, want: "from-set"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			config := configuration.NewWithOpts()
+			require.NoError(t, configuration.AddLayer(config, testLayer, layerOf(t, tt.layerValue, nil), layeredKey))
+			if tt.setup != nil {
+				tt.setup(config)
+			}
+
+			value, layer, err := configuration.GetStringWithLayer(config, layeredKey)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, value)
+			assert.Equal(t, tt.wantLayer, layer)
+		})
+	}
+}
+
+func Test_GetStringWithLayer_GivenANonStringValue_WhenRead_ThenItReturnsAnError(t *testing.T) {
+	config := configuration.NewWithOpts()
+	config.Set(layeredKey, 42)
+
+	value, _, err := configuration.GetStringWithLayer(config, layeredKey)
+
+	require.Error(t, err)
+	assert.Empty(t, value)
 }
 
 func Test_Layer_GivenAnExistingName_WhenAddedAgain_ThenTheLayerAndItsKeysAreReplacedInPlace(t *testing.T) {

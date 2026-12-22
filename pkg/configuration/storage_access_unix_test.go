@@ -55,6 +55,17 @@ func Test_JsonStorage_FileMode_Refresh(t *testing.T) {
 	}
 }
 
+func Test_JsonStorage_InvalidFileMode_WhenRefresh_ThenTheFileModeIsUnchanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+	require.NoError(t, os.Chmod(path, 0o666))
+
+	err := NewJsonStorage(path, WithFileMode(0o660)).Refresh(NewWithOpts(), "key")
+
+	require.Error(t, err)
+	assert.Equal(t, fs.FileMode(0o666), modeOf(t, path))
+}
+
 func Test_JsonStorage_Group(t *testing.T) {
 	t.Run("new file", func(t *testing.T) {
 		calls := recordChown(t)

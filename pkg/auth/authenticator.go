@@ -42,12 +42,15 @@ var (
 	ErrAuthCanceled = errors.New("authentication failed (canceled)")
 	// ErrAuthTimedOut is returned when an auth request times out.
 	ErrAuthTimedOut = errors.New("authentication failed (timeout)")
-	// ErrNoStoredClientCredential is returned by StoredClientCredential when no client credential is stored.
+	// ErrNoStoredClientCredential is returned by StoredClientCredential when no scope holds a client credential. An
+	// unreadable or invalid system scope file returns a different error.
 	ErrNoStoredClientCredential = machinecredential.ErrNotEnrolled
 )
 
 // StoredClientCredential returns the stored client credential: its client id and its private key as
-// PKCS#8 PEM. The key is long-lived, so keep it off command lines, which other local users can read.
+// PKCS#8 PEM. The key is long-lived, so keep it off command lines, which other local users can read. It returns
+// ErrNoStoredClientCredential only when no scope holds a credential. A system scope file that cannot be read or
+// decoded, or a system scope credential without an origin, returns an error that names the file without its content.
 func StoredClientCredential(config configuration.Configuration) (clientID, privateKeyPEM string, err error) {
 	credential, err := machinecredential.Load(config)
 	if err != nil {
