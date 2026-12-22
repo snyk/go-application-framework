@@ -116,9 +116,29 @@ func encode(credential Credential) (string, error) {
 	return string(value), nil
 }
 
-// Load reads the stored credential, or returns ErrNotEnrolled when there is none.
+// Load reads the stored credential, or returns ErrNotEnrolled when no scope holds one. A credential from SystemLayer
+// must name its origin. An unreadable or invalid system scope file returns an error that names the file without
+// repeating its content.
 func Load(config configuration.Configuration) (Credential, error) {
-	value := config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	credential, _, err := load(config)
+	return credential, err
+}
+
+// load reads and decodes the stored credential and reports whether it came from SystemLayer, both from one read.
+func load(config configuration.Configuration) (Credential, bool, error) {
+	value, layer, err := configuration.GetStringWithLayer(config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	system := layer == SystemLayer
+	var credential Credential
+	if err == nil {
+		credential, err = decode(value, system)
+	}
+	if system && err != nil && !errors.Is(err, ErrNotEnrolled) {
+		err = fmt.Errorf("the system scope machine credential in %s cannot be used: %w", systemFileOf(config), err)
+	}
+	return credential, system, err
+}
+
+func decode(value string, requireOrigin bool) (Credential, error) {
 	if value == "" {
 		return Credential{}, ErrNotEnrolled
 	}
@@ -129,6 +149,9 @@ func Load(config configuration.Configuration) (Credential, error) {
 	}
 	if stored.ClientID == "" {
 		return Credential{}, errors.New("machine credential has no client id")
+	}
+	if requireOrigin && stored.Origin == "" {
+		return Credential{}, errors.New("machine credential has no origin")
 	}
 	key, err := machineenrollment.ParseKeyPEM([]byte(stored.PrivateKeyPEM))
 	if err != nil {
@@ -150,15 +173,20 @@ type Identity struct {
 	// Origin is the API origin the credential is bound to, or "" when it is not bound.
 	Origin string
 	Signer *Signer
+	// System is true for a credential from SystemLayer, the system scope.
+	System bool
 }
 
-// LoadIdentity reads the stored credential as an Identity, or returns ErrNotEnrolled when there is none.
+// LoadIdentity reads the stored credential as an Identity, or returns ErrNotEnrolled when there is none. A credential
+// from SystemLayer must name its origin, and its error names the file without repeating its content.
 func LoadIdentity(config configuration.Configuration) (Identity, error) {
-	credential, err := Load(config)
+	credential, system, err := load(config)
 	if err != nil {
 		return Identity{}, err
 	}
-	return credential.Identity(), nil
+	identity := credential.Identity()
+	identity.System = system
+	return identity, nil
 }
 
 // Identity returns credential as an Identity, for a credential that is not stored yet.

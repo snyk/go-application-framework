@@ -17,7 +17,7 @@ func Test_JsonStorage_FileMode_Set(t *testing.T) {
 	t.Run("new file", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.json")
 
-		require.NoError(t, NewJsonStorage(path, withFileMode(0o640)).Set("key", "value"))
+		require.NoError(t, NewJsonStorage(path, WithFileMode(0o640)).Set("key", "value"))
 
 		assert.Equal(t, fs.FileMode(0o640), modeOf(t, path))
 	})
@@ -27,7 +27,7 @@ func Test_JsonStorage_FileMode_Set(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.json")
 		require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
 
-		require.NoError(t, NewJsonStorage(path, withFileMode(0o644)).Set("key", "value"))
+		require.NoError(t, NewJsonStorage(path, WithFileMode(0o644)).Set("key", "value"))
 
 		assert.Equal(t, fs.FileMode(0o644), modeOf(t, path))
 	})
@@ -48,11 +48,22 @@ func Test_JsonStorage_FileMode_Refresh(t *testing.T) {
 			require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
 			require.NoError(t, os.Chmod(path, tt.existing))
 
-			require.NoError(t, NewJsonStorage(path, withFileMode(0o644)).Refresh(NewWithOpts(), "key"))
+			require.NoError(t, NewJsonStorage(path, WithFileMode(0o644)).Refresh(NewWithOpts(), "key"))
 
 			assert.Equal(t, tt.expected, modeOf(t, path))
 		})
 	}
+}
+
+func Test_JsonStorage_InvalidFileMode_WhenRefresh_ThenTheFileModeIsUnchanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+	require.NoError(t, os.Chmod(path, 0o666))
+
+	err := NewJsonStorage(path, WithFileMode(0o660)).Refresh(NewWithOpts(), "key")
+
+	require.Error(t, err)
+	assert.Equal(t, fs.FileMode(0o666), modeOf(t, path))
 }
 
 func Test_JsonStorage_Group(t *testing.T) {
@@ -60,7 +71,7 @@ func Test_JsonStorage_Group(t *testing.T) {
 		calls := recordChown(t)
 		path := filepath.Join(t.TempDir(), "config.json")
 
-		require.NoError(t, NewJsonStorage(path, withGroup(42)).Set("key", "value"))
+		require.NoError(t, NewJsonStorage(path, WithFileGroup(42)).Set("key", "value"))
 
 		require.Len(t, *calls, 1)
 		assert.Equal(t, -1, (*calls)[0].uid)
@@ -73,7 +84,7 @@ func Test_JsonStorage_Group(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.json")
 		require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
 
-		require.NoError(t, NewJsonStorage(path, withGroup(42)).Set("key", "value"))
+		require.NoError(t, NewJsonStorage(path, WithFileGroup(42)).Set("key", "value"))
 
 		assert.Contains(t, *calls, chownCall{path: path, uid: -1, gid: 42})
 	})
@@ -94,7 +105,7 @@ func Test_JsonStorage_Group(t *testing.T) {
 		}
 		path := filepath.Join(t.TempDir(), "config.json")
 
-		require.NoError(t, NewJsonStorage(path, withGroup(gid)).Set("key", "value"))
+		require.NoError(t, NewJsonStorage(path, WithFileGroup(gid)).Set("key", "value"))
 
 		assert.Equal(t, gid, groupOf(t, path))
 	})
@@ -108,7 +119,7 @@ func Test_JsonStorage_Group_NotAllowed(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.json")
 		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
 
-		err := NewJsonStorage(path, withGroup(42)).Set("key", "value")
+		err := NewJsonStorage(path, WithFileGroup(42)).Set("key", "value")
 
 		require.ErrorIs(t, err, fs.ErrPermission)
 		assert.Equal(t, contents, readFileString(t, path))
@@ -125,7 +136,7 @@ func Test_JsonStorage_Group_NotAllowed(t *testing.T) {
 		require.NoError(t, os.Chmod(dir, 0o555))
 		t.Cleanup(func() { assert.NoError(t, os.Chmod(dir, 0o755)) })
 
-		err := NewJsonStorage(path, withGroup(42)).Set("key", "value")
+		err := NewJsonStorage(path, WithFileGroup(42)).Set("key", "value")
 
 		var pathErr *os.PathError
 		require.ErrorAs(t, err, &pathErr)
