@@ -8,15 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
-	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/snyk/go-application-framework/internal/api/contract"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	testutils "github.com/snyk/go-application-framework/pkg/local_workflows/test_utils"
-	"github.com/snyk/go-application-framework/pkg/mocks"
 	"github.com/snyk/go-application-framework/pkg/workflow"
 )
 
@@ -71,23 +68,10 @@ func Test_AddFeatureFlagToConfig_UsesClonedConfigOrgAPIURLAndNetworkAccess(t *te
 		}
 	})
 
-	ctrl := gomock.NewController(t)
-	mockEngine := mocks.NewMockEngine(ctrl)
-	mockNetworkAccess := mocks.NewMockNetworkAccess(ctrl)
-	logger := zerolog.Logger{}
-
 	config := configuration.NewInMemory()
 	config.Set(configuration.API_URL, globalAPIEndpoint)
 	config.Set(configuration.ORGANIZATION, globalOrg)
-
-	mockEngine.EXPECT().GetConfiguration().Return(config).AnyTimes()
-	mockEngine.EXPECT().GetLogger().Return(&logger).AnyTimes()
-	mockEngine.EXPECT().GetNetworkAccess().Return(mockNetworkAccess).AnyTimes()
-	mockNetworkAccess.EXPECT().GetConfiguration().Return(config).AnyTimes()
-	mockNetworkAccess.EXPECT().GetConfiguration().Return(config).AnyTimes()
-	mockNetworkAccess.EXPECT().GetHttpClient().Return(httpClient).AnyTimes()
-	mockNetworkAccess.EXPECT().Clone().Return(mockNetworkAccess).AnyTimes()
-	mockNetworkAccess.EXPECT().SetConfiguration(gomock.Any()).AnyTimes()
+	mockEngine := newFlagTestEngine(t, config, httpClient)
 
 	AddFeatureFlagToConfig(mockEngine, testConfigKey, testFeatureFlagName)
 	assert.Len(t, requestedOrgs, 0, "Not expecting any requests before the first fetch")
@@ -113,38 +97,7 @@ func Test_AddFeatureFlagToConfig_UsesClonedConfigOrgAPIURLAndNetworkAccess(t *te
 	assert.Equal(t, []string{globalAPIEndpoint, cloneAPIEndpoint}, requestedAPIs, "Second fetch should use cloneAPIEndpoint")
 }
 
-func newEngineAnsweringWith(t *testing.T, config configuration.Configuration, httpClient *http.Client) workflow.Engine {
-	t.Helper()
-
-	ctrl := gomock.NewController(t)
-	networkAccess := mocks.NewMockNetworkAccess(ctrl)
-	networkAccess.EXPECT().GetConfiguration().Return(config).AnyTimes()
-	networkAccess.EXPECT().GetHttpClient().Return(httpClient).AnyTimes()
-	networkAccess.EXPECT().Clone().Return(networkAccess).AnyTimes()
-	networkAccess.EXPECT().SetConfiguration(gomock.Any()).AnyTimes()
-
-	logger := zerolog.Nop()
-	engine := mocks.NewMockEngine(ctrl)
-	engine.EXPECT().GetConfiguration().Return(config).AnyTimes()
-	engine.EXPECT().GetLogger().Return(&logger).AnyTimes()
-	engine.EXPECT().GetNetworkAccess().Return(networkAccess).AnyTimes()
-	return engine
-}
-
-func Test_AddFeatureFlagToConfig_FailedLookupIsUnknownNotOff(t *testing.T) {
-	config := newFlagTestConfig()
-	tooManyRequests := testutils.NewTestClient(func(_ *http.Request) *http.Response {
-		return &http.Response{StatusCode: http.StatusTooManyRequests, Body: io.NopCloser(bytes.NewBufferString(`{"code":"429"}`))}
-	})
-	AddFeatureFlagToConfig(newEngineAnsweringWith(t, config, tooManyRequests), "test_feature_flag", "testFeatureFlag")
-
-	enabled, err := config.GetBoolWithError("test_feature_flag")
-
-	assert.Error(t, err)
-	assert.False(t, enabled)
-}
-
-func Test_AddFeatureFlagToConfig_FailedLookupIsNotCachedAsOff(t *testing.T) {
+func Test_AddFeatureFlagToConfig_FailedLookupIsUnknownAndNotCachedAsOff(t *testing.T) {
 	config := configuration.NewWithOpts(configuration.WithCachingEnabled(time.Minute))
 	config.Set(configuration.API_URL, testAPIEndpoint)
 	config.Set(configuration.ORGANIZATION, testOrgID)
@@ -152,14 +105,14 @@ func Test_AddFeatureFlagToConfig_FailedLookupIsNotCachedAsOff(t *testing.T) {
 	client := testutils.NewTestClient(func(_ *http.Request) *http.Response {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewBufferString(`{"code":"200","ok":true}`))}
 	})
-	AddFeatureFlagToConfig(newEngineAnsweringWith(t, config, client), "test_feature_flag", "testFeatureFlag")
+	AddFeatureFlagToConfig(newFlagTestEngine(t, config, client), "test_feature_flag", "testFeatureFlag")
 
-	_, err := config.GetBoolWithError("test_feature_flag")
-	require.Error(t, err)
+	enabled, err := config.GetBoolWithError("test_feature_flag")
+	assert.Error(t, err)
+	assert.False(t, enabled)
 
 	status = http.StatusOK
-	enabled, err := config.GetBoolWithError("test_feature_flag")
-
+	enabled, err = config.GetBoolWithError("test_feature_flag")
 	assert.NoError(t, err)
 	assert.True(t, enabled)
 }

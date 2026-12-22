@@ -107,7 +107,7 @@ func newFlagTestConfig() configuration.Configuration {
 	return config
 }
 
-func newFlagTestEngine(t *testing.T, config configuration.Configuration) workflow.Engine {
+func newFlagTestEngine(t *testing.T, config configuration.Configuration, httpClient ...*http.Client) workflow.Engine {
 	t.Helper()
 
 	ctrl := gomock.NewController(t)
@@ -117,6 +117,15 @@ func newFlagTestEngine(t *testing.T, config configuration.Configuration) workflo
 	mockEngine := mocks.NewMockEngine(ctrl)
 	mockEngine.EXPECT().GetConfiguration().Return(config).AnyTimes()
 	mockEngine.EXPECT().GetLogger().Return(&logger).AnyTimes()
+
+	if len(httpClient) > 0 {
+		mockNetworkAccess := mocks.NewMockNetworkAccess(ctrl)
+		mockNetworkAccess.EXPECT().GetConfiguration().Return(config).AnyTimes()
+		mockNetworkAccess.EXPECT().GetHttpClient().Return(httpClient[0]).AnyTimes()
+		mockNetworkAccess.EXPECT().Clone().Return(mockNetworkAccess).AnyTimes()
+		mockNetworkAccess.EXPECT().SetConfiguration(gomock.Any()).AnyTimes()
+		mockEngine.EXPECT().GetNetworkAccess().Return(mockNetworkAccess).AnyTimes()
+	}
 
 	return mockEngine
 }
@@ -233,27 +242,6 @@ func Test_AddFeatureFlagGatewayToConfig(t *testing.T) {
 	assert.True(t, result1)
 	assert.Equal(t, []string{testOrgID}, requestedOrgs)
 	assert.Equal(t, []string{testAPIEndpoint}, requestedAPIs)
-}
-
-func Test_AddFeatureFlagsToConfig_FailedLookupIsUnknownAndNotCachedAsOff(t *testing.T) {
-	stub := stubFlagGateway(t)
-	lookupFailure := errors.New("gateway unavailable")
-	succeedingEvaluateFlags := evaluateFlags
-	evaluateFlags = func(config configuration.Configuration, engine workflow.Engine, flags []string, org uuid.UUID) (*v20241015.ListFeatureFlagsResponse, error) {
-		return nil, lookupFailure
-	}
-	config := newFlagTestConfig()
-	AddFeatureFlagsToConfig(newFlagTestEngine(t, config), map[string]string{"my_key": "my-flag"})
-
-	_, err := config.GetBoolWithError("my_key")
-	require.ErrorIs(t, err, lookupFailure)
-
-	evaluateFlags = succeedingEvaluateFlags
-	enabled, err := config.GetBoolWithError("my_key")
-
-	assert.NoError(t, err)
-	assert.True(t, enabled)
-	assert.Len(t, stub.recordedBatches(), 1)
 }
 
 func Test_AddFeatureFlagsToConfig_ConcurrentRegistrationAndBatching(t *testing.T) {
