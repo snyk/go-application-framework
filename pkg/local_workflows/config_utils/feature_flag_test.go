@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/rs/zerolog"
@@ -112,47 +113,53 @@ func Test_AddFeatureFlagToConfig_UsesClonedConfigOrgAPIURLAndNetworkAccess(t *te
 	assert.Equal(t, []string{globalAPIEndpoint, cloneAPIEndpoint}, requestedAPIs, "Second fetch should use cloneAPIEndpoint")
 }
 
-func Test_AddFeatureFlagToConfig_FailedLookupIsUnknownAndNotCached(t *testing.T) {
-	org := "00000000-0000-0000-0000-000000000001"
-	testConfigKey := "test_feature_flag"
-	status := http.StatusTooManyRequests
-	requests := 0
-
-	httpClient := testutils.NewTestClient(func(_ *http.Request) *http.Response {
-		requests++
-		body := `{"code":"429","ok":false}`
-		if status == http.StatusOK {
-			body = `{"code":"200","ok":true}`
-		}
-		return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewBufferString(body))}
-	})
+func newEngineAnsweringWith(t *testing.T, config configuration.Configuration, httpClient *http.Client) workflow.Engine {
+	t.Helper()
 
 	ctrl := gomock.NewController(t)
-	mockEngine := mocks.NewMockEngine(ctrl)
-	mockNetworkAccess := mocks.NewMockNetworkAccess(ctrl)
+	networkAccess := mocks.NewMockNetworkAccess(ctrl)
+	networkAccess.EXPECT().GetConfiguration().Return(config).AnyTimes()
+	networkAccess.EXPECT().GetHttpClient().Return(httpClient).AnyTimes()
+	networkAccess.EXPECT().Clone().Return(networkAccess).AnyTimes()
+	networkAccess.EXPECT().SetConfiguration(gomock.Any()).AnyTimes()
+
 	logger := zerolog.Nop()
+	engine := mocks.NewMockEngine(ctrl)
+	engine.EXPECT().GetConfiguration().Return(config).AnyTimes()
+	engine.EXPECT().GetLogger().Return(&logger).AnyTimes()
+	engine.EXPECT().GetNetworkAccess().Return(networkAccess).AnyTimes()
+	return engine
+}
 
-	config := configuration.NewInMemory()
-	config.Set(configuration.API_URL, "https://api.snyk.io")
-	config.Set(configuration.ORGANIZATION, org)
+func Test_AddFeatureFlagToConfig_FailedLookupIsUnknownNotOff(t *testing.T) {
+	config := newFlagTestConfig()
+	tooManyRequests := testutils.NewTestClient(func(_ *http.Request) *http.Response {
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Body: io.NopCloser(bytes.NewBufferString(`{"code":"429"}`))}
+	})
+	AddFeatureFlagToConfig(newEngineAnsweringWith(t, config, tooManyRequests), "test_feature_flag", "testFeatureFlag")
 
-	mockEngine.EXPECT().GetConfiguration().Return(config).AnyTimes()
-	mockEngine.EXPECT().GetLogger().Return(&logger).AnyTimes()
-	mockEngine.EXPECT().GetNetworkAccess().Return(mockNetworkAccess).AnyTimes()
-	mockNetworkAccess.EXPECT().GetConfiguration().Return(config).AnyTimes()
-	mockNetworkAccess.EXPECT().GetHttpClient().Return(httpClient).AnyTimes()
-	mockNetworkAccess.EXPECT().Clone().Return(mockNetworkAccess).AnyTimes()
-	mockNetworkAccess.EXPECT().SetConfiguration(gomock.Any()).AnyTimes()
+	enabled, err := config.GetBoolWithError("test_feature_flag")
 
-	AddFeatureFlagToConfig(mockEngine, testConfigKey, "testFeatureFlag")
+	assert.Error(t, err)
+	assert.False(t, enabled)
+}
 
-	value, err := config.GetBoolWithError(testConfigKey)
-	assert.Error(t, err, "a failed lookup must be distinguishable from a disabled flag")
-	assert.False(t, value)
+func Test_AddFeatureFlagToConfig_FailedLookupIsNotCachedAsOff(t *testing.T) {
+	config := configuration.NewWithOpts(configuration.WithCachingEnabled(time.Minute))
+	config.Set(configuration.API_URL, testAPIEndpoint)
+	config.Set(configuration.ORGANIZATION, testOrgID)
+	status := http.StatusTooManyRequests
+	client := testutils.NewTestClient(func(_ *http.Request) *http.Response {
+		return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewBufferString(`{"code":"200","ok":true}`))}
+	})
+	AddFeatureFlagToConfig(newEngineAnsweringWith(t, config, client), "test_feature_flag", "testFeatureFlag")
+
+	_, err := config.GetBoolWithError("test_feature_flag")
+	require.Error(t, err)
 
 	status = http.StatusOK
-	value, err = config.GetBoolWithError(testConfigKey)
+	enabled, err := config.GetBoolWithError("test_feature_flag")
+
 	assert.NoError(t, err)
-	assert.True(t, value, "the failed lookup must not have been cached as false")
-	assert.Equal(t, 2, requests)
+	assert.True(t, enabled)
 }

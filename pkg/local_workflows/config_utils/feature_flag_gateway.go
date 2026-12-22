@@ -195,9 +195,7 @@ func AddFeatureFlagsToConfig(
 
 			orgID := c.GetString(configuration.ORGANIZATION)
 			value, err := registry.resolve(c, engine, orgID, flagName)
-			if err != nil {
-				engine.GetLogger().Warn().Err(err).Msgf("Failed to look up feature flag %s, its state is unknown", flagName)
-			}
+			logUnknownFeatureFlag(engine, flagName, err)
 			return value, err
 		}
 		config.AddDefaultValue(configKey, callback)

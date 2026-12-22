@@ -235,6 +235,27 @@ func Test_AddFeatureFlagGatewayToConfig(t *testing.T) {
 	assert.Equal(t, []string{testAPIEndpoint}, requestedAPIs)
 }
 
+func Test_AddFeatureFlagsToConfig_FailedLookupIsUnknownAndNotCachedAsOff(t *testing.T) {
+	stub := stubFlagGateway(t)
+	lookupFailure := errors.New("gateway unavailable")
+	succeedingEvaluateFlags := evaluateFlags
+	evaluateFlags = func(config configuration.Configuration, engine workflow.Engine, flags []string, org uuid.UUID) (*v20241015.ListFeatureFlagsResponse, error) {
+		return nil, lookupFailure
+	}
+	config := newFlagTestConfig()
+	AddFeatureFlagsToConfig(newFlagTestEngine(t, config), map[string]string{"my_key": "my-flag"})
+
+	_, err := config.GetBoolWithError("my_key")
+	require.ErrorIs(t, err, lookupFailure)
+
+	evaluateFlags = succeedingEvaluateFlags
+	enabled, err := config.GetBoolWithError("my_key")
+
+	assert.NoError(t, err)
+	assert.True(t, enabled)
+	assert.Len(t, stub.recordedBatches(), 1)
+}
+
 func Test_AddFeatureFlagsToConfig_ConcurrentRegistrationAndBatching(t *testing.T) {
 	flagCount := 50
 
