@@ -8,12 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang/mock/gomock"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/snyk/go-application-framework/internal/api/contract"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	testutils "github.com/snyk/go-application-framework/pkg/local_workflows/test_utils"
+	"github.com/snyk/go-application-framework/pkg/mocks"
 	"github.com/snyk/go-application-framework/pkg/workflow"
 )
 
@@ -68,10 +71,23 @@ func Test_AddFeatureFlagToConfig_UsesClonedConfigOrgAPIURLAndNetworkAccess(t *te
 		}
 	})
 
+	ctrl := gomock.NewController(t)
+	mockEngine := mocks.NewMockEngine(ctrl)
+	mockNetworkAccess := mocks.NewMockNetworkAccess(ctrl)
+	logger := zerolog.Logger{}
+
 	config := configuration.NewInMemory()
 	config.Set(configuration.API_URL, globalAPIEndpoint)
 	config.Set(configuration.ORGANIZATION, globalOrg)
-	mockEngine := newFlagTestEngine(t, config, httpClient)
+
+	mockEngine.EXPECT().GetConfiguration().Return(config).AnyTimes()
+	mockEngine.EXPECT().GetLogger().Return(&logger).AnyTimes()
+	mockEngine.EXPECT().GetNetworkAccess().Return(mockNetworkAccess).AnyTimes()
+	mockNetworkAccess.EXPECT().GetConfiguration().Return(config).AnyTimes()
+	mockNetworkAccess.EXPECT().GetConfiguration().Return(config).AnyTimes()
+	mockNetworkAccess.EXPECT().GetHttpClient().Return(httpClient).AnyTimes()
+	mockNetworkAccess.EXPECT().Clone().Return(mockNetworkAccess).AnyTimes()
+	mockNetworkAccess.EXPECT().SetConfiguration(gomock.Any()).AnyTimes()
 
 	AddFeatureFlagToConfig(mockEngine, testConfigKey, testFeatureFlagName)
 	assert.Len(t, requestedOrgs, 0, "Not expecting any requests before the first fetch")
