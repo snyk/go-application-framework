@@ -67,7 +67,7 @@ func (r *systemReader) read(path, baseDir string) (map[string]any, error) {
 		return map[string]any{}, nil
 	}
 	var doc map[string]any
-	if json.Unmarshal(content, &doc) != nil {
+	if json.Unmarshal(content, &doc) != nil || doc == nil {
 		return nil, errSystemFileNotJSON
 	}
 	return doc, nil
