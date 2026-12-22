@@ -12,6 +12,8 @@ import (
 	"syscall"
 )
 
+type platformReaderConfig struct{}
+
 // readTrustedFile reads path only if ownerUID owns it and every directory up to trustRoot, and none of them is
 // writable by group or others. A symlink is rejected at path and at any directory within baseDir. A symlink above
 // baseDir is followed: the parent of baseDir is resolved, and every directory from the resolved path up to trustRoot

@@ -38,7 +38,7 @@ var (
 // written under the rules it is read under.
 func OpenSystemWriteStorage(ctx context.Context, baseDir, profileName, group string, trustOpts ...SystemReaderOption) (*SystemWriteStorage, error) {
 	trust := newSystemReader(nil, trustOpts...)
-	if err := checkSystemWritePlatform(trust.ownerUID); err != nil {
+	if err := trust.platform.checkWritePlatform(trust); err != nil {
 		return nil, err
 	}
 	path, err := SystemFilePath(baseDir, profileName)
@@ -66,10 +66,10 @@ func OpenSystemWriteStorage(ctx context.Context, baseDir, profileName, group str
 		fileOpts = append(fileOpts, configuration.WithFileGroup(gid))
 	}
 
-	if err = checkSystemWriteDirs(baseDir, dirs, trust.ownerUID, trust.trustRoot); err != nil {
+	if err = checkSystemWriteDirs(baseDir, dirs, trust); err != nil {
 		return nil, fmt.Errorf("system configuration path is not trusted: %w", err)
 	}
-	created, err := ensureSystemDirs(dirs)
+	created, err := ensureSystemDirs(dirs, trust)
 	if err != nil {
 		return nil, fmt.Errorf("system configuration directory cannot be created: %w", err)
 	}
@@ -80,27 +80,33 @@ func OpenSystemWriteStorage(ctx context.Context, baseDir, profileName, group str
 		}
 	}()
 
-	if err = checkSystemWriteTarget(path, baseDir, trust.ownerUID, trust.trustRoot); err != nil {
+	if err = checkSystemWriteTarget(path, baseDir, trust); err != nil {
 		return nil, fmt.Errorf("system configuration path is not trusted: %w", err)
 	}
 	// Probe with a temp file and lock check instead of CheckStorage so preflight never leaves an
 	// empty snyk.json or widens an existing 0640 file's permissions if enrolment fails.
-	if err = probeSystemWrite(targetDir, mode, gid, group); err != nil {
+	if err = probeSystemWrite(targetDir, mode, gid, group, trust); err != nil {
 		return nil, err
 	}
 
 	file := configuration.NewJsonStorage(path, fileOpts...)
-	previous, err := checkLockedSystemFile(ctx, file, path)
+	previous, err := checkLockedSystemFile(ctx, file, path, trust)
 	if err != nil {
 		return nil, err
 	}
 	rollback = false
-	return &SystemWriteStorage{file: file, previous: previous}, nil
+	return &SystemWriteStorage{file: file, path: path, baseDir: baseDir, trust: trust, previous: previous}, nil
 }
 
 // checkLockedSystemFile parses path while holding the storage lock so preflight validates both lock
 // acquisition and file contents without racing a writer. It returns the stored machine credential value.
-func checkLockedSystemFile(ctx context.Context, file configuration.Storage, path string) (any, error) {
+func checkLockedSystemFile(ctx context.Context, file configuration.Storage, path string, trust *systemReader) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, lockError(err)
+	}
+	if err := ensureSystemLockFile(path+".lock", trust); err != nil {
+		return nil, err
+	}
 	lockCtx, cancel := context.WithTimeout(ctx, systemStorageLockTimeout)
 	defer cancel()
 	if err := file.Lock(lockCtx, systemStorageLockRetryWait); err != nil {
@@ -148,6 +154,9 @@ func checkSystemFileJSON(path string) (any, error) {
 // SystemWriteStorage is the system scope file of one profile, opened for enrolment by OpenSystemWriteStorage.
 type SystemWriteStorage struct {
 	file     *configuration.JsonStorage
+	path     string
+	baseDir  string
+	trust    *systemReader
 	previous any
 }
 
@@ -176,12 +185,38 @@ func SaveSystem(ctx context.Context, storage *SystemWriteStorage, credential Cre
 	if err != nil {
 		return err
 	}
+	if err = checkSystemWriteTarget(storage.path, storage.baseDir, storage.trust); err != nil {
+		return fmt.Errorf("system configuration path is not trusted: %w", err)
+	}
+	if err = ensureSystemLockFile(storage.path+".lock", storage.trust); err != nil {
+		return err
+	}
 	if err = storage.file.Lock(ctx, systemStorageLockRetryWait); err != nil {
 		return lockError(err)
 	}
 	defer func() { _ = storage.file.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
-	if err = storage.file.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value); err != nil {
+	if err = checkSystemWriteTarget(storage.path, storage.baseDir, storage.trust); err != nil {
+		return fmt.Errorf("system configuration path is not trusted: %w", err)
+	}
+	_, statErr := os.Lstat(storage.path)
+	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		return fmt.Errorf("system configuration path cannot be inspected: %w", statErr)
+	}
+	existed := statErr == nil
+	if err = setSystemCredential(ctx, storage.file, value); err != nil {
 		return fmt.Errorf("failed storing machine credential: %w", err)
+	}
+	if err = hardenWrittenSystemFile(storage.path, storage.trust); err != nil {
+		if !existed {
+			_ = os.Remove(storage.path)
+		}
+		return fmt.Errorf("failed storing machine credential: %w", err)
+	}
+	if err = verifyWrittenSystemFile(storage.path, storage.trust); err != nil {
+		if !existed {
+			_ = os.Remove(storage.path)
+		}
+		return fmt.Errorf("system configuration path is not trusted: %w", err)
 	}
 	return nil
 }
@@ -207,13 +242,17 @@ func lookupGroupID(group string) (int, error) {
 	return gid, nil
 }
 
-// ensureSystemDirs creates missing system directories and sets 0755 on newly created ones
-// so a restrictive root umask does not block local users from traversing them.
-func ensureSystemDirs(dirs []string) ([]string, error) {
+// ensureSystemDirs creates missing system directories with platform-appropriate permissions and
+// validates existing directories before creating child directories beneath them.
+func ensureSystemDirs(dirs []string, trust *systemReader) ([]string, error) {
 	var created []string
 	for _, dir := range dirs {
-		err := os.Mkdir(dir, fileperms.FILEPERM_755)
+		err := createSystemDir(dir, trust)
 		if errors.Is(err, os.ErrExist) {
+			if err = checkExistingSystemDir(dir, trust); err != nil {
+				rollbackSystemDirs(created)
+				return nil, err
+			}
 			continue
 		}
 		if err != nil {
@@ -221,12 +260,6 @@ func ensureSystemDirs(dirs []string) ([]string, error) {
 			return nil, err
 		}
 		created = append(created, dir)
-		if runtime.GOOS != "windows" {
-			if err = os.Chmod(dir, fileperms.FILEPERM_755); err != nil {
-				rollbackSystemDirs(created)
-				return nil, err
-			}
-		}
 	}
 	return created, nil
 }
@@ -239,7 +272,7 @@ func rollbackSystemDirs(created []string) {
 	}
 }
 
-func probeSystemWrite(dir string, mode fs.FileMode, gid int, group string) error {
+func probeSystemWrite(dir string, mode fs.FileMode, gid int, group string, trust *systemReader) error {
 	tmp, err := os.CreateTemp(dir, ".snyk-enroll-check-*")
 	if err != nil {
 		return fmt.Errorf("cannot write to system configuration directory %q: %w", dir, err)
@@ -265,6 +298,9 @@ func probeSystemWrite(dir string, mode fs.FileMode, gid int, group string) error
 	}
 	if err = tmp.Chmod(mode); err != nil {
 		return fmt.Errorf("cannot set permissions %#o in %q: %w", mode, dir, err)
+	}
+	if err = verifyProbeFileSecurity(tmp, trust); err != nil {
+		return err
 	}
 	if err = tmp.Close(); err != nil {
 		return fmt.Errorf("cannot close probe file in %q: %w", dir, err)
