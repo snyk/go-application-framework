@@ -272,6 +272,7 @@ func Test_GetStringWithLayer_GivenAKey_WhenRead_ThenItReturnsTheStringAndItsLaye
 		"unset":           {layerValue: ""},
 		"string in layer": {layerValue: "from-layer", want: "from-layer", wantLayer: testLayer},
 		"string from Set": {layerValue: "from-layer", setup: func(c configuration.Configuration) { c.Set(layeredKey, "from-set") }, want: "from-set"},
+		"set, then unset": {layerValue: "", setup: func(c configuration.Configuration) { c.Set(layeredKey, "from-set"); c.Unset(layeredKey) }},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
