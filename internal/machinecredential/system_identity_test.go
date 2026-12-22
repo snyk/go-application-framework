@@ -152,3 +152,17 @@ func TestBoundOrigin_ReadsOnlyTheOrigin(t *testing.T) {
 		})
 	}
 }
+
+func TestSecretTerms_CoverAnUndecodableSystemValue(t *testing.T) {
+	keyPEM := validKeyPEM(t)
+	config := systemConfigWith(t, `{"client_id":"machine-client","private_key_pem":"`+strings.ReplaceAll(keyPEM, "\n", `\n`))
+
+	terms := SecretTerms(config)
+
+	for _, line := range strings.Split(keyPEM, "\n") {
+		if len(line) >= 16 && !strings.HasPrefix(line, "-----") {
+			assert.Contains(t, terms, line)
+		}
+	}
+	assert.NotContains(t, terms, "machine-client")
+}

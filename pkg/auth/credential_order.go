@@ -28,23 +28,28 @@ var userTokenKeys = []string{configuration.AUTHENTICATION_BEARER_TOKEN, configur
 // key can be read and, with caching enabled, is cached until one of its inputs changes.
 func RegisterActiveCredential(config configuration.Configuration) error {
 	var errs []error
-	for _, key := range append([]string{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, configuration.FF_OAUTH_AUTH_FLOW_ENABLED}, userTokenKeys...) {
+	for _, key := range append([]string{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, configuration.FF_OAUTH_AUTH_FLOW_ENABLED}, userTokenKeys...) {
 		errs = append(errs, config.AddKeyDependency(CONFIG_KEY_ACTIVE_CREDENTIAL, key))
 	}
 	config.AddDefaultValue(CONFIG_KEY_ACTIVE_CREDENTIAL, func(c configuration.Configuration, _ any) (any, error) {
-		return string(activeCredential(c)), nil
+		kind, _ := activeCredential(c)
+		return string(kind), nil
 	})
 	return errors.Join(errs...)
 }
 
-// activeCredential decides by presence only, so a broken or expired credential fails instead of handing over.
-func activeCredential(config configuration.Configuration) CredentialKind {
+// activeCredential decides by presence only, so a broken or expired credential fails instead of handing over. Kind and
+// scope come from one read of the machine credential.
+func activeCredential(config configuration.Configuration) (CredentialKind, credentialScope) {
 	// the CLI turns the flag off for SNYK_TOKEN and SNYK_OAUTH_TOKEN, so an env token wins over the machine.
 	// the machine wins a tie with a user token. Login and enrolment replace each other, so both are stored only
 	// during a login, after a cleanup that failed, or in a hand-edited file.
 	oauthEnabled := config.GetBool(configuration.FF_OAUTH_AUTH_FLOW_ENABLED)
-	if oauthEnabled && config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE) != "" {
-		return CredentialKindMachine
+	value, machineLayer, err := configuration.GetWithLayer(config, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	stored, isString := value.(string)
+	present := err == nil && isString && stored != ""
+	if oauthEnabled && present && machineLayer != machinecredential.SystemLayer {
+		return CredentialKindMachine, credentialScopeUser
 	}
 	for _, key := range userTokenKeys {
 		// with the OAuth flow off the stored OAuth token is never sent
@@ -52,10 +57,32 @@ func activeCredential(config configuration.Configuration) CredentialKind {
 			continue
 		}
 		if config.GetString(key) != "" {
-			return CredentialKindUser
+			return CredentialKindUser, credentialScopeUser
 		}
 	}
-	return CredentialKindNone
+	// the system scope credential comes last, so a user can sign in with another account and a logout returns to it.
+	// A system file that cannot be read still counts, so that requests fail instead of going out unauthenticated.
+	if oauthEnabled && machineLayer == machinecredential.SystemLayer && (present || err != nil) {
+		return CredentialKindMachine, credentialScopeSystem
+	}
+	return CredentialKindNone, credentialScopeUser
+}
+
+// credentialScope names where the active credential is stored. Only a machine credential can come from the system scope.
+type credentialScope string
+
+const (
+	credentialScopeUser   credentialScope = "user"
+	credentialScopeSystem credentialScope = "system"
+)
+
+// ActiveBoundOrigin returns the origin requests are bound to while the system scope machine credential is active, and ""
+// otherwise. A user scope credential is never bound, even when it stores an origin.
+func ActiveBoundOrigin(config configuration.Configuration) string {
+	if CurrentCredential(config) != CredentialKindMachine {
+		return ""
+	}
+	return machinecredential.BoundOrigin(config)
 }
 
 // ActiveOAuthTokenKey returns the key that holds the OAuth token of the active credential: CONFIG_KEY_MACHINE_TOKEN

@@ -98,6 +98,8 @@ type oAuth2Authenticator struct {
 	assertionProvider ClientAssertionProvider
 	// assertionClientID is the OAuth client id to use with assertionProvider.
 	assertionClientID string
+	// boundOrigin, when set, is the only origin tokens are requested from and sent to.
+	boundOrigin string
 }
 
 func OpenBrowser(authUrl string) {
@@ -113,6 +115,8 @@ func ShutdownServer(server *http.Server) {
 	_ = server.Shutdown(context.Background())
 }
 
+const oauthTokenPath = "/oauth2/token"
+
 func getRedirectUri(port int) string {
 	callback := fmt.Sprintf("http://%s:%d%s", CALLBACK_HOSTNAME, port, CALLBACK_PATH)
 	return callback
@@ -121,7 +125,7 @@ func getRedirectUri(port int) string {
 func getOAuthConfiguration(config configuration.Configuration) *oauth2.Config {
 	apiUrl := config.GetString(configuration.API_URL)
 	appUrl := config.GetString(configuration.WEB_APP_URL)
-	tokenUrl := apiUrl + "/oauth2/token"
+	tokenUrl := apiUrl + oauthTokenPath
 	authUrl := appUrl + "/oauth2/authorize"
 
 	conf := &oauth2.Config{
@@ -148,6 +152,9 @@ func (o *oAuth2Authenticator) getOAuthConfiguration() *oauth2.Config {
 	if o.assertionProvider != nil {
 		conf.ClientID = o.assertionClientID
 		conf.ClientSecret = ""
+	}
+	if o.boundOrigin != "" {
+		conf.Endpoint.TokenURL = o.boundOrigin + oauthTokenPath
 	}
 	return conf
 }
@@ -307,7 +314,7 @@ func NewOAuth2AuthenticatorWithOpts(config configuration.Configuration, opts ...
 		o.tokenKey = CONFIG_KEY_MACHINE_TOKEN
 	}
 	//nolint:errcheck // breaking api change needed to fix this
-	o.token, _ = GetOAuthTokenFromKey(config, o.tokenKey)
+	o.token, _ = o.loadToken()
 	config.PersistInStorage(o.tokenKey)
 
 	o.oauthConfig = o.getOAuthConfiguration()
@@ -352,6 +359,9 @@ func (o *oAuth2Authenticator) Authenticate() error {
 }
 
 func (o *oAuth2Authenticator) CancelableAuthenticate(ctx context.Context) error {
+	if err := o.checkEndpointBinding(); err != nil {
+		return err
+	}
 	var err error
 
 	globalRefreshMutex.Lock()
@@ -595,6 +605,12 @@ func (o *oAuth2Authenticator) modifyTokenUrl(responseInstance string) error {
 }
 
 func (o *oAuth2Authenticator) AddAuthenticationHeader(request *http.Request) error {
+	if err := o.checkEndpointBinding(); err != nil {
+		return err
+	}
+	if err := o.checkRequestHost(request); err != nil {
+		return err
+	}
 	err := o.addAuthenticationHeader(request)
 	if err != nil && o.assertionProvider != nil {
 		return o.machineAuthenticationError(err)
@@ -661,7 +677,7 @@ func (o *oAuth2Authenticator) addAuthenticationHeader(request *http.Request) err
 		}
 
 		// check if the token in the config is invalid as well
-		token, err := GetOAuthTokenFromKey(o.config, o.tokenKey)
+		token, err := o.loadToken()
 		if err != nil {
 			return err
 		}
@@ -724,7 +740,7 @@ func (o *oAuth2Authenticator) syncTokenRefresh(ctx context.Context) (func(), err
 		if err = storage.Refresh(o.config, o.tokenKey); err != nil && !(o.assertionProvider != nil && errors.Is(err, fs.ErrNotExist)) {
 			return cleanup, err
 		}
-		o.token, err = GetOAuthTokenFromKey(o.config, o.tokenKey)
+		o.token, err = o.loadToken()
 		if err != nil {
 			return cleanup, err
 		}

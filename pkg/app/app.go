@@ -186,6 +186,9 @@ func lookupTenantId(engine workflow.Engine, c configuration.Configuration, apiCl
 
 	// only a machine can read its own record
 	if auth.CredentialKind(c.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL)) == auth.CredentialKindMachine {
+		if origin := auth.ActiveBoundOrigin(c); origin != "" {
+			apiClient = apiClientFactory(origin, client)
+		}
 		return apiClient.GetMachineTenantId(context.Background())
 	}
 
@@ -204,13 +207,17 @@ func defaultFuncApiUrl(globalConfig configuration.Configuration, logger *zerolog
 	if err != nil {
 		logger.Print("Failed to add dependency for API_URL:", err)
 	}
-	for _, key := range []string{auth.CONFIG_KEY_OAUTH_TOKEN, auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_ACTIVE_CREDENTIAL} {
+	for _, key := range []string{auth.CONFIG_KEY_OAUTH_TOKEN, auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_ACTIVE_CREDENTIAL, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE} {
 		if err = globalConfig.AddKeyDependency(configuration.API_URL, key); err != nil {
 			logger.Print("Failed to add dependency for API_URL:", err)
 		}
 	}
 
 	callback := func(config configuration.Configuration, existingValue interface{}) (interface{}, error) {
+		if origin := auth.ActiveBoundOrigin(config); origin != "" {
+			return origin, nil
+		}
+
 		urlString := constants.SNYK_DEFAULT_API_URL
 		authToken := config.GetString(configuration.AUTHENTICATION_TOKEN)
 
