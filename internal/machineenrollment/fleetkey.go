@@ -120,12 +120,9 @@ func fleetKeyBlock(data []byte) (*pem.Block, error) {
 }
 
 // fleetKeyAuthorization returns the authorization of a fleet key enrollment: the identifiers of the
-// machine, signed by the fleet key and bound to clientKey, the key the machine enrolls with.
-func fleetKeyAuthorization(fleetKey *ecdsa.PrivateKey, clientKey crypto.Signer, audience string, identifiers []Identifier, now time.Time) (string, error) {
-	kid, err := thumbprint(&fleetKey.PublicKey)
-	if err != nil {
-		return "", err
-	}
+// machine, signed by the fleet key whose thumbprint is kid and bound to clientKey, the key the machine
+// enrolls with.
+func fleetKeyAuthorization(fleetKey *ecdsa.PrivateKey, kid string, clientKey crypto.Signer, audience string, identifiers []Identifier, now time.Time) (string, error) {
 	jkt, err := thumbprint(clientKey.Public())
 	if err != nil {
 		return "", err

@@ -75,13 +75,14 @@ func TestFleetKeyAuthorizationClaims(t *testing.T) {
 	require.NoError(t, err)
 	now := time.Now()
 
-	token, err := fleetKeyAuthorization(fleetKey, clientKey, "https://api.example.com/hidden/machines/enrollments",
+	kid, err := thumbprint(&fleetKey.PublicKey)
+	require.NoError(t, err)
+
+	token, err := fleetKeyAuthorization(fleetKey, kid, clientKey, "https://api.example.com/hidden/machines/enrollments",
 		[]Identifier{{Type: "serial_number", Value: "C02XK1JHJG5J"}}, now)
 	require.NoError(t, err)
 
 	header, claims, _, _ := splitJWT(t, token)
-	kid, err := thumbprint(&fleetKey.PublicKey)
-	require.NoError(t, err)
 	jkt, err := thumbprint(&clientKey.PublicKey)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]any{"alg": "ES256", "typ": "fleet-key-authorization+jwt", "kid": kid}, header)

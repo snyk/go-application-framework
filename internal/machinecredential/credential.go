@@ -56,12 +56,15 @@ type Credential struct {
 	Key      crypto.Signer
 	// Origin is the API origin the credential is bound to, or "" when it is not bound.
 	Origin string
+	// FleetKeyID is the RFC 7638 thumbprint of the fleet key the machine enrolled with, or "" when it enrolled otherwise.
+	FleetKeyID string
 }
 
 type storedCredential struct {
 	ClientID      string `json:"client_id"`
 	PrivateKeyPEM string `json:"private_key_pem"`
 	Origin        string `json:"origin,omitempty"`
+	FleetKeyID    string `json:"fleet_key_id,omitempty"`
 }
 
 // Save persists credential as a single configuration value, then updates the in-memory view.
@@ -110,6 +113,7 @@ func encode(credential Credential) (string, error) {
 		ClientID:      credential.ClientID,
 		PrivateKeyPEM: string(keyPEM),
 		Origin:        origin,
+		FleetKeyID:    credential.FleetKeyID,
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed encoding machine credential: %w", err)
@@ -165,7 +169,7 @@ func decode(value string, requireOrigin bool) (Credential, error) {
 			return Credential{}, fmt.Errorf("machine credential has invalid origin: %w", err)
 		}
 	}
-	return Credential{ClientID: stored.ClientID, Key: key, Origin: origin}, nil
+	return Credential{ClientID: stored.ClientID, Key: key, Origin: origin, FleetKeyID: stored.FleetKeyID}, nil
 }
 
 // Identity is a loaded credential that signs client assertions without exposing its key.
@@ -312,4 +316,18 @@ func Clear(ctx context.Context, config configuration.Configuration) error {
 		return fmt.Errorf("failed removing the machine credential: %w", err)
 	}
 	return nil
+}
+
+// FleetKeyID returns the fleet key id of the stored credential, or "" when there is none. It reads only that field, so a
+// credential whose key cannot be parsed still reports it. It returns the error of a stored value that cannot be read.
+func FleetKeyID(config configuration.Configuration) (string, error) {
+	value, err := config.GetStringWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	if err != nil {
+		return "", err
+	}
+	var stored storedCredential
+	if json.Unmarshal([]byte(value), &stored) != nil {
+		return "", nil //nolint:nilerr // a malformed value holds no fleet key id
+	}
+	return stored.FleetKeyID, nil
 }

@@ -79,6 +79,7 @@ type Server struct {
 	credentialHeaders []string
 	bearerTokens      []string
 	enrollAttempts    int
+	fleetKeyIDs       []string
 	machines          []*machine
 	deviceTokens      map[string]*deviceToken
 	fleetKeys         map[string]fleetKey // by thumbprint
@@ -326,6 +327,13 @@ func (s *Server) EnrollmentRequests() int {
 	return s.enrollAttempts
 }
 
+// FleetKeyIDs returns the kid of every fleet key authorization whose signature verified, in order.
+func (s *Server) FleetKeyIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.fleetKeyIDs)
+}
+
 func (s *Server) machineByID(id string) *machine {
 	for _, m := range s.machines {
 		if m.id == id {
@@ -456,6 +464,7 @@ func (s *Server) authorizeFleetKey(w http.ResponseWriter, authorization, audienc
 		s.writeError(w, http.StatusUnauthorized, "", "The fleet key is not valid.")
 		return nil, false
 	}
+	s.fleetKeyIDs = append(s.fleetKeyIDs, fmt.Sprint(header["kid"]))
 
 	identifiers, err := checkFleetClaims(claims, audience, clientJKT)
 	if err != nil {

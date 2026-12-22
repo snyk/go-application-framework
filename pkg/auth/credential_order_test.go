@@ -172,8 +172,9 @@ func systemDocument(t *testing.T, value string) string {
 	return string(doc)
 }
 
-// attachSystemFile turns the system scope on and registers its reader on config as the engine does, over a file the test user owns.
-func attachSystemFile(t *testing.T, config configuration.Configuration, file *systemFile) {
+// attachSystemFile turns the system scope on and registers its reader on config as the engine does, over a file the test
+// user owns. It returns the path of the file.
+func attachSystemFile(t *testing.T, config configuration.Configuration, file *systemFile) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the system scope is off on Windows")
@@ -182,8 +183,8 @@ func attachSystemFile(t *testing.T, config configuration.Configuration, file *sy
 	require.NoError(t, os.Chmod(root, 0o755))
 	baseDir := filepath.Join(root, "snyk")
 	require.NoError(t, os.MkdirAll(baseDir, 0o755))
+	path := filepath.Join(baseDir, "snyk.json")
 	if file != nil {
-		path := filepath.Join(baseDir, "snyk.json")
 		require.NoError(t, os.WriteFile(path, []byte(file.content), 0o644))
 		require.NoError(t, os.Chmod(path, 0o644))
 	}
@@ -191,6 +192,7 @@ func attachSystemFile(t *testing.T, config configuration.Configuration, file *sy
 		machinecredential.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
 		machinecredential.WithTrustRoot(root))
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
+	return path
 }
 
 // unsignedToken returns an access token whose claims the client reads, as the fake API mints them.
