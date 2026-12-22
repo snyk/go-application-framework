@@ -59,6 +59,11 @@ func checkDirectories(dir, baseDir string, ownerUID uint32, trustRoot string) er
 		}
 		dir = filepath.Dir(dir)
 	}
+	return checkParentDirectories(baseDir, ownerUID, trustRoot)
+}
+
+// checkParentDirectories resolves the parent of baseDir and checks every directory from it up to trustRoot.
+func checkParentDirectories(baseDir string, ownerUID uint32, trustRoot string) error {
 	dir, err := filepath.EvalSymlinks(filepath.Dir(baseDir))
 	if err != nil {
 		return err
@@ -92,15 +97,22 @@ func checkDirectory(dir string, ownerUID uint32) error {
 }
 
 func checkOwnerAndMode(path string, info fs.FileInfo, ownerUID uint32) error {
+	if err := checkOwner(path, info, ownerUID); err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s is writable by group or others", path)
+	}
+	return nil
+}
+
+func checkOwner(path string, info fs.FileInfo, ownerUID uint32) error {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return fmt.Errorf("the owner of %s cannot be determined", path)
 	}
 	if stat.Uid != ownerUID {
 		return fmt.Errorf("%s is owned by uid %d, not %d", path, stat.Uid, ownerUID)
-	}
-	if info.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("%s is writable by group or others", path)
 	}
 	return nil
 }
