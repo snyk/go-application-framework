@@ -102,6 +102,14 @@ func TestSystemReader(t *testing.T) {
 			arrange: func(t *testing.T, f *systemFixture) { t.Helper(); f.write(t, `{"half":`) },
 			wantErr: errSystemFileNotJSON,
 		},
+		"a null document is an error": {
+			arrange: func(t *testing.T, f *systemFixture) { t.Helper(); f.write(t, "null") },
+			wantErr: errSystemFileNotJSON,
+		},
+		"an array document is an error": {
+			arrange: func(t *testing.T, f *systemFixture) { t.Helper(); f.write(t, "[]") },
+			wantErr: errSystemFileNotJSON,
+		},
 		"owned by someone else": {
 			arrange: func(t *testing.T, f *systemFixture) {
 				t.Helper()
