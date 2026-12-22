@@ -169,6 +169,22 @@ func Test_GetFeatureFlag_NonOKStatusReturnsError(t *testing.T) {
 	}
 }
 
+func Test_GetFeatureFlag_ForbiddenStatusIsDisabledNotError(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, err := w.Write([]byte(`{"code":"403","ok":false}`))
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+	client := api.NewApi(server.URL, http.DefaultClient)
+
+	actual, err := client.GetFeatureFlag(t.Context(), "myFlag", "myOrg")
+
+	assert.NoError(t, err)
+	assert.False(t, actual)
+}
+
 func newMockOrgSlugResponse(t *testing.T) contract.GetOrganizationResponse {
 	t.Helper()
 	slugJson := `
