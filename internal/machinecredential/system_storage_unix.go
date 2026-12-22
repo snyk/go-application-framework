@@ -28,6 +28,9 @@ func checkSystemWritePlatform(ownerUID uint32) error {
 // checkSystemWriteDirs runs before any directory is created. The parent of baseDir must exist; dirs, from baseDir
 // down, may be missing, and each one that exists must pass the same checks.
 func checkSystemWriteDirs(baseDir string, dirs []string, ownerUID uint32, trustRoot string) error {
+	if err := checkUnresolvedParents(baseDir, ownerUID, trustRoot); err != nil {
+		return err
+	}
 	if err := checkParentDirectories(baseDir, ownerUID, trustRoot); err != nil {
 		return err
 	}
@@ -41,6 +44,29 @@ func checkSystemWriteDirs(baseDir string, dirs []string, ownerUID uint32, trustR
 		}
 	}
 	return nil
+}
+
+// checkUnresolvedParents checks the parents of baseDir as written, up to trustRoot, because the resolved walk never
+// sees the directory that holds a symlink. A symlink passes when ownerUID owns it; the resolved walk checks its target.
+func checkUnresolvedParents(baseDir string, ownerUID uint32, trustRoot string) error {
+	trustRoot = filepath.Clean(trustRoot)
+	for dir := filepath.Dir(baseDir); ; dir = filepath.Dir(dir) {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			err = checkOwner(dir, info, ownerUID)
+		} else {
+			err = checkOwnerAndMode(dir, info, ownerUID)
+		}
+		if err != nil {
+			return err
+		}
+		if dir == trustRoot || filepath.Dir(dir) == dir {
+			return nil
+		}
+	}
 }
 
 // checkSystemWriteTarget runs once the directories exist. While every directory up to trustRoot is

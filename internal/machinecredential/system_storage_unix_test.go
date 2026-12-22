@@ -220,6 +220,24 @@ func TestOpenSystemWriteStorage_UnixChecksTrustBeforeCreating(t *testing.T) {
 		assert.NoDirExists(t, baseDir)
 	})
 
+	t.Run("given a symlink in a group writable directory above the base dir, when opening, then it is refused and nothing is created at the target", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, "target")
+		require.NoError(t, os.Mkdir(target, 0o755))
+		holder := filepath.Join(root, "holder")
+		require.NoError(t, os.Mkdir(holder, 0o775))
+		require.NoError(t, os.Chmod(holder, 0o775))
+		link := filepath.Join(holder, "link")
+		require.NoError(t, os.Symlink(target, link))
+		baseDir := filepath.Join(link, "snyk-system")
+
+		assertUntouched(t, target, func() error {
+			_, err := machinecredential.OpenSystemWriteStorage(t.Context(), baseDir, "", "", testWriteOpts(root)...)
+			return err
+		})
+		assert.NoDirExists(t, filepath.Join(target, "snyk-system"))
+	})
+
 	t.Run("given a group writable base dir, when opening a named profile, then it is refused and nothing is created", func(t *testing.T) {
 		root := t.TempDir()
 		baseDir := filepath.Join(root, "snyk-system")
