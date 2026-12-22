@@ -117,9 +117,26 @@ func encode(credential Credential) (string, error) {
 	return string(value), nil
 }
 
-// Load reads the stored credential, or returns ErrNotEnrolled when there is none.
+// Load reads the stored credential, or returns ErrNotEnrolled when no scope holds one. A credential from SystemLayer
+// must name its origin. An unreadable or invalid system scope file returns an error that names the file without
+// repeating its content.
 func Load(config configuration.Configuration) (Credential, error) {
-	return decode(config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE), false)
+	credential, _, err := load(config)
+	return credential, err
+}
+
+// load reads and decodes the stored credential and reports whether it came from SystemLayer, both from one read.
+func load(config configuration.Configuration) (Credential, bool, error) {
+	value, layer, err := configuration.GetStringWithLayer(config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	system := layer == SystemLayer
+	var credential Credential
+	if err == nil {
+		credential, err = decode(value, system)
+	}
+	if system && err != nil && !errors.Is(err, ErrNotEnrolled) {
+		err = fmt.Errorf("the system scope machine credential in %s cannot be used: %w", systemFileOf(config), err)
+	}
+	return credential, system, err
 }
 
 func decode(value string, requireOrigin bool) (Credential, error) {
@@ -164,15 +181,8 @@ type Identity struct {
 // LoadIdentity reads the stored credential as an Identity, or returns ErrNotEnrolled when there is none. A credential
 // from SystemLayer must name its origin, and its error names the file without repeating its content.
 func LoadIdentity(config configuration.Configuration) (Identity, error) {
-	value, system, err := readStored(config)
-	var credential Credential
-	if err == nil {
-		credential, err = decode(value, system)
-	}
-	switch {
-	case system && err != nil && !errors.Is(err, ErrNotEnrolled):
-		return Identity{}, fmt.Errorf("the system scope machine credential in %s cannot be used: %w", systemFileOf(config), err)
-	case err != nil:
+	credential, system, err := load(config)
+	if err != nil {
 		return Identity{}, err
 	}
 	identity := credential.Identity()
@@ -190,12 +200,12 @@ func (c Credential) Identity() Identity {
 // without validating them, so it also covers a credential Load rejects, and the system scope value
 // even when it is not JSON.
 func SecretTerms(config configuration.Configuration) []string {
-	value, system, err := readStored(config)
+	value, layer, err := configuration.GetStringWithLayer(config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 	if err != nil {
 		return nil
 	}
 	var terms []string
-	if system {
+	if layer == SystemLayer {
 		terms = systemSecretTerms(value)
 	}
 	var stored storedCredential

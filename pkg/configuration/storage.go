@@ -137,14 +137,28 @@ func withExactNumbers() JsonOption {
 	return func(s *JsonStorage) { s.exactNumbers = true }
 }
 
-// WithFileMode sets the mode Set gives the file and Refresh keeps it within. It is 0600 by default.
+// WithFileMode sets the mode Set gives the file and Refresh keeps it within. It is 0600 by default. A mode without owner
+// read/write, or with group/other write, execute, or non-permission bits, makes Set and Refresh fail.
 func WithFileMode(mode fs.FileMode) JsonOption {
-	return func(s *JsonStorage) { s.fileMode = mode.Perm() }
+	return func(s *JsonStorage) {
+		if err := validateFileOptions(&mode, nil); err != nil {
+			s.optionErr = errors.Join(s.optionErr, err)
+			return
+		}
+		s.fileMode = mode.Perm()
+	}
 }
 
-// WithFileGroup makes Set give the file the group gid. It has no effect on Windows.
+// WithFileGroup makes Set give the file the group gid. It has no effect on Windows. A gid outside [0, math.MaxUint32)
+// makes Set and Refresh fail on all platforms.
 func WithFileGroup(gid int) JsonOption {
-	return func(s *JsonStorage) { s.group = gid }
+	return func(s *JsonStorage) {
+		if err := validateFileOptions(nil, &gid); err != nil {
+			s.optionErr = errors.Join(s.optionErr, err)
+			return
+		}
+		s.group = gid
+	}
 }
 
 // fileMutexes holds one mutex per absolute, cleaned file path. Set reads and rewrites the whole file, so the writes of all
@@ -188,6 +202,8 @@ type JsonStorage struct {
 	fileMode fs.FileMode
 	// group is the group ID Set gives the file, or -1 to keep the group.
 	group int
+	// optionErr is the error of an invalid WithFileMode or WithFileGroup.
+	optionErr error
 
 	fileInterProcessLock *flock.Flock
 	// fileInProcessLock is a semaphore rather than a sync.Mutex so Lock can give up when ctx is done.
@@ -239,6 +255,9 @@ func (s *JsonStorage) getNonEnvVarKey(key string) string {
 }
 
 func (s *JsonStorage) Set(key string, value any) error {
+	if s.optionErr != nil {
+		return s.optionErr
+	}
 	mu := fileMutex(s.path)
 	mu.Lock()
 	defer mu.Unlock()
@@ -438,6 +457,9 @@ func overwriteConfigFile(path string, contents []byte, mode fs.FileMode, gid int
 }
 
 func (s *JsonStorage) Refresh(config Configuration, key string) error {
+	if s.optionErr != nil {
+		return s.optionErr
+	}
 	s.ensureFilePermissions()
 	contents, err := os.ReadFile(s.path)
 	if err != nil {
