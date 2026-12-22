@@ -22,10 +22,18 @@ func AddFeatureFlagToConfig(engine workflow.Engine, configKey string, featureFla
 		}
 
 		httpClient := workflow.CreateNetworkAccessFromEngine(engine, c).GetHttpClient()
-		return GetFeatureFlagValue(featureFlagName, c, httpClient)
+		value, err := GetFeatureFlagValue(featureFlagName, c, httpClient)
+		logUnknownFeatureFlag(engine, featureFlagName, err)
+		return value, err
 	}
 
 	config.AddDefaultValue(configKey, callback)
+}
+
+func logUnknownFeatureFlag(engine workflow.Engine, featureFlagName string, lookupErr error) {
+	if lookupErr != nil {
+		engine.GetLogger().Warn().Err(lookupErr).Msgf("Feature flag %s is unknown because its lookup failed", featureFlagName)
+	}
 }
 
 func GetFeatureFlagValue(featureFlagName string, config configuration.Configuration, httpClient *http.Client) (bool, error) {

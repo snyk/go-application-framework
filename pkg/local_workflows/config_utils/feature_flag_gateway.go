@@ -194,7 +194,9 @@ func AddFeatureFlagsToConfig(
 			}
 
 			orgID := c.GetString(configuration.ORGANIZATION)
-			return registry.resolve(c, engine, orgID, flagName)
+			value, err := registry.resolve(c, engine, orgID, flagName)
+			logUnknownFeatureFlag(engine, flagName, err)
+			return value, err
 		}
 		config.AddDefaultValue(configKey, callback)
 	}
