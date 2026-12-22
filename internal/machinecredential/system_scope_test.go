@@ -44,9 +44,9 @@ func writeSystemFile(t *testing.T, baseDir, profileName, value string) {
 	require.NoError(t, os.WriteFile(path, []byte(`{"`+CONFIG_KEY_MACHINE_IDENTITY_STORAGE+`":`+quoteJSON(value)+`}`), 0o644))
 }
 
-func newSystemScopeConfig(t *testing.T, baseDir string, reads *atomic.Int32, opts ...configuration.Opts) configuration.Configuration {
+func newSystemScopeConfig(t *testing.T, baseDir string, reads *atomic.Int32) configuration.Configuration {
 	t.Helper()
-	config := configuration.NewWithOpts(opts...)
+	config := configuration.NewWithOpts()
 	RegisterSystemCredential(config, baseDir, nil, withPlainReads(reads))
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 	return config

@@ -215,6 +215,44 @@ func Test_Layer_GivenACache_WhenRead_ThenTheValueAndTheLayerAreCachedTogetherUnt
 	assert.Empty(t, layer)
 }
 
+func Test_GetStringWithLayer_GivenAKey_WhenRead_ThenItReturnsTheStringAndItsLayer(t *testing.T) {
+	tests := map[string]struct {
+		layerValue any
+		setup      func(c configuration.Configuration)
+		want       string
+		wantLayer  string
+	}{
+		"unset":           {layerValue: ""},
+		"string in layer": {layerValue: "from-layer", want: "from-layer", wantLayer: testLayer},
+		"string from Set": {layerValue: "from-layer", setup: func(c configuration.Configuration) { c.Set(layeredKey, "from-set") }, want: "from-set"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			config := configuration.NewWithOpts()
+			require.NoError(t, configuration.AddLayer(config, testLayer, layerOf(t, tt.layerValue, nil), layeredKey))
+			if tt.setup != nil {
+				tt.setup(config)
+			}
+
+			value, layer, err := configuration.GetStringWithLayer(config, layeredKey)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, value)
+			assert.Equal(t, tt.wantLayer, layer)
+		})
+	}
+}
+
+func Test_GetStringWithLayer_GivenANonStringValue_WhenRead_ThenItReturnsAnError(t *testing.T) {
+	config := configuration.NewWithOpts()
+	config.Set(layeredKey, 42)
+
+	value, _, err := configuration.GetStringWithLayer(config, layeredKey)
+
+	require.Error(t, err)
+	assert.Empty(t, value)
+}
+
 func Test_Layer_GivenAnExistingName_WhenAddedAgain_ThenTheLayerAndItsKeysAreReplacedInPlace(t *testing.T) {
 	config := newLayeredConfig(t, configuration.WithCachingEnabled(configuration.NoCacheExpiration))
 	require.NoError(t, configuration.AddLayer(config, "second", layerOf(t, "from-second", nil), layeredKey, "other_key"))

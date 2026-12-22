@@ -83,6 +83,20 @@ func GetWithLayer(config Configuration, key string) (value any, layer string, er
 	return ev.getWithLayer(key)
 }
 
+// GetStringWithLayer returns the value of GetWithLayer(config, key) as a string, with its layer and error. An unset key
+// returns "" and no error, as GetString does. A value that is not a string returns an error.
+func GetStringWithLayer(config Configuration, key string) (value, layer string, err error) {
+	raw, layer, err := GetWithLayer(config, key)
+	if err != nil || raw == nil {
+		return "", layer, err
+	}
+	value, ok := raw.(string)
+	if !ok {
+		return "", layer, fmt.Errorf("value for key %s is not a string", key)
+	}
+	return value, layer, nil
+}
+
 // WithLayerMapping gives Derive the storage that the result gets for each layer of the base, under the same name and
 // keys. A nil storage drops the layer, and an error fails Derive. Derive calls mapping once per layer, holding no lock.
 // Without this option, Derive copies the layers of the base. Other constructors ignore it.

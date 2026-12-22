@@ -2,6 +2,8 @@ package machinecredential
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -82,6 +84,60 @@ func TestLoadIdentity_ABrokenSystemCredentialNamesTheFileWithoutItsContent(t *te
 			}
 		})
 	}
+}
+
+func systemConfigWithFile(t *testing.T, content string) configuration.Configuration {
+	t.Helper()
+	baseDir := t.TempDir()
+	path, err := SystemFilePath(baseDir, "")
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	var reads atomic.Int32
+	return newSystemScopeConfig(t, baseDir, &reads)
+}
+
+func TestLoad_GivenAnUnusableSystemScopeFile_WhenLoaded_ThenItReturnsAnErrorNamingTheFileWithoutItsContent(t *testing.T) {
+	keyPEM := validKeyPEM(t)
+	for name, config := range map[string]configuration.Configuration{
+		"file not JSON": systemConfigWithFile(t, "secret-material"),
+		"no origin":     systemConfigWith(t, encodeFields(t, map[string]string{"client_id": "c", "private_key_pem": keyPEM})),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load(config)
+
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, ErrNotEnrolled)
+			assert.Contains(t, err.Error(), "snyk.json")
+			assert.NotContains(t, err.Error(), "secret-material")
+		})
+	}
+}
+
+func TestLoadIdentity_GivenASystemScopeFileThatIsNotJSON_WhenLoaded_ThenItReturnsAnErrorNamingTheFile(t *testing.T) {
+	_, err := LoadIdentity(systemConfigWithFile(t, "secret-material"))
+
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrNotEnrolled)
+	assert.Contains(t, err.Error(), "snyk.json")
+	assert.NotContains(t, err.Error(), "secret-material")
+}
+
+func TestLoad_GivenAUserScopeCredentialWithoutAnOrigin_WhenLoaded_ThenItIsAccepted(t *testing.T) {
+	config := systemConfigWith(t, "")
+	config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, encodeFields(t, map[string]string{"client_id": "user-client", "private_key_pem": validKeyPEM(t)}))
+
+	credential, err := Load(config)
+
+	require.NoError(t, err)
+	assert.Equal(t, "user-client", credential.ClientID)
+	assert.Empty(t, credential.Origin)
+}
+
+func TestLoad_GivenNoScopeHoldsACredential_WhenLoaded_ThenItIsNotEnrolled(t *testing.T) {
+	_, err := Load(systemConfigWith(t, ""))
+
+	assert.ErrorIs(t, err, ErrNotEnrolled)
 }
 
 func TestBoundOrigin_ReadsOnlyTheOrigin(t *testing.T) {

@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -162,6 +165,45 @@ func Test_StoredClientCredential_ReturnsTheClientIDAndTheKeyAsPEM(t *testing.T) 
 
 func Test_StoredClientCredential_NoneStored_ReturnsErrNoStoredClientCredential(t *testing.T) {
 	_, _, err := StoredClientCredential(configuration.NewWithOpts())
+
+	assert.ErrorIs(t, err, ErrNoStoredClientCredential)
+}
+
+func newSystemScopeConfigWithFile(t *testing.T, content string) configuration.Configuration {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the system scope file is read only on Unix")
+	}
+	root := t.TempDir()
+	require.NoError(t, os.Chmod(root, 0o755))
+	baseDir := filepath.Join(root, "snyk")
+	path, err := machinecredential.SystemFilePath(baseDir, "")
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	require.NoError(t, os.Chmod(path, 0o644))
+	config := configuration.NewWithOpts()
+	machinecredential.RegisterSystemCredential(config, baseDir, nil,
+		machinecredential.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
+		machinecredential.WithTrustRoot(root))
+	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
+	return config
+}
+
+func Test_StoredClientCredential_GivenASystemScopeFileThatIsNotJSON_WhenRead_ThenItReturnsAnErrorThatIsNotErrNoStoredClientCredential(t *testing.T) {
+	config := newSystemScopeConfigWithFile(t, "secret-material")
+
+	_, _, err := StoredClientCredential(config)
+
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrNoStoredClientCredential)
+	assert.NotContains(t, err.Error(), "secret-material")
+}
+
+func Test_StoredClientCredential_GivenAnEmptySystemScopeFile_WhenRead_ThenItReturnsErrNoStoredClientCredential(t *testing.T) {
+	config := newSystemScopeConfigWithFile(t, "")
+
+	_, _, err := StoredClientCredential(config)
 
 	assert.ErrorIs(t, err, ErrNoStoredClientCredential)
 }
