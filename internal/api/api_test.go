@@ -142,6 +142,33 @@ func Test_GetFeatureFlag_true(t *testing.T) {
 	assert.True(t, actual)
 }
 
+func Test_GetFeatureFlag_NonOKStatusReturnsError(t *testing.T) {
+	t.Parallel()
+
+	testCases := map[string]string{
+		"JSON body":     `{"code":"429","ok":false}`,
+		"non-JSON body": "Too Many Requests",
+	}
+
+	for name, body := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, err := w.Write([]byte(body))
+				assert.NoError(t, err)
+			}))
+			t.Cleanup(server.Close)
+			client := api.NewApi(server.URL, http.DefaultClient)
+
+			actual, err := client.GetFeatureFlag(t.Context(), "myFlag", "myOrg")
+
+			assert.ErrorContains(t, err, "status: 429")
+			assert.False(t, actual)
+		})
+	}
+}
+
 func newMockOrgSlugResponse(t *testing.T) contract.GetOrganizationResponse {
 	t.Helper()
 	slugJson := `

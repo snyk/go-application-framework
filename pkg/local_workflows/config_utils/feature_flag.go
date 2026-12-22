@@ -22,7 +22,11 @@ func AddFeatureFlagToConfig(engine workflow.Engine, configKey string, featureFla
 		}
 
 		httpClient := workflow.CreateNetworkAccessFromEngine(engine, c).GetHttpClient()
-		return GetFeatureFlagValue(featureFlagName, c, httpClient)
+		value, err := GetFeatureFlagValue(featureFlagName, c, httpClient)
+		if err != nil {
+			engine.GetLogger().Warn().Err(err).Msgf("Failed to look up feature flag %s, its state is unknown", featureFlagName)
+		}
+		return value, err
 	}
 
 	config.AddDefaultValue(configKey, callback)
