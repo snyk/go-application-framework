@@ -168,12 +168,21 @@ func Test_GetFeatureFlag_NonOKStatusReturnsError(t *testing.T) {
 	}
 }
 
-func Test_GetFeatureFlag_ForbiddenStatusIsDisabledNotError(t *testing.T) {
+func Test_GetFeatureFlag_UnauthorizedOrForbiddenIsDisabledNotError(t *testing.T) {
 	t.Parallel()
-	actual, err := getFeatureFlagRespondingWith(t, http.StatusForbidden, `{"code":"403","ok":false}`)
 
-	assert.NoError(t, err)
-	assert.False(t, actual)
+	for status, body := range map[int]string{
+		http.StatusUnauthorized: `{"code":"401","ok":false}`,
+		http.StatusForbidden:    `{"code":"403","ok":false}`,
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			actual, err := getFeatureFlagRespondingWith(t, status, body)
+
+			assert.NoError(t, err)
+			assert.False(t, actual)
+		})
+	}
 }
 
 func newMockOrgSlugResponse(t *testing.T) contract.GetOrganizationResponse {
