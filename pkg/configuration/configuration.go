@@ -465,7 +465,7 @@ func (ev *extendedViper) pinFile() error {
 		ev.useMemory()
 		return err
 	}
-	if err := validatePinnedFileOptions(ev.pinnedFileMode, ev.pinnedFileGroup); err != nil {
+	if err := validateFileOptions(ev.pinnedFileMode, ev.pinnedFileGroup); err != nil {
 		ev.useMemory()
 		return err
 	}
@@ -534,9 +534,9 @@ func validatePinnedFile(path string) error {
 	return nil
 }
 
-// validatePinnedFileOptions rejects modes that omit owner read/write or grant group/other write, execute, or
+// validateFileOptions rejects modes that omit owner read/write or grant group/other write, execute, or
 // non-permission bits, and rejects group IDs outside [0, math.MaxUint32).
-func validatePinnedFileOptions(mode *fs.FileMode, group *int) error {
+func validateFileOptions(mode *fs.FileMode, group *int) error {
 	if mode != nil && (*mode&0o600 != 0o600 || *mode&^0o644 != 0) {
 		return fmt.Errorf("configuration file mode %#o must allow owner read/write and disallow group/other write or execute", *mode)
 	}
