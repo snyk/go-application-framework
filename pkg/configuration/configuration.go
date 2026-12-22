@@ -987,7 +987,8 @@ func (ev *extendedViper) getWithLayer(key string) (interface{}, string, error) {
 	}
 
 	// if enabled and no error occurred, store value in cache
-	if cacheEnabled && err == nil && (defaultFunc != nil || len(layers) > 0) {
+	// Layer reads alone are not cached: one that finishes after a concurrent Set or cache clear would restore the older value.
+	if cacheEnabled && err == nil && defaultFunc != nil {
 		localDefaultCache.Set(key, cacheEntry{value: value, layer: layerName}, cacheDuration)
 	}
 
