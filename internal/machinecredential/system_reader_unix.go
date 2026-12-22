@@ -59,6 +59,11 @@ func checkDirectories(dir, baseDir string, ownerUID uint32, trustRoot string) er
 		}
 		dir = filepath.Dir(dir)
 	}
+	return checkParentDirectories(baseDir, ownerUID, trustRoot)
+}
+
+// checkParentDirectories resolves the parent of baseDir and checks every directory from it up to trustRoot.
+func checkParentDirectories(baseDir string, ownerUID uint32, trustRoot string) error {
 	dir, err := filepath.EvalSymlinks(filepath.Dir(baseDir))
 	if err != nil {
 		return err

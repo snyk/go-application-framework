@@ -66,7 +66,10 @@ func OpenSystemWriteStorage(ctx context.Context, baseDir, profileName, group str
 		fileOpts = append(fileOpts, configuration.WithFileGroup(gid))
 	}
 
-	created, err := ensureSystemDirs(baseDir, dirs)
+	if err = checkSystemWriteDirs(baseDir, dirs, trust.ownerUID, trust.trustRoot); err != nil {
+		return nil, fmt.Errorf("system configuration path is not trusted: %w", err)
+	}
+	created, err := ensureSystemDirs(dirs)
 	if err != nil {
 		return nil, fmt.Errorf("system configuration directory cannot be created: %w", err)
 	}
@@ -190,10 +193,7 @@ func lookupGroupID(group string) (int, error) {
 
 // ensureSystemDirs creates missing system directories and sets 0755 on newly created ones
 // so a restrictive root umask does not block local users from traversing them.
-func ensureSystemDirs(baseDir string, dirs []string) ([]string, error) {
-	if err := os.MkdirAll(filepath.Dir(baseDir), fileperms.FILEPERM_755); err != nil {
-		return nil, err
-	}
+func ensureSystemDirs(dirs []string) ([]string, error) {
 	var created []string
 	for _, dir := range dirs {
 		err := os.Mkdir(dir, fileperms.FILEPERM_755)

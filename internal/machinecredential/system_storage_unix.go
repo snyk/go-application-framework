@@ -25,6 +25,24 @@ func checkSystemWritePlatform(ownerUID uint32) error {
 	return nil
 }
 
+// checkSystemWriteDirs runs before any directory is created. The parent of baseDir must exist; dirs, from baseDir
+// down, may be missing, and each one that exists must pass the same checks.
+func checkSystemWriteDirs(baseDir string, dirs []string, ownerUID uint32, trustRoot string) error {
+	if err := checkParentDirectories(baseDir, ownerUID, trustRoot); err != nil {
+		return err
+	}
+	for _, dir := range dirs {
+		err := checkDirectory(dir, ownerUID)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // checkSystemWriteTarget runs once the directories exist. While every directory up to trustRoot is
 // owned by ownerUID and not writable by group or others, no other user can replace an entry in them.
 func checkSystemWriteTarget(path, baseDir string, ownerUID uint32, trustRoot string) error {

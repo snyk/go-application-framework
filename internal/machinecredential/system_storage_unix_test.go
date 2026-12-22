@@ -180,6 +180,69 @@ func TestOpenSystemWriteStorage_UnixRejectsUntrustedTarget(t *testing.T) {
 	}
 }
 
+func TestOpenSystemWriteStorage_UnixChecksTrustBeforeCreating(t *testing.T) {
+	// A create and rollback still changes the parent's mtime, so an unchanged mtime proves nothing was created.
+	assertUntouched := func(t *testing.T, dir string, open func() error) {
+		t.Helper()
+		past := time.Now().Add(-time.Hour).Truncate(time.Second)
+		require.NoError(t, os.Chtimes(dir, past, past))
+		require.Error(t, open())
+		info, err := os.Stat(dir)
+		require.NoError(t, err)
+		assert.True(t, info.ModTime().Equal(past), "%s was modified", dir)
+	}
+
+	t.Run("given a symlinked base dir, when opening a named profile, then it is refused and nothing is created at the target", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, "target")
+		require.NoError(t, os.Mkdir(target, 0o755))
+		baseDir := filepath.Join(root, "snyk-system")
+		require.NoError(t, os.Symlink(target, baseDir))
+
+		assertUntouched(t, target, func() error {
+			_, err := machinecredential.OpenSystemWriteStorage(t.Context(), baseDir, "work", "", testWriteOpts(root)...)
+			return err
+		})
+		assert.NoDirExists(t, filepath.Join(target, "snyk_profiles"))
+	})
+
+	t.Run("given a group writable parent, when opening, then it is refused and nothing is created", func(t *testing.T) {
+		root := t.TempDir()
+		parent := filepath.Join(root, "parent")
+		require.NoError(t, os.Mkdir(parent, 0o775))
+		require.NoError(t, os.Chmod(parent, 0o775))
+		baseDir := filepath.Join(parent, "snyk-system")
+
+		assertUntouched(t, parent, func() error {
+			_, err := machinecredential.OpenSystemWriteStorage(t.Context(), baseDir, "", "", testWriteOpts(root)...)
+			return err
+		})
+		assert.NoDirExists(t, baseDir)
+	})
+
+	t.Run("given a group writable base dir, when opening a named profile, then it is refused and nothing is created", func(t *testing.T) {
+		root := t.TempDir()
+		baseDir := filepath.Join(root, "snyk-system")
+		require.NoError(t, os.Mkdir(baseDir, 0o775))
+		require.NoError(t, os.Chmod(baseDir, 0o775))
+
+		assertUntouched(t, baseDir, func() error {
+			_, err := machinecredential.OpenSystemWriteStorage(t.Context(), baseDir, "work", "", testWriteOpts(root)...)
+			return err
+		})
+		assert.NoDirExists(t, filepath.Join(baseDir, "snyk_profiles"))
+	})
+
+	t.Run("given a missing parent, when opening, then it is refused and the parent is not created", func(t *testing.T) {
+		root := t.TempDir()
+		parent := filepath.Join(root, "missing")
+
+		_, err := machinecredential.OpenSystemWriteStorage(t.Context(), filepath.Join(parent, "snyk-system"), "", "", testWriteOpts(root)...)
+		require.Error(t, err)
+		assert.NoDirExists(t, parent)
+	})
+}
+
 func TestOpenSystemWriteStorage_UnixUnknownGroupAndUnwritableDirFail(t *testing.T) {
 	for _, badGroup := range []string{"no-such-snyk-group-for-test", "999999999", "-1"} {
 		t.Run("unknown_group_"+badGroup, func(t *testing.T) {
