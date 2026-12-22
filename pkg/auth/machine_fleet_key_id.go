@@ -15,8 +15,9 @@ const CONFIG_KEY_MACHINE_FLEET_KEY_ID = "internal_machine_fleet_key_id"
 // can be read and, with caching enabled, is cached until the stored machine credential changes.
 func RegisterMachineFleetKeyID(config configuration.Configuration) error {
 	err := config.AddKeyDependency(CONFIG_KEY_MACHINE_FLEET_KEY_ID, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	// an error keeps a failed read out of the cache, so the next read retries it
 	config.AddDefaultValue(CONFIG_KEY_MACHINE_FLEET_KEY_ID, func(c configuration.Configuration, _ any) (any, error) {
-		return machinecredential.FleetKeyID(c), nil
+		return machinecredential.FleetKeyID(c)
 	})
 	return err
 }

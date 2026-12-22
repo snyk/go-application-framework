@@ -3,6 +3,7 @@ package auth_test
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
@@ -116,4 +117,15 @@ func Test_MachineFleetKeyID_IsEmptyOnAConfigurationWithoutTheKey(t *testing.T) {
 	config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, fleetKeyCredentialValue(t, "client-1", "", "fleet-key-1"))
 
 	assert.Empty(t, config.GetString(auth.CONFIG_KEY_MACHINE_FLEET_KEY_ID))
+}
+
+func Test_MachineFleetKeyID_GivenASystemScopeFileThatCannotBeRead_WhenItIsRepaired_ThenTheNextReadHasTheFleetKeyIDWithCachingOn(t *testing.T) {
+	server := fakeapi.NewServer(t)
+	config := withMachineFleetKeyID(t, configuration.NewWithOpts(configuration.WithCachingEnabled(time.Hour)))
+	path := attachSystemFile(t, config, &systemFile{content: `{"half":`})
+	require.Empty(t, config.GetString(auth.CONFIG_KEY_MACHINE_FLEET_KEY_ID))
+
+	require.NoError(t, os.WriteFile(path, []byte(systemDocument(t, fleetKeyCredentialValue(t, "system-client", server.URL, "system-fleet-key"))), 0o644))
+
+	assert.Equal(t, "system-fleet-key", config.GetString(auth.CONFIG_KEY_MACHINE_FLEET_KEY_ID))
 }

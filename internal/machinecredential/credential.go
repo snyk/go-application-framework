@@ -56,7 +56,7 @@ type Credential struct {
 	Key      crypto.Signer
 	// Origin is the API origin the credential is bound to, or "" when it is not bound.
 	Origin string
-	// FleetKeyID is the key id of the fleet key the machine enrolled with, or "" when it enrolled otherwise.
+	// FleetKeyID is the RFC 7638 thumbprint of the fleet key the machine enrolled with, or "" when it enrolled otherwise.
 	FleetKeyID string
 }
 
@@ -318,12 +318,16 @@ func Clear(ctx context.Context, config configuration.Configuration) error {
 	return nil
 }
 
-// FleetKeyID returns the key id of the fleet key that enrolled the stored credential, or "" when there is none. It
-// reads only that field, so a credential whose key cannot be parsed still reports it.
-func FleetKeyID(config configuration.Configuration) string {
-	var stored storedCredential
-	if err := json.Unmarshal([]byte(config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)), &stored); err != nil {
-		return ""
+// FleetKeyID returns the fleet key id of the stored credential, or "" when there is none. It reads only that field, so a
+// credential whose key cannot be parsed still reports it. It returns the error of a stored value that cannot be read.
+func FleetKeyID(config configuration.Configuration) (string, error) {
+	value, err := config.GetStringWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	if err != nil {
+		return "", err
 	}
-	return stored.FleetKeyID
+	var stored storedCredential
+	if json.Unmarshal([]byte(value), &stored) != nil {
+		return "", nil //nolint:nilerr // a malformed value holds no fleet key id
+	}
+	return stored.FleetKeyID, nil
 }
