@@ -97,6 +97,16 @@ func TestClear_RemovesTheStoredCredential(t *testing.T) {
 	assert.ErrorIs(t, err, machinecredential.ErrNotEnrolled)
 }
 
+func TestClear_GivenTheSameConfiguration_WhenLoadedAfterClearing_ThenNothingIsStored(t *testing.T) {
+	config := fileBackedConfig(t)()
+	require.NoError(t, machinecredential.Save(t.Context(), config, newCredential(t)))
+
+	require.NoError(t, machinecredential.Clear(t.Context(), config))
+
+	_, err := machinecredential.Load(config)
+	assert.ErrorIs(t, err, machinecredential.ErrNotEnrolled)
+}
+
 func TestClear_KeepsOtherStoredValues(t *testing.T) {
 	open := fileBackedConfig(t)
 	config := open()
