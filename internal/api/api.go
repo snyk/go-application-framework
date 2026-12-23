@@ -232,8 +232,12 @@ func (a *snykApiClient) GetFeatureFlag(ctx context.Context, flagname string, org
 		return defaultResult, fmt.Errorf("unable to retrieve feature flag (status: %d): %w", res.StatusCode, err)
 	}
 
-	if res.StatusCode != http.StatusOK || flag.Code == http.StatusUnauthorized || flag.Code == http.StatusForbidden {
-		return defaultResult, err
+	if res.StatusCode == http.StatusForbidden || flag.Code == http.StatusUnauthorized || flag.Code == http.StatusForbidden {
+		return defaultResult, nil
+	}
+
+	if res.StatusCode != http.StatusOK {
+		return defaultResult, fmt.Errorf("unable to retrieve feature flag (status: %d)", res.StatusCode)
 	}
 
 	return flag.Ok, nil

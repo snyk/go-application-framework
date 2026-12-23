@@ -107,7 +107,7 @@ func newFlagTestConfig() configuration.Configuration {
 	return config
 }
 
-func newFlagTestEngine(t *testing.T, config configuration.Configuration) workflow.Engine {
+func newFlagTestEngine(t *testing.T, config configuration.Configuration, httpClient ...*http.Client) workflow.Engine {
 	t.Helper()
 
 	ctrl := gomock.NewController(t)
@@ -117,6 +117,15 @@ func newFlagTestEngine(t *testing.T, config configuration.Configuration) workflo
 	mockEngine := mocks.NewMockEngine(ctrl)
 	mockEngine.EXPECT().GetConfiguration().Return(config).AnyTimes()
 	mockEngine.EXPECT().GetLogger().Return(&logger).AnyTimes()
+
+	if len(httpClient) > 0 {
+		mockNetworkAccess := mocks.NewMockNetworkAccess(ctrl)
+		mockNetworkAccess.EXPECT().GetConfiguration().Return(config).AnyTimes()
+		mockNetworkAccess.EXPECT().GetHttpClient().Return(httpClient[0]).AnyTimes()
+		mockNetworkAccess.EXPECT().Clone().Return(mockNetworkAccess).AnyTimes()
+		mockNetworkAccess.EXPECT().SetConfiguration(gomock.Any()).AnyTimes()
+		mockEngine.EXPECT().GetNetworkAccess().Return(mockNetworkAccess).AnyTimes()
+	}
 
 	return mockEngine
 }

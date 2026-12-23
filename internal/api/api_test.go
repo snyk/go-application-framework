@@ -142,6 +142,58 @@ func Test_GetFeatureFlag_true(t *testing.T) {
 	assert.True(t, actual)
 }
 
+func getFeatureFlagRespondingWith(t *testing.T, status int, body string) (bool, error) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, err := w.Write([]byte(body))
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+
+	return api.NewApi(server.URL, http.DefaultClient).GetFeatureFlag(t.Context(), "myFlag", "myOrg")
+}
+
+func Test_GetFeatureFlag_NonOKStatusReturnsError(t *testing.T) {
+	t.Parallel()
+
+	for name, body := range map[string]string{"JSON body": `{"code":"429","ok":false}`, "non-JSON body": "Too Many Requests"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			actual, err := getFeatureFlagRespondingWith(t, http.StatusTooManyRequests, body)
+
+			assert.ErrorContains(t, err, "status: 429")
+			assert.False(t, actual)
+		})
+	}
+}
+
+func Test_GetFeatureFlag_UnauthorizedOrForbiddenIsDisabledNotError(t *testing.T) {
+	t.Parallel()
+
+	for status, body := range map[int]string{
+		http.StatusUnauthorized: `{"code":"401","ok":false}`,
+		http.StatusForbidden:    `{"code":"403","ok":false}`,
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			actual, err := getFeatureFlagRespondingWith(t, status, body)
+
+			assert.NoError(t, err)
+			assert.False(t, actual)
+		})
+	}
+}
+
+func Test_GetFeatureFlag_ForbiddenWithoutCodeIsDisabledNotError(t *testing.T) {
+	t.Parallel()
+
+	actual, err := getFeatureFlagRespondingWith(t, http.StatusForbidden, `{"ok":false,"userMessage":"Org doesn't have 'myFlag' feature enabled"}`)
+
+	assert.NoError(t, err)
+	assert.False(t, actual)
+}
+
 func newMockOrgSlugResponse(t *testing.T) contract.GetOrganizationResponse {
 	t.Helper()
 	slugJson := `

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/rs/zerolog"
@@ -110,4 +111,24 @@ func Test_AddFeatureFlagToConfig_UsesClonedConfigOrgAPIURLAndNetworkAccess(t *te
 	assert.False(t, result2, "Expecting clonedOrg to have the feature flag disabled, since that is what we mocked it to be")
 	assert.Equal(t, []string{globalOrg, clonedOrg}, requestedOrgs, "Second fetch should use clonedOrg")
 	assert.Equal(t, []string{globalAPIEndpoint, cloneAPIEndpoint}, requestedAPIs, "Second fetch should use cloneAPIEndpoint")
+}
+
+func Test_AddFeatureFlagToConfig_FailedLookupIsUnknownAndNotCachedAsOff(t *testing.T) {
+	config := configuration.NewWithOpts(configuration.WithCachingEnabled(time.Minute))
+	config.Set(configuration.API_URL, testAPIEndpoint)
+	config.Set(configuration.ORGANIZATION, testOrgID)
+	status := http.StatusTooManyRequests
+	client := testutils.NewTestClient(func(_ *http.Request) *http.Response {
+		return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewBufferString(`{"code":"200","ok":true}`))}
+	})
+	AddFeatureFlagToConfig(newFlagTestEngine(t, config, client), "test_feature_flag", "testFeatureFlag")
+
+	enabled, err := config.GetBoolWithError("test_feature_flag")
+	assert.Error(t, err)
+	assert.False(t, enabled)
+
+	status = http.StatusOK
+	enabled, err = config.GetBoolWithError("test_feature_flag")
+	assert.NoError(t, err)
+	assert.True(t, enabled)
 }
