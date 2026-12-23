@@ -185,6 +185,15 @@ func Test_GetFeatureFlag_UnauthorizedOrForbiddenIsDisabledNotError(t *testing.T)
 	}
 }
 
+func Test_GetFeatureFlag_ForbiddenWithoutCodeIsDisabledNotError(t *testing.T) {
+	t.Parallel()
+
+	actual, err := getFeatureFlagRespondingWith(t, http.StatusForbidden, `{"ok":false,"userMessage":"Org doesn't have 'myFlag' feature enabled"}`)
+
+	assert.NoError(t, err)
+	assert.False(t, actual)
+}
+
 func newMockOrgSlugResponse(t *testing.T) contract.GetOrganizationResponse {
 	t.Helper()
 	slugJson := `
