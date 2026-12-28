@@ -82,7 +82,7 @@
       "display-target-file": "pom.xml",
       "package-manager": "maven",
       "project-name": "org.owasp.webgoat:webgoat",
-      "target-directory": "/Users/catalin.iuga/code/goofs/WebGoat"
+      "target-directory": "/path/to/webgoat"
     },
     "problemStore": {
       "CVE-2013-7285": { "id": "CVE-2013-7285", "source": "cve" },
