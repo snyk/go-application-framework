@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -273,32 +272,6 @@ func exactOrigin(u *url.URL) (*url.URL, error) {
 		host = "[" + host + "]"
 	}
 	return &url.URL{Scheme: scheme, Host: host}, nil
-}
-
-var dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-
-// IsOriginHost reports whether requestURL goes to origin, or to the subdomain of origin named in subdomains, by
-// exact scheme, host and port. An entry of subdomains that is not a single lowercase DNS label is ignored.
-func IsOriginHost(origin string, requestURL *url.URL, subdomains []string) bool {
-	if requestURL == nil {
-		return false
-	}
-	target, err := exactOrigin(requestURL)
-	if err != nil {
-		return false
-	}
-	if target.String() == origin {
-		return true
-	}
-	for _, subdomain := range subdomains {
-		if !dnsLabel.MatchString(subdomain) {
-			continue
-		}
-		if derived, err := api.DeriveSubdomainUrl(origin, subdomain); err == nil && derived == target.String() {
-			return true
-		}
-	}
-	return false
 }
 
 // Clear removes the stored credential. A failure is returned, and the in-memory view is only cleared once

@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -101,8 +102,8 @@ type oAuth2Authenticator struct {
 	assertionProvider ClientAssertionProvider
 	// assertionClientID is the OAuth client id to use with assertionProvider.
 	assertionClientID string
-	// boundOrigin, when set, is the only origin tokens are requested from and sent to.
-	boundOrigin string
+	// origin is the canonical origin of the machine credential, "" when it has none.
+	origin string
 }
 
 func OpenBrowser(authUrl string) {
@@ -155,9 +156,6 @@ func (o *oAuth2Authenticator) getOAuthConfiguration() *oauth2.Config {
 	if o.assertionProvider != nil {
 		conf.ClientID = o.assertionClientID
 		conf.ClientSecret = ""
-	}
-	if o.boundOrigin != "" {
-		conf.Endpoint.TokenURL = o.boundOrigin + oauthTokenPath
 	}
 	return conf
 }
@@ -362,9 +360,6 @@ func (o *oAuth2Authenticator) Authenticate() error {
 }
 
 func (o *oAuth2Authenticator) CancelableAuthenticate(ctx context.Context) error {
-	if err := o.checkEndpointBinding(); err != nil {
-		return err
-	}
 	var err error
 
 	globalRefreshMutex.Lock()
@@ -608,12 +603,6 @@ func (o *oAuth2Authenticator) modifyTokenUrl(responseInstance string) error {
 }
 
 func (o *oAuth2Authenticator) AddAuthenticationHeader(request *http.Request) error {
-	if err := o.checkEndpointBinding(); err != nil {
-		return err
-	}
-	if err := o.checkRequestHost(request); err != nil {
-		return err
-	}
 	err := o.addAuthenticationHeader(request)
 	if err != nil && o.assertionProvider != nil {
 		return o.machineAuthenticationError(err)
@@ -711,6 +700,45 @@ func (o *oAuth2Authenticator) addAuthenticationHeader(request *http.Request) err
 	}
 
 	return nil
+}
+
+// loadToken reads the cached token, dropping one that acceptsCachedToken refuses.
+func (o *oAuth2Authenticator) loadToken() (*oauth2.Token, error) {
+	token, err := GetOAuthTokenFromKey(o.config, o.tokenKey)
+	if err != nil || !o.acceptsCachedToken(token) {
+		return nil, err
+	}
+	return token, nil
+}
+
+// acceptsCachedToken reports whether a cached token may be reused. The user scope and the system scope machine
+// credentials cache their tokens under one key, so a machine token is reused only when it was issued to this client,
+// and for a credential with an origin only when it was also issued for that origin.
+func (o *oAuth2Authenticator) acceptsCachedToken(token *oauth2.Token) bool {
+	if o.assertionProvider == nil || token == nil {
+		return true
+	}
+	payload, err := decodeTokenPayload(token.AccessToken)
+	if err != nil {
+		return false
+	}
+	var client struct {
+		Azp string `json:"azp"`
+	}
+	if json.Unmarshal(payload, &client) != nil || client.Azp != o.assertionClientID {
+		return false
+	}
+	if o.origin == "" {
+		return true
+	}
+	audience, err := audienceFromPayload(payload)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(audience, func(aud string) bool {
+		canonical, err := machinecredential.CanonicalOrigin(aud)
+		return err == nil && canonical == o.origin
+	})
 }
 
 func (o *oAuth2Authenticator) isValid(token *oauth2.Token) bool {

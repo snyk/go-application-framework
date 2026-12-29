@@ -66,12 +66,9 @@ func CreateAuthenticator(config configuration.Configuration, httpClient *http.Cl
 	case CredentialKindMachine:
 		// a stored credential that cannot be read is an error rather than a reason to fall back
 		identity, err := machinecredential.LoadIdentity(config)
-		switch {
-		case err != nil:
+		if err != nil {
 			return &failingAuthenticator{err: &machinecredential.AuthenticationError{Err: fmt.Errorf(
 				"machine authentication failed, the stored machine credential cannot be used: %w. Enroll this machine again, or log in to authenticate as yourself", err)}}
-		case identity.System:
-			return NewOAuth2AuthenticatorWithOpts(config, WithHttpClient(httpClient), WithClientIdentity(identity), withBoundOrigin(identity.Origin))
 		}
 		return NewOAuth2AuthenticatorWithOpts(config, WithHttpClient(httpClient), WithClientIdentity(identity))
 	case CredentialKindUser:

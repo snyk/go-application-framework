@@ -186,9 +186,6 @@ func lookupTenantId(engine workflow.Engine, c configuration.Configuration, apiCl
 
 	// only a machine can read its own record
 	if auth.CredentialKind(c.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL)) == auth.CredentialKindMachine {
-		if origin := auth.ActiveBoundOrigin(c); origin != "" {
-			apiClient = apiClientFactory(origin, client)
-		}
 		return apiClient.GetMachineTenantId(context.Background())
 	}
 
@@ -200,6 +197,30 @@ func lookupTenantId(engine workflow.Engine, c configuration.Configuration, apiCl
 		return "", errors.New("no organization to look up the tenant of")
 	}
 	return apiClient.GetTenantIdFromOrgId(context.Background(), orgId)
+}
+
+// boundOrigin returns the origin of the machine credential while it is the active credential, and "" otherwise.
+func boundOrigin(config configuration.Configuration) string {
+	if auth.CurrentCredential(config) != auth.CredentialKindMachine {
+		return ""
+	}
+	return machinecredential.BoundOrigin(config)
+}
+
+// defaultFuncAdditionalAuthUrls drops the additional URLs while the machine credential is bound, so its tokens go only
+// to its origin.
+func defaultFuncAdditionalAuthUrls(config configuration.Configuration, logger *zerolog.Logger) configuration.DefaultValueFunction {
+	for _, key := range []string{auth.CONFIG_KEY_ACTIVE_CREDENTIAL, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE} {
+		if err := config.AddKeyDependency(configuration.AUTHENTICATION_ADDITIONAL_URLS, key); err != nil {
+			logger.Print("Failed to add dependency for AUTHENTICATION_ADDITIONAL_URLS:", err)
+		}
+	}
+	return func(c configuration.Configuration, existingValue any) (any, error) {
+		if boundOrigin(c) != "" {
+			return nil, nil
+		}
+		return existingValue, nil
+	}
 }
 
 func defaultFuncApiUrl(globalConfig configuration.Configuration, logger *zerolog.Logger) configuration.DefaultValueFunction {
@@ -214,7 +235,7 @@ func defaultFuncApiUrl(globalConfig configuration.Configuration, logger *zerolog
 	}
 
 	callback := func(config configuration.Configuration, existingValue interface{}) (interface{}, error) {
-		if origin := auth.ActiveBoundOrigin(config); origin != "" {
+		if origin := boundOrigin(config); origin != "" {
 			return origin, nil
 		}
 
@@ -460,6 +481,7 @@ func initConfiguration(engine workflow.Engine, config configuration.Configuratio
 	config.AddDefaultValue(configuration.TEMP_DIR_PATH, defaultTempDirectory(engine, logger))
 
 	config.AddDefaultValue(configuration.API_URL, defaultFuncApiUrl(config, logger))
+	config.AddDefaultValue(configuration.AUTHENTICATION_ADDITIONAL_URLS, defaultFuncAdditionalAuthUrls(config, logger))
 
 	err = config.AddKeyDependency(configuration.WEB_APP_URL, configuration.API_URL)
 	if err != nil {

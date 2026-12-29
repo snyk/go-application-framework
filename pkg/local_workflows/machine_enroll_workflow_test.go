@@ -147,6 +147,19 @@ func Test_machineEnroll_installerEnrollsWithDeviceToken(t *testing.T) {
 	assert.Equal(t, 1, env.server.ClientCount())
 }
 
+func Test_machineEnroll_userScopeStoresTheOriginItEnrolledAgainst(t *testing.T) {
+	env := newEnrollEnv(t)
+	deviceToken := env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-1"))
+
+	require.NoError(t, env.enroll(map[string]string{flagDeviceToken: deviceToken}))
+
+	credential, err := machinecredential.Load(openFileBackedConfig())
+	require.NoError(t, err)
+	origin, err := machinecredential.CanonicalOrigin(env.server.URL)
+	require.NoError(t, err)
+	assert.Equal(t, origin, credential.Origin)
+}
+
 func Test_machineEnroll_installerGetsTheIdentifiersButNeverTheKey(t *testing.T) {
 	tests := []struct {
 		name        string

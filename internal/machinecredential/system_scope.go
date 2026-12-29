@@ -123,11 +123,11 @@ func (s *systemStorage) Unlock() error {
 	return errSystemStorageReadOnly
 }
 
-// BoundOrigin returns the canonical origin of a credential from SystemLayer without parsing its key. It returns "" for
-// a credential from any other source, for none, and for one whose origin cannot be read.
+// BoundOrigin returns the canonical origin of the stored credential, whatever its scope, without parsing its key. It
+// returns "" for none, for one without an origin, and for one whose origin cannot be read.
 func BoundOrigin(config configuration.Configuration) string {
-	value, layer, err := configuration.GetStringWithLayer(config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-	if err != nil || layer != SystemLayer {
+	value, err := config.GetStringWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	if err != nil || value == "" {
 		return ""
 	}
 	var stored storedCredential

@@ -84,15 +84,6 @@ func (s systemScope) start(t *testing.T, before func(configuration.Configuration
 	return engine
 }
 
-func get(t *testing.T, engine workflow.Engine, url string) (*http.Response, error) {
-	t.Helper()
-	res, err := engine.GetNetworkAccess().GetHttpClient().Get(url)
-	if res != nil {
-		t.Cleanup(func() { _ = res.Body.Close() })
-	}
-	return res, err
-}
-
 func Test_SystemScope_AnyUserAuthenticatesAsTheMachineAtTheOrigin(t *testing.T) {
 	server, _ := newPrivateKeyLoginServer(t)
 	server.SetTenantID("machine-tenant")
@@ -231,7 +222,7 @@ func Test_SystemScope_ABrokenFileLeavesRequestsWithoutAuthenticationWorking(t *t
 	assert.Equal(t, []string{""}, authHeaders, "no credential goes to a host that needs none")
 }
 
-func Test_SystemScope_APlantedCredentialIsAUserScopeCredentialAndIsNotBound(t *testing.T) {
+func Test_SystemScope_AUserScopeCredentialWinsAndIsBoundToItsOrigin(t *testing.T) {
 	for name, tc := range map[string]struct {
 		plant func(t *testing.T, scope systemScope, value string)
 		set   bool
@@ -249,16 +240,15 @@ func Test_SystemScope_APlantedCredentialIsAUserScopeCredentialAndIsNotBound(t *t
 	} {
 		t.Run(name, func(t *testing.T) {
 			server, _ := newPrivateKeyLoginServer(t)
-			planted := fakeapi.NewServer(t)
-			api := fakeapi.NewServer(t)
+			userOrigin := fakeapi.NewServer(t)
+			other := fakeapi.NewServer(t)
 			scope := newSystemScope(t)
 			scope.enroll(t, server, "")
 			key, err := machineenrollment.GenerateKey()
 			require.NoError(t, err)
-			api.RegisterClient("planted-client", &key.PublicKey)
-			planted.RegisterClient("planted-client", &key.PublicKey)
+			userOrigin.RegisterClient("user-client", &key.PublicKey)
 			scratch := configuration.NewWithOpts()
-			require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "planted-client", Key: key, Origin: planted.URL}))
+			require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "user-client", Key: key, Origin: userOrigin.URL}))
 
 			value := scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 			var before func(configuration.Configuration)
@@ -273,15 +263,16 @@ func Test_SystemScope_APlantedCredentialIsAUserScopeCredentialAndIsNotBound(t *t
 			config := engine.GetConfiguration()
 
 			assert.Equal(t, string(auth.CredentialKindMachine), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
-			assert.Empty(t, auth.ActiveBoundOrigin(config))
-			assert.NotEqual(t, planted.URL, config.GetString(configuration.API_URL), "the API URL does not default to the planted origin")
+			assert.Equal(t, userOrigin.URL, config.GetString(configuration.API_URL), "the API URL defaults to the user scope origin")
 
-			config.Set(configuration.API_URL, api.URL)
-			res, err := get(t, engine, api.URL+"/rest/whoami")
+			config.Set(configuration.API_URL, other.URL)
+			assert.Equal(t, userOrigin.URL, config.GetString(configuration.API_URL), "another API URL setting is ignored")
+			res, err := get(t, engine, userOrigin.URL+"/rest/whoami")
 			require.NoError(t, err)
 			assert.Equal(t, http.StatusOK, res.StatusCode)
-			assert.Positive(t, api.TokenAttempts(), "the planted client gets its token from the API URL")
-			assert.Zero(t, planted.TokenAttempts(), "the planted origin is not used as the token endpoint")
+			assert.Positive(t, userOrigin.TokenAttempts(), "the user scope client gets its token from its origin")
+			assert.Zero(t, other.TokenAttempts(), "the configured API URL is not used as the token endpoint")
+			assert.Empty(t, other.CredentialHeaders(), "the configured API URL receives no credential")
 			assert.Zero(t, server.TokenAttempts(), "the system scope client mints nothing")
 		})
 	}

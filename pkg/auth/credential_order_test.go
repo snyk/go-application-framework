@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/snyk/error-catalog-golang-public/snyk_errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
@@ -95,9 +94,7 @@ type credentialOrderCase struct {
 	// system is the content of the system scope file, or nil when there is none.
 	system   func(t *testing.T, server *fakeapi.Server) *systemFile
 	wantKind auth.CredentialKind
-	// wantBound is true when requests are bound to the origin of the system scope credential.
-	wantBound bool
-	check     func(t *testing.T, server *fakeapi.Server, req *http.Request, err error)
+	check    func(t *testing.T, server *fakeapi.Server, req *http.Request, err error)
 }
 
 func registeredMachine(t *testing.T, server *fakeapi.Server) string {
@@ -105,6 +102,17 @@ func registeredMachine(t *testing.T, server *fakeapi.Server) string {
 	value, key := machineCredentialValue(t)
 	server.RegisterClient("client-1", &key.PublicKey)
 	return value
+}
+
+// registeredBoundMachine returns a user scope credential for "client-1" that carries the fake API as its origin.
+func registeredBoundMachine(t *testing.T, server *fakeapi.Server) string {
+	t.Helper()
+	key, err := machineenrollment.GenerateKey()
+	require.NoError(t, err)
+	scratch := configuration.NewWithOpts()
+	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "client-1", Key: key, Origin: server.URL}))
+	server.RegisterClient("client-1", &key.PublicKey)
+	return scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 }
 
 func sendsMachineToken(t *testing.T, server *fakeapi.Server, req *http.Request, err error) {
@@ -196,6 +204,7 @@ func Test_CredentialOrder(t *testing.T) {
 	valid := time.Now().Add(20 * time.Minute)
 	expired := time.Now().Add(-time.Minute)
 	cachedMachineToken := unsignedToken(t, map[string]any{"azp": "client-1"})
+	foreignAudienceToken := unsignedToken(t, map[string]any{"aud": []string{"https://api.eu.snyk.io"}, "azp": "client-1"})
 
 	cases := []credentialOrderCase{
 		{
@@ -322,6 +331,32 @@ func Test_CredentialOrder(t *testing.T) {
 			env:      flagOn,
 			wantKind: auth.CredentialKindMachine,
 			check:    sendsMachineToken,
+		},
+		{
+			name: "enroll with an origin: a valid cached machine token for another audience is not sent, a new one is minted",
+			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredBoundMachine(t, server),
+					auth.CONFIG_KEY_MACHINE_TOKEN:                         oauthTokenValue(t, unsignedToken(t, map[string]any{"aud": []string{"https://api.eu.snyk.io"}, "azp": "client-1"}), valid),
+				}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check:    sendsMachineToken,
+		},
+		{
+			name: "enroll without an origin: a valid cached machine token of any audience is sent without minting",
+			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
+					auth.CONFIG_KEY_MACHINE_TOKEN:                         oauthTokenValue(t, foreignAudienceToken, valid),
+				}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check:    sendsHeader("Bearer " + foreignAudienceToken),
 		},
 		{
 			name: "enrolled before the machine token had its own key: the token under the OAuth key counts as a user token",
@@ -471,9 +506,8 @@ func Test_CredentialOrder(t *testing.T) {
 				t.Helper()
 				return &systemFile{content: systemDocument(t, systemMachine(t, server, true))}
 			},
-			env:       flagOn,
-			wantKind:  auth.CredentialKindMachine,
-			wantBound: true,
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
 			check: func(t *testing.T, server *fakeapi.Server, req *http.Request, err error) {
 				t.Helper()
 				require.NoError(t, err)
@@ -491,10 +525,9 @@ func Test_CredentialOrder(t *testing.T) {
 				t.Helper()
 				return &systemFile{content: systemDocument(t, systemMachine(t, server, true))}
 			},
-			env:       flagOn,
-			wantKind:  auth.CredentialKindMachine,
-			wantBound: true,
-			check:     sendsMachineToken,
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check:    sendsMachineToken,
 		},
 		{
 			name: "system scope with a cached token of another client: a new token is minted",
@@ -506,10 +539,9 @@ func Test_CredentialOrder(t *testing.T) {
 				t.Helper()
 				return &systemFile{content: systemDocument(t, systemMachine(t, server, true))}
 			},
-			env:       flagOn,
-			wantKind:  auth.CredentialKindMachine,
-			wantBound: true,
-			check:     sendsMachineToken,
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check:    sendsMachineToken,
 		},
 		{
 			name: "logout: user token keys deleted, nothing else stored",
@@ -540,11 +572,6 @@ func Test_CredentialOrder(t *testing.T) {
 				}
 
 				assert.Equal(t, string(tc.wantKind), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
-				wantOrigin := ""
-				if tc.wantBound {
-					wantOrigin = canonical(t, server.URL)
-				}
-				assert.Equal(t, wantOrigin, auth.ActiveBoundOrigin(config))
 
 				req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
 				require.NoError(t, err)
@@ -806,71 +833,4 @@ func Test_SystemMachineToken_AFailedMintDoesNotSendAForeignCachedTokenLater(t *t
 		require.Error(t, err, "attempt %d", attempt)
 		assert.Empty(t, req.Header.Values("Authorization"), "attempt %d", attempt)
 	}
-}
-
-func Test_SystemMachineToken_IsNotSentToALookAlikeHost(t *testing.T) {
-	server := fakeapi.NewServer(t)
-	config := configSources[0].open(t, nil)
-	attachSystemFile(t, config, &systemFile{content: systemDocument(t, systemMachine(t, server, true))})
-	config.Set(configuration.API_URL, server.URL)
-	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
-	authenticator := auth.CreateAuthenticator(config, server.Client())
-
-	for _, target := range []string{server.URL + "0/rest/whoami", strings.Replace(server.URL, "127.0.0.1", "localhost", 1) + "/rest/whoami"} {
-		req, err := http.NewRequest(http.MethodGet, target, http.NoBody)
-		require.NoError(t, err)
-		err = authenticator.AddAuthenticationHeader(req)
-		require.ErrorAs(t, err, new(*machinecredential.AuthenticationError), target)
-		assert.Empty(t, req.Header.Values("Authorization"), target)
-	}
-	assert.Zero(t, server.TokenAttempts(), "no machine token is minted")
-
-	req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
-	require.NoError(t, err)
-	sendsMachineToken(t, server, req, authenticator.AddAuthenticationHeader(req))
-}
-
-func Test_SystemMachineToken_AnotherAPIURLFailsWithTheBindingError(t *testing.T) {
-	server := fakeapi.NewServer(t)
-	other := fakeapi.NewServer(t)
-	config := configSources[0].open(t, nil)
-	attachSystemFile(t, config, &systemFile{content: systemDocument(t, systemMachine(t, server, true))})
-	config.Set(configuration.API_URL, other.URL)
-	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
-	authenticator := auth.CreateAuthenticator(config, server.Client())
-
-	req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
-	require.NoError(t, err)
-	err = authenticator.AddAuthenticationHeader(req)
-
-	require.ErrorAs(t, err, new(*machinecredential.AuthenticationError))
-	var catalogErr snyk_errors.Error
-	require.ErrorAs(t, err, &catalogErr)
-	assert.Contains(t, catalogErr.Detail, "the configured API URL is "+other.URL)
-	assert.Empty(t, req.Header.Values("Authorization"))
-	assert.Zero(t, server.TokenAttempts(), "no token is requested from the bound origin")
-	assert.Zero(t, other.TokenAttempts(), "no token is requested from the other API URL")
-}
-
-func canonical(t *testing.T, rawURL string) string {
-	t.Helper()
-	origin, err := machinecredential.CanonicalOrigin(rawURL)
-	require.NoError(t, err)
-	return origin
-}
-
-func Test_ActiveBoundOrigin_ALoginOverrideIsNotBound(t *testing.T) {
-	server := fakeapi.NewServer(t)
-	config := configuration.NewWithOpts()
-	require.NoError(t, auth.RegisterActiveCredential(config))
-	attachSystemFile(t, config, &systemFile{content: systemDocument(t, systemMachine(t, server, true))})
-	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
-	require.Equal(t, canonical(t, server.URL), auth.ActiveBoundOrigin(config))
-
-	config.AddDefaultValue(auth.CONFIG_KEY_ACTIVE_CREDENTIAL, func(configuration.Configuration, any) (any, error) {
-		return string(auth.CredentialKindUser), nil
-	})
-	config.ClearCache()
-
-	assert.Empty(t, auth.ActiveBoundOrigin(config))
 }
