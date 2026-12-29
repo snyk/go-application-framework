@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -209,17 +210,43 @@ func (s *JsonStorage) getNonEnvVarKey(key string) string {
 	return ""
 }
 
+// scopeKey is the configuration key that selects the file Set writes. TEMPORARY, see systemScope.
+const scopeKey = "scope"
+
+// systemScope makes Set write every value to the system file instead of the file of the storage. Every value is
+// written, credentials included, and the file is world-readable. Nothing reads the system file yet.
+// TODO: TEMPORARY stop-gap until system-wide configuration has its own design; remove it when that lands.
+const systemScope = "system"
+
+// targetFile returns the file Set writes and its permissions. With the system scope, the file is world-readable.
+// TODO: TEMPORARY, see systemScope.
+func (s *JsonStorage) targetFile() (string, fs.FileMode) {
+	if s.config != nil && s.config.GetString(scopeKey) == systemScope {
+		return systemFilePath(s.path), fileperms.FILEPERM_644
+	}
+	return s.path, fileperms.FILEPERM_600
+}
+
+// systemFilePath derives the system file from the file of the storage by inserting ".system" before the extension,
+// so "snyk.json" becomes "snyk.system.json" and "snyk" becomes "snyk.system".
+// TODO: TEMPORARY, see systemScope.
+func systemFilePath(path string) string {
+	ext := filepath.Ext(path)
+	return strings.TrimSuffix(path, ext) + ".system" + ext
+}
+
 func (s *JsonStorage) Set(key string, value any) error {
-	mu := fileMutex(s.path)
+	path, perm := s.targetFile()
+	mu := fileMutex(path)
 	mu.Lock()
 	defer mu.Unlock()
 	// Check if path to file exists
-	err := os.MkdirAll(filepath.Dir(s.path), fileperms.FILEPERM_755)
+	err := os.MkdirAll(filepath.Dir(path), fileperms.FILEPERM_755)
 	if err != nil {
 		return err
 	}
 
-	fileBytes, err := os.ReadFile(s.path)
+	fileBytes, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -252,7 +279,7 @@ func (s *JsonStorage) Set(key string, value any) error {
 	if err != nil {
 		return err
 	}
-	return writeConfigFile(s.path, configJson)
+	return writeConfigFile(path, configJson, perm)
 }
 
 // decodeConfig decodes a configuration file. With exact numbers, a number keeps its text, and data after the top-level
@@ -291,7 +318,7 @@ var renameConfigFile = os.Rename
 // writeConfigFile replaces the file in one step, so a crash or a full disk never leaves it truncated.
 // An existing regular file that may not be replaced, such as a bind-mounted file, one in a read-only
 // directory or one another process holds open on Windows, is written in place instead; see canFallBack.
-func writeConfigFile(path string, contents []byte) error {
+func writeConfigFile(path string, contents []byte, perm fs.FileMode) error {
 	path, err := resolveConfigPath(path)
 	if err != nil {
 		return err
@@ -301,12 +328,12 @@ func writeConfigFile(path string, contents []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
 		if canOverwrite && canFallBack(err) {
-			return overwriteConfigFile(path, contents)
+			return overwriteConfigFile(path, contents, perm)
 		}
 		return err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err = tmp.Chmod(fileperms.FILEPERM_600); err == nil {
+	if err = tmp.Chmod(perm); err == nil {
 		_, err = tmp.Write(contents)
 	}
 	if err == nil {
@@ -322,7 +349,7 @@ func writeConfigFile(path string, contents []byte) error {
 		matchOwner(tmp.Name(), existing)
 	}
 	if err = renameConfigFile(tmp.Name(), path); err != nil && canOverwrite && canFallBack(err) {
-		return overwriteConfigFile(path, contents)
+		return overwriteConfigFile(path, contents, perm)
 	}
 	return err
 }
@@ -372,13 +399,13 @@ func physicalPath(path string) (string, error) {
 	return filepath.Join(parent, name), nil
 }
 
-func overwriteConfigFile(path string, contents []byte) error {
+func overwriteConfigFile(path string, contents []byte, perm fs.FileMode) error {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, fileperms.FILEPERM_600)
 	if err != nil {
 		return err
 	}
-	// Restrict existing files before truncating or writing credentials.
-	if err = file.Chmod(fileperms.FILEPERM_600); err == nil {
+	// Set the mode of existing files before truncating or writing credentials.
+	if err = file.Chmod(perm); err == nil {
 		err = file.Truncate(0)
 	}
 	if err == nil {

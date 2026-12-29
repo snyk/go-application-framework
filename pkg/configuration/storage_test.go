@@ -375,3 +375,100 @@ func Test_JsonStorage_Set_AppliesDotDotInsideATargetTheWayTheOSDoes(t *testing.T
 	assert.FileExists(t, followed)
 	assert.NoFileExists(t, collapsed)
 }
+
+// withScope returns a storage option whose configuration has the scope key set to scope.
+func withScope(scope string) configuration.JsonOption {
+	config := configuration.NewWithOpts()
+	config.Set("scope", scope)
+	return configuration.WithConfiguration(config)
+}
+
+func Test_JsonStorage_Set_SystemScope_WritesWorldReadableSystemFile(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		existing bool
+	}{
+		{name: "system file absent"},
+		{name: "private system file exists", existing: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			configFile := filepath.Join(dir, "config.json")
+			systemFile := filepath.Join(dir, "config.system.json")
+			const originalContents = `{"original":"value"}`
+			require.NoError(t, os.WriteFile(configFile, []byte(originalContents), 0600))
+			if tt.existing {
+				require.NoError(t, os.WriteFile(systemFile, []byte(`{"existing":"value"}`), 0600))
+			}
+			storage := configuration.NewJsonStorage(configFile, withScope("system"))
+
+			require.NoError(t, storage.Set(key, expectedValue))
+
+			actual, err := os.ReadFile(configFile)
+			require.NoError(t, err)
+			assert.Equal(t, originalContents, string(actual), "the original file is not written")
+			stored := readStoredConfigFile(t, systemFile)
+			assert.Equal(t, expectedValue, stored[key])
+			if tt.existing {
+				assert.Equal(t, "value", stored["existing"])
+			}
+			if runtime.GOOS != "windows" {
+				info, statErr := os.Stat(systemFile)
+				require.NoError(t, statErr)
+				assert.Equal(t, os.FileMode(0644), info.Mode().Perm())
+			}
+		})
+	}
+}
+
+func Test_JsonStorage_Set_SystemScope_DeletesKeyFromSystemFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "config.json")
+	systemFile := filepath.Join(dir, "config.system.json")
+	require.NoError(t, os.WriteFile(systemFile, []byte(`{"someKey":"someValue","other":"value"}`), 0600))
+	storage := configuration.NewJsonStorage(configFile, withScope("system"))
+
+	// An empty struct is the deletion marker used by Configuration.Unset.
+	require.NoError(t, storage.Set(key, struct{}{}))
+
+	stored := readStoredConfigFile(t, systemFile)
+	assert.NotContains(t, stored, key)
+	assert.Equal(t, "value", stored["other"])
+	assert.NoFileExists(t, configFile)
+}
+
+func Test_JsonStorage_Set_OtherScope_WritesOnlyTheOriginalFile(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		options []configuration.JsonOption
+	}{
+		{name: "no configuration"},
+		{name: "scope unset", options: []configuration.JsonOption{configuration.WithConfiguration(configuration.NewWithOpts())}},
+		{name: "scope empty", options: []configuration.JsonOption{withScope("")}},
+		{name: "scope user", options: []configuration.JsonOption{withScope("user")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			configFile := filepath.Join(dir, "config.json")
+			systemFile := filepath.Join(dir, "config.system.json")
+			storage := configuration.NewJsonStorage(configFile, tt.options...)
+
+			require.NoError(t, storage.Set(key, expectedValue))
+
+			assert.Equal(t, expectedValue, readStoredConfigFile(t, configFile)[key])
+			assert.NoFileExists(t, systemFile)
+			if runtime.GOOS != "windows" {
+				info, err := os.Stat(configFile)
+				require.NoError(t, err)
+				assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
+			}
+		})
+	}
+}
