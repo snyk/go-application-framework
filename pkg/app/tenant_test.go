@@ -341,7 +341,7 @@ func Test_TenantID_CachedMachineTenantIsNotReusedByACloneWithTheOAuthFlowOff(t *
 	assert.Equal(t, testOrgTenantID, clone.GetString(configuration.TENANT))
 }
 
-func Test_TenantID_UnusableMachineCredentialWithTheOAuthFlowOffStillReportsTheError(t *testing.T) {
+func Test_TenantID_UnusableMachineCredentialWithTheOAuthFlowOffGetsTheTenantOfTheUsersOrg(t *testing.T) {
 	server := fakeapi.NewServer(t)
 	server.SetDefaultOrg(testDefaultOrgID)
 	server.AddOrg(testDefaultOrgID, testOrgTenantID)
@@ -354,8 +354,7 @@ func Test_TenantID_UnusableMachineCredentialWithTheOAuthFlowOffStillReportsTheEr
 
 	tenantID, err := config.GetWithError(configuration.TENANT)
 
-	assert.Error(t, err)
-	assert.Empty(t, tenantID)
+	require.NoError(t, err)
+	assert.Equal(t, testOrgTenantID, tenantID)
 	assert.Zero(t, server.MachineSelfRequests())
-	assert.Zero(t, server.OrgRequests())
 }

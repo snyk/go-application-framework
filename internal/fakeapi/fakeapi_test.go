@@ -66,12 +66,14 @@ func TestWhoamiAcceptsOnlyTokensTheServerIssued(t *testing.T) {
 	assert.Equal(t, http.StatusOK, whoami(t, srv, "Bearer "+token))
 }
 
-func TestTokenEndpointMintsAJWTWhoseAudienceIsTheAPIURL(t *testing.T) {
+func TestTokenEndpointMintsAJWTWhoseAudienceIsTheAPIURLAndWhoseAzpIsTheClient(t *testing.T) {
 	srv := fakeapi.NewServer(t)
+	e := enrolled(t, srv)
 
-	_, claims := fakeapi.DecodeJWT(t, mintAccessToken(t, srv, enrolled(t, srv)))
+	_, claims := fakeapi.DecodeJWT(t, mintAccessToken(t, srv, e))
 
 	assert.Equal(t, []any{srv.URL}, claims["aud"])
+	assert.Equal(t, e.ClientID, claims["azp"])
 }
 
 func TestEnrollmentRequestsCountsEachAttemptIncludingRejected(t *testing.T) {

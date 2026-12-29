@@ -14,6 +14,7 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/jws"
 
+	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
@@ -67,6 +68,19 @@ func Test_CheckSanity_ApiUrl(t *testing.T) {
 
 		result := CheckSanity(config)
 		assert.Len(t, result, 0)
+	})
+
+	t.Run("different url from the machine token of an enrolled machine", func(t *testing.T) {
+		config := configuration.NewWithOpts()
+		config.Set(configuration.API_URL, "https://api1.example.com")
+		config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+		config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, `{"client_id":"c","private_key_pem":"k"}`)
+		config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, string(tokenBytes))
+
+		result := CheckSanity(config)
+
+		require.Len(t, result, 1)
+		assert.Contains(t, result[0].Description, fmt.Sprintf(configCheckMismatchedUrlMsg, "SNYK_API"))
 	})
 }
 

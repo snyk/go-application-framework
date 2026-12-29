@@ -1,10 +1,14 @@
 package middleware_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/golang/mock/gomock"
@@ -15,6 +19,7 @@ import (
 
 	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/mocks"
 	"github.com/snyk/go-application-framework/pkg/networking/middleware"
@@ -311,4 +316,77 @@ func TestAuthHeaderMiddleware_MachineAuthenticationError(t *testing.T) {
 		assert.Equal(t, "token caller-set", s.authorization)
 		assert.Equal(t, "token caller-set", s.sessionToken)
 	})
+}
+
+// credentialBoundTo returns a machine credential value whose origin is origin.
+func credentialBoundTo(t *testing.T, origin string) string {
+	t.Helper()
+	key, err := machineenrollment.GenerateKey()
+	require.NoError(t, err)
+	scratch := configuration.NewWithOpts()
+	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "system-client", Key: key, Origin: origin}))
+	return scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+}
+
+// withSystemFile registers a system scope file holding value on config, over a directory the test user owns.
+func withSystemFile(t *testing.T, config configuration.Configuration, value string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the system scope fails closed on Windows")
+	}
+	root := t.TempDir()
+	require.NoError(t, os.Chmod(root, 0o755))
+	baseDir := filepath.Join(root, "snyk")
+	require.NoError(t, os.Mkdir(baseDir, 0o755))
+	doc, err := json.Marshal(map[string]string{machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: value})
+	require.NoError(t, err)
+	path := filepath.Join(baseDir, "snyk.json")
+	require.NoError(t, os.WriteFile(path, doc, 0o644))
+	require.NoError(t, os.Chmod(path, 0o644))
+	machinecredential.RegisterSystemCredential(config, baseDir, nil,
+		machinecredential.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
+		machinecredential.WithTrustRoot(root))
+	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
+}
+
+func Test_AddAuthenticationHeader_BoundSystemCredentialAuthenticatesOnlyItsOriginHosts(t *testing.T) {
+	config := configuration.NewWithOpts()
+	withSystemFile(t, config, credentialBoundTo(t, "https://api.snyk.io"))
+	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	config.Set(configuration.API_URL, "https://api.snyk.io")
+	config.Set(configuration.AUTHENTICATION_SUBDOMAINS, []string{"deeproxy"})
+
+	for raw, wantAuth := range map[string]bool{
+		"https://api.snyk.io/rest/whoami":           true,
+		"https://deeproxy.snyk.io/filters":          true,
+		"https://api.snyk.io.evil.tld/rest/whoami":  false,
+		"https://deeproxy.snyk.io.evil.tld/filters": false,
+		"https://api.snyk.io:8443/rest/whoami":      false,
+	} {
+		t.Run(raw, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			authenticator := mocks.NewMockAuthenticator(ctrl)
+			if wantAuth {
+				authenticator.EXPECT().AddAuthenticationHeader(gomock.Any()).DoAndReturn(func(r *http.Request) error {
+					r.Header.Set("Authorization", "Bearer machine")
+					return nil
+				})
+			}
+			req, err := http.NewRequest(http.MethodGet, raw, http.NoBody)
+			require.NoError(t, err)
+			var sent *http.Request
+			next := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				sent = r
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
+			})
+			res, err := middleware.NewAuthHeaderMiddleware(config, authenticator, next).RoundTrip(req)
+			require.NoError(t, err)
+			_ = res.Body.Close()
+			if wantAuth {
+				assert.Equal(t, "Bearer machine", sent.Header.Get("Authorization"))
+			} else {
+				assert.Empty(t, sent.Header.Values("Authorization"))
+			}
+		})
+	}
 }

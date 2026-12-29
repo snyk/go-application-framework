@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -16,12 +15,9 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/snyk/error-catalog-golang-public/cli"
 
+	"github.com/snyk/go-application-framework/internal/configprofile"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
-
-const profileExt = ".json"
-
-var namePattern = regexp.MustCompile(`^[a-z0-9_-]+$`)
 
 type fileRegistry struct {
 	dir    string
@@ -34,6 +30,12 @@ type fileRegistry struct {
 }
 
 var _ Registry = (*fileRegistry)(nil)
+
+// perProfileStorage is a layer storage that gives each derived profile its own copy. A layer storage that does not
+// implement it is dropped from derived profiles.
+type perProfileStorage interface {
+	ForProfile(name string) (configuration.LayerStorage, error)
+}
 
 // FileRegistryOption configures a registry that NewFileRegistry returns.
 type FileRegistryOption func(*fileRegistry)
@@ -88,10 +90,8 @@ func (r *fileRegistry) SetIgnoredEnvVars(names ...string) error {
 }
 
 func (r *fileRegistry) Profile(name string) (Profile, error) {
-	if !namePattern.MatchString(name) {
-		return nil, cli.NewInvalidConfigProfileNameError(
-			fmt.Sprintf(`Profile name %q is invalid: use lowercase letters, digits, "-" or "_".`, name),
-		)
+	if err := configprofile.ValidateName(name); err != nil {
+		return nil, err
 	}
 
 	r.mu.Lock()
@@ -113,7 +113,7 @@ func (r *fileRegistry) load(name string) (*profileImpl, error) {
 		return &profileImpl{name: name, config: r.base}, nil
 	}
 
-	path := filepath.Join(r.dir, name+profileExt)
+	path := filepath.Join(r.dir, name+configprofile.FileExt)
 	// Lstat, so a symbolic link cannot make one profile an alias of another file
 	info, err := os.Lstat(path)
 	switch {
@@ -132,7 +132,15 @@ func (r *fileRegistry) load(name string) (*profileImpl, error) {
 		}
 	}
 
-	deriveOpts := []configuration.Opts{configuration.WithPinnedFile(path)}
+	deriveOpts := []configuration.Opts{
+		configuration.WithPinnedFile(path),
+		configuration.WithLayerMapping(func(storage configuration.LayerStorage) (configuration.LayerStorage, error) {
+			if p, ok := storage.(perProfileStorage); ok {
+				return p.ForProfile(name)
+			}
+			return nil, nil //nolint:nilnil // a nil storage drops it from the profile
+		}),
+	}
 	if len(r.ignoredEnvVars) > 0 {
 		deriveOpts = append(deriveOpts, configuration.WithIgnoredEnvVars(r.ignoredEnvVars...))
 		r.logger.Debug().Msgf("profile %q ignores the environment variables %s", name, strings.Join(r.ignoredEnvVars, ", "))

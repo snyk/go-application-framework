@@ -1455,6 +1455,9 @@ func Test_AddSecretsFromConfig_EachKindOfSecret(t *testing.T) {
 			c.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, string(storedJSON))
 		}, pemBody},
 		{"special characters", func(c configuration.Configuration) { c.Set(configuration.AUTHENTICATION_TOKEN, "a.b+c(d)[e]*?$^|{1}") }, "a.b+c(d)[e]*?$^|{1}"},
+		{"machine token", func(c configuration.Configuration) {
+			c.Set(auth.CONFIG_KEY_MACHINE_TOKEN, `{"access_token":"machine-access-token-value","token_type":"bearer"}`)
+		}, "machine-access-token-value"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
