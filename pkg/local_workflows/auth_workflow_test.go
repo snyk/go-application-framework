@@ -14,6 +14,7 @@ import (
 	"github.com/golang/mock/gomock"
 	"github.com/rs/zerolog"
 
+	"github.com/snyk/go-application-framework/internal/activecredential"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/pkg/analytics"
@@ -736,7 +737,7 @@ func Test_AuthEntryPointDI_SuccessfulLoginDeletesAMachineTokenStoredByAnotherPro
 func Test_AuthEntryPointDI_OAuthLoginRunsAsTheUserOnAnEnrolledMachine(t *testing.T) {
 	env := newEnrolledAuthEnv(t, auth.AUTH_TYPE_OAUTH)
 	env.authenticator.EXPECT().Authenticate().DoAndReturn(func() error {
-		assert.Equal(t, auth.CONFIG_KEY_OAUTH_TOKEN, auth.ActiveOAuthTokenKey(env.loginConfig), "the login configuration reads the user token")
+		assert.Equal(t, auth.CONFIG_KEY_OAUTH_TOKEN, activecredential.OAuthTokenKey(env.loginConfig), "the login configuration reads the user token")
 		assert.Equal(t, string(auth.CredentialKindMachine), env.localConfig.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL), "the invocation configuration keeps its credential during the login")
 		return nil
 	})

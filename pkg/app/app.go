@@ -19,6 +19,7 @@ import (
 
 	"github.com/snyk/go-httpauth/pkg/httpauth"
 
+	"github.com/snyk/go-application-framework/internal/activecredential"
 	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/configprofile"
 	"github.com/snyk/go-application-framework/internal/constants"
@@ -250,7 +251,7 @@ func defaultFuncApiUrl(globalConfig configuration.Configuration, logger *zerolog
 		}
 
 		// If the active credential has an oauth token with a URL in the audience claim, use that instead
-		urlFromOauthToken, err := auth.GetAudienceClaimFromOauthToken(config.GetString(auth.ActiveOAuthTokenKey(config)))
+		urlFromOauthToken, err := auth.GetAudienceClaimFromOauthToken(config.GetString(activecredential.OAuthTokenKey(config)))
 		if err != nil {
 			logger.Warn().Err(err).Msg("failed to read oauth token")
 		}

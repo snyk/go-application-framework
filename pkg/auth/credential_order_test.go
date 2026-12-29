@@ -736,54 +736,6 @@ func Test_MachineToken_MintedByAnotherProcessIsReadInsteadOfMintingAgain(t *test
 	assert.Zero(t, server.TokenAttempts(), "no machine token is minted")
 }
 
-func Test_ActiveOAuthTokenKey(t *testing.T) {
-	machineCredential, _ := machineCredentialValue(t)
-	userToken := oauthTokenValue(t, "user-access-token", time.Now().Add(time.Hour))
-	tests := []struct {
-		name   string
-		values map[string]any
-		want   string
-	}{
-		{
-			name: "machine active",
-			values: map[string]any{
-				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
-				auth.CONFIG_KEY_MACHINE_TOKEN:                         oauthTokenValue(t, "machine-access-token", time.Now().Add(time.Hour)),
-			},
-			want: auth.CONFIG_KEY_MACHINE_TOKEN,
-		},
-		{
-			name: "machine credential and a user token: the user token wins",
-			values: map[string]any{
-				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
-				auth.CONFIG_KEY_OAUTH_TOKEN:                           userToken,
-			},
-			want: auth.CONFIG_KEY_OAUTH_TOKEN,
-		},
-		{
-			name:   "user active",
-			values: map[string]any{auth.CONFIG_KEY_OAUTH_TOKEN: userToken},
-			want:   auth.CONFIG_KEY_OAUTH_TOKEN,
-		},
-		{
-			name:   "no credential",
-			values: map[string]any{},
-			want:   auth.CONFIG_KEY_OAUTH_TOKEN,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			config := withActiveCredential(t, configuration.NewWithOpts())
-			config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
-			for key, value := range tt.values {
-				config.Set(key, value)
-			}
-
-			assert.Equal(t, tt.want, auth.ActiveOAuthTokenKey(config))
-		})
-	}
-}
-
 func Test_GetOAuthTokenFromKey(t *testing.T) {
 	const key = "some_token_key"
 
