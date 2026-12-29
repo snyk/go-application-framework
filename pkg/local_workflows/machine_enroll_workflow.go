@@ -129,7 +129,7 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 			}
 		}
 		if err = forgetStoredTokens(invocationCtx.Context(), storeTimeout, invocationCtx.GetEnhancedLogger(), config, engineConfig); err != nil {
-			return nil, fmt.Errorf("enrolled as client %s, but a stored token could not be removed; the machine credential is used, but remove the stored token instead of enrolling again: %w", credential.ClientID, err)
+			return nil, fmt.Errorf("enrolled as client %s, but a stored token could not be removed, so the stored token is still used instead of the machine credential; log out to remove it, or fix the configuration storage and enroll again: %w", credential.ClientID, err)
 		}
 	} else {
 		// Long-lived hosts must see the new system credential without a restart.

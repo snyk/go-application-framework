@@ -331,12 +331,12 @@ func Test_TenantID_CachedMachineTenantIsNotReusedByACloneWithTheOAuthFlowOff(t *
 	server.AddOrg(testDefaultOrgID, testOrgTenantID)
 	config := configuration.NewWithOpts(configuration.WithCachingEnabled(time.Hour))
 	storeMachineCredential(t, config, server)
-	config.Set(configuration.AUTHENTICATION_TOKEN, testUserToken)
 	newTenantTestEngine(t, config, server)
 	require.Equal(t, testTenantID, config.GetString(configuration.TENANT))
 
 	clone := config.Clone()
 	clone.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, false)
+	clone.Set(configuration.AUTHENTICATION_TOKEN, testUserToken)
 
 	assert.Equal(t, testOrgTenantID, clone.GetString(configuration.TENANT))
 }

@@ -6,9 +6,6 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/snyk/error-catalog-golang-public/snyk"
-	"github.com/snyk/error-catalog-golang-public/snyk_errors"
-
 	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
@@ -70,11 +67,9 @@ func CreateAuthenticator(config configuration.Configuration, httpClient *http.Cl
 		// a stored credential that cannot be read is an error rather than a reason to fall back
 		identity, err := machinecredential.LoadIdentity(config)
 		switch {
-		case err != nil && systemScopeActive(config):
-			return &failingAuthenticator{err: &machinecredential.AuthenticationError{Err: snyk.NewUnauthorisedError(
-				"Machine authentication failed: "+err.Error(), snyk_errors.WithCause(err))}}
 		case err != nil:
-			return &failingAuthenticator{err: &machinecredential.AuthenticationError{Err: fmt.Errorf("machine authentication failed, the stored machine credential cannot be used: %w", err)}}
+			return &failingAuthenticator{err: &machinecredential.AuthenticationError{Err: fmt.Errorf(
+				"machine authentication failed, the stored machine credential cannot be used: %w. Enroll this machine again, or log in to authenticate as yourself", err)}}
 		case identity.System:
 			return NewOAuth2AuthenticatorWithOpts(config, WithHttpClient(httpClient), WithClientIdentity(identity), withBoundOrigin(identity.Origin))
 		}
@@ -104,8 +99,7 @@ func CurrentCredential(config configuration.Configuration) CredentialKind {
 	case CredentialKindUser, CredentialKindMachine, CredentialKindNone:
 		return kind
 	}
-	kind, _ := activeCredential(config)
-	return kind
+	return activeCredential(config)
 }
 
 type failingAuthenticator struct {
@@ -120,10 +114,4 @@ func (f *failingAuthenticator) IsSupported() bool { return true }
 
 func IsKnownOAuthEndpoint(endpoint string) bool {
 	return api.IsFedramp(endpoint)
-}
-
-// systemScopeActive reports whether the machine credential comes from the system scope, from one read.
-func systemScopeActive(config configuration.Configuration) bool {
-	_, scope := activeCredential(config)
-	return scope == credentialScopeSystem
 }

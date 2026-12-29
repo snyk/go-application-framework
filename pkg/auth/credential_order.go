@@ -32,49 +32,31 @@ func RegisterActiveCredential(config configuration.Configuration) error {
 		errs = append(errs, config.AddKeyDependency(CONFIG_KEY_ACTIVE_CREDENTIAL, key))
 	}
 	config.AddDefaultValue(CONFIG_KEY_ACTIVE_CREDENTIAL, func(c configuration.Configuration, _ any) (any, error) {
-		kind, _ := activeCredential(c)
-		return string(kind), nil
+		return string(activeCredential(c)), nil
 	})
 	return errors.Join(errs...)
 }
 
-// activeCredential decides by presence only, so a broken or expired credential fails instead of handing over. Kind and
-// scope come from one read of the machine credential.
-func activeCredential(config configuration.Configuration) (CredentialKind, credentialScope) {
+// activeCredential decides by presence only, so a broken or expired credential fails instead of handing over.
+func activeCredential(config configuration.Configuration) CredentialKind {
 	// the CLI turns the flag off for SNYK_TOKEN and SNYK_OAUTH_TOKEN, so an env token wins over the machine.
-	// the machine wins a tie with a user token. Login and enrolment replace each other, so both are stored only
-	// during a login, after a cleanup that failed, or in a hand-edited file.
 	oauthEnabled := config.GetBool(configuration.FF_OAUTH_AUTH_FLOW_ENABLED)
-	value, machineLayer, err := configuration.GetWithLayer(config, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-	stored, isString := value.(string)
-	present := err == nil && isString && stored != ""
-	if oauthEnabled && present && machineLayer != machinecredential.SystemLayer {
-		return CredentialKindMachine, credentialScopeUser
-	}
 	for _, key := range userTokenKeys {
 		// with the OAuth flow off the stored OAuth token is never sent
 		if key == CONFIG_KEY_OAUTH_TOKEN && !oauthEnabled {
 			continue
 		}
 		if config.GetString(key) != "" {
-			return CredentialKindUser, credentialScopeUser
+			return CredentialKindUser
 		}
 	}
-	// the system scope credential comes last, so a user can sign in with another account and a logout returns to it.
-	// A system file that cannot be read still counts, so that requests fail instead of going out unauthenticated.
-	if oauthEnabled && machineLayer == machinecredential.SystemLayer && (present || err != nil) {
-		return CredentialKindMachine, credentialScopeSystem
+	// a credential that cannot be read still counts, so that requests fail instead of going out unauthenticated
+	value, err := config.GetWithError(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	if stored, isString := value.(string); oauthEnabled && (err != nil || (isString && stored != "")) {
+		return CredentialKindMachine
 	}
-	return CredentialKindNone, credentialScopeUser
+	return CredentialKindNone
 }
-
-// credentialScope names where the active credential is stored. Only a machine credential can come from the system scope.
-type credentialScope string
-
-const (
-	credentialScopeUser   credentialScope = "user"
-	credentialScopeSystem credentialScope = "system"
-)
 
 // ActiveBoundOrigin returns the origin requests are bound to while the system scope machine credential is active, and ""
 // otherwise. A user scope credential is never bound, even when it stores an origin.

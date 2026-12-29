@@ -2354,9 +2354,17 @@ func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredential(t *t
 			values: map[string]string{
 				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
 				auth.CONFIG_KEY_MACHINE_TOKEN:                         createOAuthTokenWithAudience(t, machineRegion),
-				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithAudience(t, userRegion),
 			},
 			want: machineRegion,
+		},
+		{
+			name: "machine credential and a user token: the region of the user token",
+			values: map[string]string{
+				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
+				auth.CONFIG_KEY_MACHINE_TOKEN:                         createOAuthTokenWithAudience(t, machineRegion),
+				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithAudience(t, userRegion),
+			},
+			want: userRegion,
 		},
 		{
 			name: "user: the region of the user token, not of a machine token left behind",
@@ -2367,13 +2375,13 @@ func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredential(t *t
 			want: userRegion,
 		},
 		{
-			name: "machine enrolled before the upgrade: the configured region, not the token under the OAuth key",
+			name: "machine enrolled before the upgrade: the token under the OAuth key counts as a user token",
 			values: map[string]string{
 				configuration.API_URL: machineRegion,
 				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
 				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithAudience(t, userRegion),
 			},
-			want: machineRegion,
+			want: userRegion,
 		},
 	}
 
@@ -2425,6 +2433,7 @@ func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredentialWithC
 		require.Equal(t, userRegion, config.GetString(configuration.API_URL))
 
 		config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machineCredential)
+		config.Unset(auth.CONFIG_KEY_OAUTH_TOKEN)
 
 		assert.Equal(t, machineRegion, config.GetString(configuration.API_URL))
 	})

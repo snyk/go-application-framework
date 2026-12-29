@@ -136,17 +136,6 @@ func failsWithoutHeader(wantErr string) func(*testing.T, *fakeapi.Server, *http.
 	}
 }
 
-func failsWithCatalogDetail(wantDetail string) func(*testing.T, *fakeapi.Server, *http.Request, error) {
-	return func(t *testing.T, server *fakeapi.Server, req *http.Request, err error) {
-		t.Helper()
-		var catalogErr snyk_errors.Error
-		require.ErrorAs(t, err, &catalogErr)
-		assert.Contains(t, catalogErr.Detail, wantDetail)
-		assert.Empty(t, req.Header.Values("Authorization"))
-		assert.Zero(t, server.TokenAttempts(), "no machine token is minted")
-	}
-}
-
 type systemFile struct {
 	content string
 }
@@ -283,7 +272,7 @@ func Test_CredentialOrder(t *testing.T) {
 			check:    sendsMachineToken,
 		},
 		{
-			name: "enroll after a login: machine credential wins over the old API token",
+			name: "enroll after a login whose token was not removed: the API token wins over the machine credential",
 			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
 				t.Helper()
 				return map[string]any{
@@ -292,8 +281,8 @@ func Test_CredentialOrder(t *testing.T) {
 				}
 			},
 			env:      flagOn,
-			wantKind: auth.CredentialKindMachine,
-			check:    sendsMachineToken,
+			wantKind: auth.CredentialKindUser,
+			check:    sendsHeader("token old-api-token"),
 		},
 		{
 			name: "enroll: expired cached machine token is minted again",
@@ -335,7 +324,7 @@ func Test_CredentialOrder(t *testing.T) {
 			check:    sendsMachineToken,
 		},
 		{
-			name: "enrolled before the machine token had its own key: a fresh machine token is minted, not the old one sent",
+			name: "enrolled before the machine token had its own key: the token under the OAuth key counts as a user token",
 			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
 				t.Helper()
 				return map[string]any{
@@ -344,8 +333,8 @@ func Test_CredentialOrder(t *testing.T) {
 				}
 			},
 			env:      flagOn,
-			wantKind: auth.CredentialKindMachine,
-			check:    sendsMachineToken,
+			wantKind: auth.CredentialKindUser,
+			check:    sendsHeader("Bearer machine-cached-before-upgrade"),
 		},
 		{
 			name: "machine token without a machine credential: nothing is active and no header is sent",
@@ -358,7 +347,7 @@ func Test_CredentialOrder(t *testing.T) {
 			check:    sendsHeader(""),
 		},
 		{
-			name: "enroll: revoked machine client never sends the API token",
+			name: "revoked machine client and an old API token: the API token is sent",
 			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
 				t.Helper()
 				value := registeredMachine(t, server)
@@ -369,12 +358,8 @@ func Test_CredentialOrder(t *testing.T) {
 				}
 			},
 			env:      flagOn,
-			wantKind: auth.CredentialKindMachine,
-			check: func(t *testing.T, _ *fakeapi.Server, req *http.Request, err error) {
-				t.Helper()
-				require.Error(t, err)
-				assert.NotContains(t, req.Header.Get("Authorization"), "old-api-token")
-			},
+			wantKind: auth.CredentialKindUser,
+			check:    sendsHeader("token old-api-token"),
 		},
 		{
 			name: "enroll with an env token: the OAuth flag is off and the env token is sent",
@@ -411,7 +396,7 @@ func Test_CredentialOrder(t *testing.T) {
 			check:    sendsHeader("token api-token"),
 		},
 		{
-			name: "corrupt machine credential with the OAuth flag on: fails, never the user token",
+			name: "corrupt machine credential with the OAuth flag on: the user token is sent",
 			stored: func(*testing.T, *fakeapi.Server) map[string]any {
 				return map[string]any{
 					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: "{not json",
@@ -419,8 +404,8 @@ func Test_CredentialOrder(t *testing.T) {
 				}
 			},
 			env:      flagOn,
-			wantKind: auth.CredentialKindMachine,
-			check:    failsWithoutHeader("machine authentication failed, the stored machine credential cannot be used"),
+			wantKind: auth.CredentialKindUser,
+			check:    sendsHeader("token api-token"),
 		},
 		{
 			name: "expiry: OAuth token that cannot refresh fails and never sends the API token or a machine token",
@@ -461,7 +446,7 @@ func Test_CredentialOrder(t *testing.T) {
 			system:   func(*testing.T, *fakeapi.Server) *systemFile { return &systemFile{content: `{"half":`} },
 			env:      flagOn,
 			wantKind: auth.CredentialKindMachine,
-			check:    failsWithCatalogDetail("snyk.json cannot be used"),
+			check:    failsWithoutHeader("snyk.json cannot be used"),
 		},
 		{
 			name: "system scope and a corrupt user scope machine credential: fails, never the system scope credential",
@@ -590,6 +575,7 @@ func Test_CreateAuthenticator_CreatedBeforeAnEnrolmentStopsSendingTheUserToken(t
 
 	value, _ := machineCredentialValue(t)
 	config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
+	config.Unset(configuration.AUTHENTICATION_TOKEN)
 
 	req, err := http.NewRequest(http.MethodGet, "http://localhost/", http.NoBody)
 	require.NoError(t, err)
@@ -659,10 +645,13 @@ func Test_ActiveCredential_FollowsAChangeOfItsInputsWithCachingOn(t *testing.T) 
 
 	value, _ := machineCredentialValue(t)
 	config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
+	assert.Equal(t, string(auth.CredentialKindUser), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+
+	config.Unset(configuration.AUTHENTICATION_TOKEN)
 	assert.Equal(t, string(auth.CredentialKindMachine), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
 
 	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, false)
-	assert.Equal(t, string(auth.CredentialKindUser), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+	assert.Equal(t, string(auth.CredentialKindNone), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
 }
 
 func Test_MachineToken_IsCachedUnderItsOwnKey(t *testing.T) {
@@ -682,7 +671,7 @@ func Test_MachineToken_IsCachedUnderItsOwnKey(t *testing.T) {
 	assert.Empty(t, next.GetString(auth.CONFIG_KEY_OAUTH_TOKEN), "the OAuth key holds only user tokens")
 }
 
-func Test_MachineToken_ExpiryAfterAClientSecretLoginLeavesTheUserTokenUntouched(t *testing.T) {
+func Test_MachineToken_AClientSecretLoginWhoseMachineCredentialDeleteFailedSendsTheUserToken(t *testing.T) {
 	server := fakeapi.NewServer(t)
 	userToken := oauthTokenValue(t, "client-secret-user", time.Now().Add(20*time.Minute))
 	// a client-secret login whose machine credential delete failed
@@ -696,7 +685,7 @@ func Test_MachineToken_ExpiryAfterAClientSecretLoginLeavesTheUserTokenUntouched(
 
 	req, err := http.NewRequest(http.MethodGet, server.URL+"/rest/whoami", http.NoBody)
 	require.NoError(t, err)
-	sendsMachineToken(t, server, req, auth.CreateAuthenticator(config, server.Client()).AddAuthenticationHeader(req))
+	sendsHeader("Bearer client-secret-user")(t, server, req, auth.CreateAuthenticator(config, server.Client()).AddAuthenticationHeader(req))
 
 	assert.Equal(t, userToken, configuration.NewWithOpts(configuration.WithFiles("snyk")).GetString(auth.CONFIG_KEY_OAUTH_TOKEN))
 }
@@ -737,12 +726,12 @@ func Test_ActiveOAuthTokenKey(t *testing.T) {
 			want: auth.CONFIG_KEY_MACHINE_TOKEN,
 		},
 		{
-			name: "machine active without a machine token",
+			name: "machine credential and a user token: the user token wins",
 			values: map[string]any{
 				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
 				auth.CONFIG_KEY_OAUTH_TOKEN:                           userToken,
 			},
-			want: auth.CONFIG_KEY_MACHINE_TOKEN,
+			want: auth.CONFIG_KEY_OAUTH_TOKEN,
 		},
 		{
 			name:   "user active",
