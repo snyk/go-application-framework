@@ -167,6 +167,16 @@ func decode(value string, requireOrigin bool) (Credential, error) {
 	return Credential{ClientID: stored.ClientID, Key: key, Origin: origin}, nil
 }
 
+// StoredClientID returns the client id of a stored credential value without parsing its key, or "" when value
+// does not decode.
+func StoredClientID(value string) string {
+	var stored storedCredential
+	if json.Unmarshal([]byte(value), &stored) != nil {
+		return ""
+	}
+	return stored.ClientID
+}
+
 // Identity is a loaded credential that signs client assertions without exposing its key.
 type Identity struct {
 	ClientID string

@@ -1,10 +1,12 @@
 package auth
 
 import (
+	"encoding/json"
 	"errors"
 
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/pkg/configuration"
+	"golang.org/x/oauth2"
 )
 
 // CONFIG_KEY_ACTIVE_CREDENTIAL returns the CredentialKind requests are authenticated with. On a configuration
@@ -46,9 +48,11 @@ func activeCredential(config configuration.Configuration) CredentialKind {
 		if key == CONFIG_KEY_OAUTH_TOKEN && !oauthEnabled {
 			continue
 		}
-		if config.GetString(key) != "" {
-			return CredentialKindUser
+		value := config.GetString(key)
+		if value == "" || key == CONFIG_KEY_OAUTH_TOKEN && isStoredMachineToken(config, value) {
+			continue
 		}
+		return CredentialKindUser
 	}
 	// a credential that cannot be read still counts, so that requests fail instead of going out unauthenticated
 	value, err := config.GetWithError(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
@@ -56,4 +60,19 @@ func activeCredential(config configuration.Configuration) CredentialKind {
 		return CredentialKindMachine
 	}
 	return CredentialKindNone
+}
+
+// isStoredMachineToken reports whether oauthToken was issued to the stored machine client. An earlier release cached
+// machine tokens under the OAuth token key, and such a token cannot be refreshed.
+func isStoredMachineToken(config configuration.Configuration, oauthToken string) bool {
+	clientID := machinecredential.StoredClientID(config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
+	if clientID == "" {
+		return false
+	}
+	var token oauth2.Token
+	if json.Unmarshal([]byte(oauthToken), &token) != nil {
+		return false
+	}
+	payload, err := decodeTokenPayload(token.AccessToken)
+	return err == nil && authorizedParty(payload) == clientID
 }

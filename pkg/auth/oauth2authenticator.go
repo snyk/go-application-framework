@@ -722,10 +722,7 @@ func (o *oAuth2Authenticator) acceptsCachedToken(token *oauth2.Token) bool {
 	if err != nil {
 		return false
 	}
-	var client struct {
-		Azp string `json:"azp"`
-	}
-	if json.Unmarshal(payload, &client) != nil || client.Azp != o.assertionClientID {
+	if authorizedParty(payload) != o.assertionClientID {
 		return false
 	}
 	if o.origin == "" {

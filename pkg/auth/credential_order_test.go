@@ -202,6 +202,8 @@ func Test_CredentialOrder(t *testing.T) {
 	flagOn := map[string]any{configuration.FF_OAUTH_AUTH_FLOW_ENABLED: true}
 	flagOff := map[string]any{configuration.FF_OAUTH_AUTH_FLOW_ENABLED: false}
 	valid := time.Now().Add(20 * time.Minute)
+	machineTokenBeforeUpgrade := unsignedToken(t, map[string]any{"aud": []string{"https://api.eu.snyk.io"}, "azp": "client-1"})
+	userLoginToken := unsignedToken(t, map[string]any{"aud": []string{"https://api.eu.snyk.io"}, "azp": "user-client"})
 	expired := time.Now().Add(-time.Minute)
 	cachedMachineToken := unsignedToken(t, map[string]any{"azp": "client-1"})
 	foreignAudienceToken := unsignedToken(t, map[string]any{"aud": []string{"https://api.eu.snyk.io"}, "azp": "client-1"})
@@ -359,17 +361,34 @@ func Test_CredentialOrder(t *testing.T) {
 			check:    sendsHeader("Bearer " + foreignAudienceToken),
 		},
 		{
-			name: "enrolled before the machine token had its own key: the token under the OAuth key counts as a user token",
+			name: "enrolled before the machine token had its own key: a fresh machine token is minted, not the old one sent",
 			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
 				t.Helper()
 				return map[string]any{
 					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
-					auth.CONFIG_KEY_OAUTH_TOKEN:                           oauthTokenValue(t, "machine-cached-before-upgrade", valid),
+					auth.CONFIG_KEY_OAUTH_TOKEN:                           oauthTokenValue(t, machineTokenBeforeUpgrade, valid),
+				}
+			},
+			env:      flagOn,
+			wantKind: auth.CredentialKindMachine,
+			check: func(t *testing.T, server *fakeapi.Server, req *http.Request, err error) {
+				t.Helper()
+				sendsMachineToken(t, server, req, err)
+				assert.NotContains(t, req.Header.Get("Authorization"), machineTokenBeforeUpgrade)
+			},
+		},
+		{
+			name: "enrolled and logged in with another client: the user token wins over the machine credential",
+			stored: func(t *testing.T, server *fakeapi.Server) map[string]any {
+				t.Helper()
+				return map[string]any{
+					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
+					auth.CONFIG_KEY_OAUTH_TOKEN:                           oauthTokenValue(t, userLoginToken, valid),
 				}
 			},
 			env:      flagOn,
 			wantKind: auth.CredentialKindUser,
-			check:    sendsHeader("Bearer machine-cached-before-upgrade"),
+			check:    sendsHeader("Bearer " + userLoginToken),
 		},
 		{
 			name: "machine token without a machine credential: nothing is active and no header is sent",

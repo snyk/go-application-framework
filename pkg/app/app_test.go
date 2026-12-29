@@ -155,9 +155,15 @@ func serveResettingConnection(conn net.Conn, idx int, resetsBeforeSuccess int, l
 
 func createOAuthTokenWithAudience(t *testing.T, audience string) string {
 	t.Helper()
+	return createOAuthTokenWithClaims(t, audience, nil)
+}
+
+func createOAuthTokenWithClaims(t *testing.T, audience string, privateClaims map[string]any) string {
+	t.Helper()
 	header := &jws.Header{}
 	claims := &jws.ClaimSet{
-		Aud: audience,
+		Aud:           audience,
+		PrivateClaims: privateClaims,
 	}
 	pk, err := rsa.GenerateKey(rand.Reader, 2048)
 	assert.NoError(t, err)
@@ -2375,13 +2381,13 @@ func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredential(t *t
 			want: userRegion,
 		},
 		{
-			name: "machine enrolled before the upgrade: the token under the OAuth key counts as a user token",
+			name: "machine enrolled before the upgrade: the configured region, not the machine token under the OAuth key",
 			values: map[string]string{
 				configuration.API_URL: machineRegion,
 				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
-				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithAudience(t, userRegion),
+				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithClaims(t, userRegion, map[string]any{"azp": "client-1"}),
 			},
-			want: userRegion,
+			want: machineRegion,
 		},
 	}
 
