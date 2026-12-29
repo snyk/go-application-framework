@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"maps"
 	"math"
 	"net/url"
 	"os"
@@ -108,6 +109,7 @@ type extendedViper struct {
 	viper               *viper.Viper
 	alternativeKeys     map[string][]string
 	defaultValues       map[string]DefaultValueFunction
+	writeFunctions      map[string]WriteFunction
 	configType          configType
 	flagsets            []*pflag.FlagSet
 	storage             Storage
@@ -431,6 +433,7 @@ func newExtendedViper() *extendedViper {
 		viper:                viper.New(),
 		alternativeKeys:      make(map[string][]string),
 		defaultValues:        make(map[string]DefaultValueFunction),
+		writeFunctions:       make(map[string]WriteFunction),
 		persistedKeys:        make(map[string]bool),
 		interkeyDependencies: make(map[string][]string),
 	}
@@ -639,6 +642,11 @@ func (ev *extendedViper) copyRegistrationsTo(dst *extendedViper) (bool, time.Dur
 			dst.defaultValues[k] = v
 		}
 	}
+	for k, v := range ev.writeFunctions {
+		if _, ok := dst.writeFunctions[k]; !ok {
+			dst.writeFunctions[k] = v
+		}
+	}
 	for k, v := range ev.alternativeKeys {
 		if _, ok := dst.alternativeKeys[k]; !ok {
 			dst.alternativeKeys[k] = slices.Clone(v)
@@ -755,6 +763,7 @@ func (ev *extendedViper) Clone() Configuration {
 		panic("cloned configuration is of different type")
 	}
 	evClone.ignoredEnvVars = slices.Clone(ev.ignoredEnvVars)
+	evClone.writeFunctions = maps.Clone(ev.writeFunctions)
 	evClone.layers = ev.layers
 	evClone.loadErr = ev.loadErr
 
@@ -793,11 +802,17 @@ func (ev *extendedViper) Set(key string, value interface{}) {
 	ev.mutex.Lock()
 	localStorage := ev.storage
 	isPersisted := ev.persistedKeys[key]
+	write := ev.writeFunctions[key]
 	ev.viper.Set(key, value)
 	ev.clearCache(key)
 
 	ev.mutex.Unlock()
 
+	if write != nil {
+		//nolint:errcheck // breaking api change needed to fix this
+		_ = write(ev, key, value)
+		return
+	}
 	if localStorage != nil && isPersisted {
 		//nolint:errcheck // breaking api change needed to fix this
 		_ = localStorage.Set(key, value)
@@ -889,7 +904,7 @@ func (ev *extendedViper) Unset(key string) {
 // SetWithError implements Configuration.SetWithError.
 func (ev *extendedViper) SetWithError(ctx context.Context, key string, value interface{}) error {
 	ev.mutex.Lock()
-	if !ev.persistedKeys[key] {
+	if !ev.persistedKeys[key] && ev.writeFunctions[key] == nil {
 		ev.viper.Set(key, value)
 		ev.clearCache(key)
 		ev.mutex.Unlock()
@@ -905,18 +920,29 @@ func (ev *extendedViper) UnsetWithError(ctx context.Context, key string) error {
 }
 
 func (ev *extendedViper) persistThenApply(ctx context.Context, keys []string, value interface{}) error {
+	writes, stored := ev.writeFunctionsFor(keys)
 	storage := ev.GetStorage()
-	if !hasStorage(storage) {
+	if len(stored) > 0 && !hasStorage(storage) {
 		return ErrNoStorage
 	}
-	if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
-		return fmt.Errorf("failed locking the configuration storage: %w", err)
-	}
-	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
-
-	for _, key := range keys {
-		if err := storage.Set(key, value); err != nil {
+	for i, write := range writes {
+		if write == nil {
+			continue
+		}
+		if err := write(ev, keys[i], value); err != nil {
 			return err
+		}
+	}
+	if len(stored) > 0 {
+		if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
+			return fmt.Errorf("failed locking the configuration storage: %w", err)
+		}
+		defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
+
+		for _, key := range stored {
+			if err := storage.Set(key, value); err != nil {
+				return err
+			}
 		}
 	}
 

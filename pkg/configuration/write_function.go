@@ -1,0 +1,51 @@
+package configuration
+
+import (
+	"errors"
+	"fmt"
+)
+
+// WriteFunction stores value for key in place of the configuration's storage. config is the configuration doing the
+// write, such as a clone, so the function can read its other keys. An unset passes a value for which IsKeyDeleted
+// reports true.
+type WriteFunction func(config Configuration, key string, value any) error
+
+// AddWriteFunction registers fn to store key, the write-side twin of a default value function. SetWithError and
+// UnsetWithError call fn in place of the storage, whether or not key is persisted, and apply the value in memory only
+// after fn succeeds. Set and Unset call it too and ignore its error, as they ignore a failed storage write. fn runs
+// without the configuration's lock or the storage lock, so it may read the configuration. Clone and Derive copy the
+// registration. Registering key again replaces its function.
+//
+// AddWriteFunction returns an error for a configuration that this package did not create, an empty key or a nil fn.
+func AddWriteFunction(config Configuration, key string, fn WriteFunction) error {
+	ev, ok := config.(*extendedViper)
+	if !ok {
+		return fmt.Errorf("cannot add a write function to configuration of type %T", config)
+	}
+	if key == "" {
+		return errors.New("cannot add a write function without a key")
+	}
+	if fn == nil {
+		return errors.New("cannot add a nil write function")
+	}
+
+	ev.mutex.Lock()
+	defer ev.mutex.Unlock()
+	ev.writeFunctions[key] = fn
+	return nil
+}
+
+// writeFunctionsFor returns the write function of each of keys, nil for a key without one, and the keys without one.
+func (ev *extendedViper) writeFunctionsFor(keys []string) ([]WriteFunction, []string) {
+	ev.mutex.RLock()
+	defer ev.mutex.RUnlock()
+	writes := make([]WriteFunction, len(keys))
+	var stored []string
+	for i, key := range keys {
+		writes[i] = ev.writeFunctions[key]
+		if writes[i] == nil {
+			stored = append(stored, key)
+		}
+	}
+	return writes, stored
+}
