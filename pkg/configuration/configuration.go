@@ -801,18 +801,13 @@ func (ev *extendedViper) clearCache(key string) {
 func (ev *extendedViper) Set(key string, value interface{}) {
 	ev.mutex.Lock()
 	localStorage := ev.storage
-	isPersisted := ev.persistedKeys[key]
-	write := ev.writeFunctions[key]
+	// a key with a write function is stored only by SetWithError and UnsetWithError, never in the wrong storage
+	isPersisted := ev.persistedKeys[key] && ev.writeFunctions[key] == nil
 	ev.viper.Set(key, value)
 	ev.clearCache(key)
 
 	ev.mutex.Unlock()
 
-	if write != nil {
-		//nolint:errcheck // breaking api change needed to fix this
-		_ = write(ev, key, value)
-		return
-	}
 	if localStorage != nil && isPersisted {
 		//nolint:errcheck // breaking api change needed to fix this
 		_ = localStorage.Set(key, value)

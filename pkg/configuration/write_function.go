@@ -12,7 +12,7 @@ type WriteFunction func(config Configuration, key string, value any) error
 
 // AddWriteFunction registers fn to store key, the write-side twin of a default value function. SetWithError and
 // UnsetWithError call fn in place of the storage, whether or not key is persisted, and apply the value in memory only
-// after fn succeeds. Set and Unset call it too and ignore its error, as they ignore a failed storage write. fn runs
+// after fn succeeds. Set and Unset never call fn and never write key to the storage; they change only memory. fn runs
 // without the configuration's lock or the storage lock, so it may read the configuration. Clone and Derive copy the
 // registration. Registering key again replaces its function.
 //

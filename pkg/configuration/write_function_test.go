@@ -120,9 +120,10 @@ func Test_WriteFunction_GivenARegisteredKey_WhenUnsetWithError_ThenTheFunctionRe
 	assert.NotContains(t, readStoredValues(t, path), "old_key")
 }
 
-func Test_WriteFunction_GivenARegisteredKey_WhenSetOrUnset_ThenTheFunctionWritesAndItsErrorIsIgnored(t *testing.T) {
+func Test_WriteFunction_GivenARegisteredPersistedKey_WhenSetOrUnset_ThenOnlyMemoryChanges(t *testing.T) {
 	config := configWithUntouchedStorage(t)
-	recorder := &writeRecorder{err: errors.New("cannot write")}
+	config.PersistInStorage(routedKey)
+	recorder := &writeRecorder{}
 	require.NoError(t, configuration.AddWriteFunction(config, routedKey, recorder.write))
 
 	config.Set(routedKey, "some-value")
@@ -130,10 +131,7 @@ func Test_WriteFunction_GivenARegisteredKey_WhenSetOrUnset_ThenTheFunctionWrites
 	config.Unset(routedKey)
 	assert.Empty(t, config.GetString(routedKey))
 
-	writes := recorder.recorded()
-	require.Len(t, writes, 2)
-	assert.Equal(t, "some-value", writes[0].value)
-	assert.True(t, configuration.IsKeyDeleted(writes[1].value))
+	assert.Empty(t, recorder.recorded())
 }
 
 func Test_WriteFunction_GivenACloneOrDerivedConfiguration_WhenSetWithError_ThenItWritesWithTheFunctionAndPassesItself(t *testing.T) {
