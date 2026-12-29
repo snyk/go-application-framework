@@ -123,9 +123,15 @@
 
 {{- define "resultHeader" }}
    {{- $metadata := .Get "metadata" }}
-   {{- $testingSubject := getValueFromConfig "targetDirectory" }}
+   {{- $targetDirectory := index $metadata "target-directory" }}
+   {{- if not $targetDirectory }}
+   {{- $targetDirectory = getValueFromConfig "targetDirectory" }}
+   {{- end }}
+   {{- $testingSubject := printf " (%s)" $targetDirectory }}
    {{- $targetFile := index $metadata "display-target-file" }}
-   {{- if $targetFile }} {{- $testingSubject = $targetFile }} {{- end }}
+   {{- if $targetFile }}
+   {{- $testingSubject = printf "%s (%s)" $targetDirectory $targetFile }}
+   {{- end }}
    {{- $dependencyCount := index $metadata "dependency-count" }}
    {{- /* Get all open issues, no matter what type */}}
    {{- $issues := getIssuesFromTestResult . }}
@@ -136,7 +142,7 @@
    {{- $depPaths := getIssueMetadata $issue "dependency-paths" }}
    {{- if $depPaths }}{{- $vulnerablePaths = add (len $depPaths) $vulnerablePaths }}{{- end }}
    {{- end }}
-   {{- printf "Testing  (%s) ..." $testingSubject | bold }}
+   {{- printf "Testing %s ..." $testingSubject | bold }}
    {{- "\n" }}
 
    {{- if gt (int $dependencyCount) 0 }}

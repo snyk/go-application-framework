@@ -2601,6 +2601,39 @@ func Test_UfmPresenter_HumanReadable_RecordedTargetId(t *testing.T) {
 	})
 }
 
+func Test_UfmPresenter_HumanReadable_ResultHeader(t *testing.T) {
+	const multiProjectFixture = "testdata/ufm/multi_project.testresult.json"
+	setInputDirectories := func(config configuration.Configuration) {
+		config.Set(configuration.INPUT_DIRECTORY, []string{"first-input", "second-input"})
+	}
+
+	t.Run("names each result's own directory and target file", func(t *testing.T) {
+		output := renderHumanReadableFixtureWithConfig(t, multiProjectFixture, setInputDirectories, func(r testapi.TestResult) {
+			r.SetMetadata(testapi.TestResultMetadataKeyTargetDirectory, "other-project")
+		})
+
+		assert.Contains(t, output, "Testing other-project (dotnet/obj/project.assets.json) ...")
+		assert.Contains(t, output, "Testing multi-project (ghost/package.json) ...")
+	})
+
+	t.Run("names the result's own directory without a target file", func(t *testing.T) {
+		output := renderHumanReadableFixtureWithConfig(t, multiProjectFixture, setInputDirectories, func(r testapi.TestResult) {
+			r.SetMetadata(testapi.TestResultMetadataKeyTargetDirectory, "other-project")
+			r.SetMetadata("display-target-file", "")
+		})
+
+		assert.Contains(t, output, "Testing  (other-project) ...")
+	})
+
+	t.Run("falls back to the input directory when the result records none", func(t *testing.T) {
+		output := renderHumanReadableFixtureWithConfig(t, "testdata/ufm/secrets.testresult.json", func(config configuration.Configuration) {
+			config.Set(configuration.INPUT_DIRECTORY, "input-project")
+		}, nil)
+
+		assert.Contains(t, output, "Testing  (input-project) ...")
+	})
+}
+
 // Test_UfmPresenter_SarifCodeAutomationDetailsID pins the Code automation ID
 // to the shape local_finding.sarif.tmpl produces, since consumers use it to
 // categorize SARIF uploads.

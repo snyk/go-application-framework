@@ -1,4 +1,4 @@
-[1mTesting  (dotnet/obj/project.assets.json) ...[0m
+[1mTesting multi-project (dotnet/obj/project.assets.json) ...[0m
 
 Tested 84 dependencies for known issues, found 6 issues, 9 vulnerable paths.
 
@@ -62,7 +62,7 @@ Tested 84 dependencies for known issues, found 6 issues, 9 vulnerable paths.
 
 ─────────────────────────────────────────────────────
 
-[1mTesting  (ghost/package.json) ...[0m
+[1mTesting multi-project (ghost/package.json) ...[0m
 
 Tested 23 dependencies for known issues, found 19 issues, 27 vulnerable paths.
 
@@ -259,7 +259,7 @@ Tested 23 dependencies for known issues, found 19 issues, 27 vulnerable paths.
 
 ─────────────────────────────────────────────────────
 
-[1mTesting  (golang/go.mod) ...[0m
+[1mTesting multi-project (golang/go.mod) ...[0m
 
 Tested 29 dependencies for known issues, found 1 issues, 1 vulnerable paths.
 
@@ -288,7 +288,7 @@ Tested 29 dependencies for known issues, found 1 issues, 1 vulnerable paths.
 
 ─────────────────────────────────────────────────────
 
-[1mTesting  (maven/pom.xml) ...[0m
+[1mTesting multi-project (maven/pom.xml) ...[0m
 
 Tested 4 dependencies for known issues, found 0 issues, 0 vulnerable paths.
 
@@ -308,7 +308,7 @@ Tested 4 dependencies for known issues, found 0 issues, 0 vulnerable paths.
 
 ─────────────────────────────────────────────────────
 
-[1mTesting  (not-python/requirements.txt) ...[0m
+[1mTesting multi-project (not-python/requirements.txt) ...[0m
 
 Tested 7 dependencies for known issues, found 11 issues, 22 vulnerable paths.
 
@@ -435,7 +435,7 @@ Tested 7 dependencies for known issues, found 11 issues, 22 vulnerable paths.
 
 ─────────────────────────────────────────────────────
 
-[1mTesting  (python/requirements.txt) ...[0m
+[1mTesting multi-project (python/requirements.txt) ...[0m
 
 Tested 7 dependencies for known issues, found 11 issues, 22 vulnerable paths.
 
@@ -562,7 +562,7 @@ Tested 7 dependencies for known issues, found 11 issues, 22 vulnerable paths.
 
 ─────────────────────────────────────────────────────
 
-[1mTesting  (tsc/package.json) ...[0m
+[1mTesting multi-project (tsc/package.json) ...[0m
 
 Tested 23 dependencies for known issues, found 19 issues, 27 vulnerable paths.
 
