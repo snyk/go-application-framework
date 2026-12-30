@@ -228,7 +228,7 @@ func deleteMachineCredentials(configs map[string]configuration.Configuration, na
 	}
 	for _, name := range names {
 		ctx, cancel := context.WithTimeout(context.Background(), clearCredentialTimeout)
-		err := machinecredential.Clear(ctx, configs[name])
+		err := configs[name].UnsetWithError(ctx, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 		cancel()
 		if err != nil {
 			// the machine stays active, so it keeps its token and the region the token was minted in
@@ -236,25 +236,21 @@ func deleteMachineCredentials(configs map[string]configuration.Configuration, na
 		}
 	}
 	var errs []error
-	var failedStorages []configuration.Storage
+	var failed failedStorages
 	for _, name := range slices.Sorted(maps.Keys(configs)) {
 		c := configs[name]
 		// another process holding the machine credential may have minted a token this process never read
 		if !slices.Contains(names, name) && c.GetString(auth.CONFIG_KEY_MACHINE_TOKEN) == "" {
 			continue
 		}
-		storage := c.GetStorage()
-		if storage != nil && slices.Contains(failedStorages, storage) {
+		if failed.has(c) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), clearCredentialTimeout)
 		err := c.UnsetWithError(ctx, auth.CONFIG_KEY_MACHINE_TOKEN)
 		cancel()
-		switch {
-		case errors.Is(err, configuration.ErrNoStorage):
-			c.Unset(auth.CONFIG_KEY_MACHINE_TOKEN)
-		case err != nil:
-			failedStorages = append(failedStorages, storage)
+		if err != nil {
+			failed.add(c)
 			errs = append(errs, fmt.Errorf("the login succeeded, but the machine token is still stored in the %s configuration: %w", name, err))
 		}
 	}
@@ -310,8 +306,7 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 		logger.Printf("Headless: %v", headless)
 
 		// the login page and token endpoint follow the configured region, not the machine token's
-		loginConfig := config.Clone()
-		useUserCredential(loginConfig)
+		loginConfig := withoutStoredCredentials(config)
 		err = newAuthenticator(loginConfig).Authenticate()
 		if err != nil {
 			return err
@@ -331,12 +326,10 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 		pat := config.GetString(ConfigurationNewAuthenticationToken)
 
 		logger.Print("Validating pat")
-		whoamiConfig := config.Clone()
-		whoamiConfig.ClearCache()
+		whoamiConfig := withoutStoredCredentials(config)
 		// we don't want to use the cache here, so this is a workaround
 		whoamiConfig.Set(configuration.FLAG_EXPERIMENTAL, true)
 		whoamiConfig.Set(configuration.AUTHENTICATION_TOKEN, pat)
-		useUserCredential(whoamiConfig)
 		_, whoamiErr := engine.InvokeWithConfig(workflow.NewWorkflowIdentifier("whoami"), whoamiConfig)
 		if whoamiErr != nil {
 			// reset config file
@@ -357,11 +350,9 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 			logger.Debug().Err(err).Msg("Failed to output authenticated message")
 		}
 	} else { // LEGACY flow
-		legacyConfig := config.Clone()
+		legacyConfig := withoutStoredCredentials(config)
 		legacyConfig.Set(configuration.RAW_CMD_ARGS, os.Args[1:])
 		legacyConfig.Set(configuration.WORKFLOW_USE_STDIO, true)
-		legacyConfig.Set(configuration.AUTHENTICATION_TOKEN, "") // clear token to avoid using it during authentication
-		useUserCredential(legacyConfig)
 
 		_, legacyCLIError := engine.InvokeWithConfig(workflow.NewWorkflowIdentifier("legacycli"), legacyConfig)
 		if legacyCLIError != nil {
@@ -371,14 +362,6 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 	}
 
 	return err
-}
-
-// useUserCredential makes config and its later clones authenticate with the user token, whatever else is stored.
-func useUserCredential(config configuration.Configuration) {
-	config.AddDefaultValue(auth.CONFIG_KEY_ACTIVE_CREDENTIAL, func(configuration.Configuration, any) (any, error) {
-		return string(auth.CredentialKindUser), nil
-	})
-	config.ClearCache()
 }
 
 func clearUserTokens(logger *zerolog.Logger, config, globalConfig configuration.Configuration) {
@@ -422,7 +405,7 @@ func authenticateWithPrivateKey(invocationCtx workflow.InvocationContext, logger
 	if err = checkPrivateKeyStorage(invocationCtx.Context(), config); err != nil {
 		return err
 	}
-	token, err := mintToken(invocationCtx.GetNetworkAccess().GetUnauthorizedHttpClient(), apiURLWithoutStoredTokens(config), credential)
+	token, err := mintToken(invocationCtx.GetNetworkAccess().GetUnauthorizedHttpClient(), withoutStoredCredentials(config).GetString(configuration.API_URL), credential)
 	if err != nil {
 		return err
 	}
@@ -447,16 +430,20 @@ func authenticateWithPrivateKey(invocationCtx workflow.InvocationContext, logger
 	return nil
 }
 
-// apiURLWithoutStoredTokens hides the stored user and machine tokens, whose region would win over the
-// configured API URL, and the system scope, whose bound origin would replace it, on a clone: a clone does not
+// withoutStoredCredentials returns a clone of config that ignores the stored machine credential, in whichever file it
+// is, and the stored user and machine tokens, so its API URL is the configured one or the default. A clone does not
 // inherit the persisted keys, so its Sets never reach the storage.
-func apiURLWithoutStoredTokens(config configuration.Configuration) string {
-	urlConfig := config.Clone()
-	urlConfig.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, false)
-	urlConfig.Set(configuration.AUTHENTICATION_TOKEN, "")
-	urlConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, "")
-	urlConfig.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "")
-	return urlConfig.GetString(configuration.API_URL)
+func withoutStoredCredentials(config configuration.Configuration) configuration.Configuration {
+	clone := config.Clone()
+	clone.AddDefaultValue(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, func(configuration.Configuration, any) (any, error) {
+		return "", nil
+	})
+	for _, key := range []string{configuration.AUTHENTICATION_TOKEN, configuration.AUTHENTICATION_BEARER_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, auth.CONFIG_KEY_MACHINE_TOKEN} {
+		clone.Set(key, "")
+	}
+	// the cache is copied from config and still holds values derived from the hidden credentials
+	clone.ClearCache()
+	return clone
 }
 
 func checkPrivateKeyStorage(ctx context.Context, config configuration.Configuration) error {

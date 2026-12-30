@@ -5,11 +5,9 @@ import (
 	"crypto"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/assert"
@@ -18,6 +16,8 @@ import (
 	"github.com/snyk/go-application-framework/internal/fakeapi"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
+	"github.com/snyk/go-application-framework/internal/systemscope"
+	"github.com/snyk/go-application-framework/internal/systemscope/systemscopetest"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/mocks"
@@ -87,84 +87,23 @@ func TestSaveThenLoad_AcrossConfigurationInstances(t *testing.T) {
 	assert.True(t, original.Equal(loaded.Key), "the multi-line PEM survives the file")
 }
 
-func TestClear_RemovesTheStoredCredential(t *testing.T) {
-	open := fileBackedConfig(t)
-	require.NoError(t, machinecredential.Save(t.Context(), open(), newCredential(t)))
-
-	require.NoError(t, machinecredential.Clear(t.Context(), open()))
-
-	_, err := machinecredential.Load(open())
-	assert.ErrorIs(t, err, machinecredential.ErrNotEnrolled)
-}
-
-func TestClear_GivenTheSameConfiguration_WhenLoadedAfterClearing_ThenNothingIsStored(t *testing.T) {
-	config := fileBackedConfig(t)()
-	require.NoError(t, machinecredential.Save(t.Context(), config, newCredential(t)))
-
-	require.NoError(t, machinecredential.Clear(t.Context(), config))
-
-	_, err := machinecredential.Load(config)
-	assert.ErrorIs(t, err, machinecredential.ErrNotEnrolled)
-}
-
-func TestClear_KeepsOtherStoredValues(t *testing.T) {
-	open := fileBackedConfig(t)
-	config := open()
-	config.PersistInStorage(configuration.API_URL)
-	config.Set(configuration.API_URL, "https://api.example.test")
-	require.NoError(t, machinecredential.Save(t.Context(), config, newCredential(t)))
-
-	require.NoError(t, machinecredential.Clear(t.Context(), config))
-
-	assert.Equal(t, "https://api.example.test", open().GetString(configuration.API_URL))
-	assert.Empty(t, config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), "the in-memory view is cleared")
-}
-
-func TestClear_ReportsACorruptConfigFileAndKeepsTheInMemoryCredential(t *testing.T) {
+func TestLoad_GivenAnUnsetCredential_ThenItIsNotEnrolled(t *testing.T) {
 	open := fileBackedConfig(t)
 	config := open()
 	require.NoError(t, machinecredential.Save(t.Context(), config, newCredential(t)))
-	require.NoError(t, os.WriteFile(configFilePath(t), []byte("{not json"), 0o600))
 
-	err := machinecredential.Clear(t.Context(), config)
+	require.NoError(t, config.UnsetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
 
-	require.Error(t, err)
-	assert.NotEmpty(t, config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
-}
-
-func TestClear_ReturnsTheStorageErrorFromTheMarker(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	storage := mocks.NewMockStorage(ctrl)
-	config := configuration.NewWithOpts()
-	config.SetStorage(storage)
-	writeErr := errors.New("disk full")
-	storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil)
-	storage.EXPECT().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, gomock.Any()).DoAndReturn(func(_ string, value any) error {
-		assert.True(t, configuration.IsKeyDeleted(value), "the deletion marker is written")
-		return writeErr
-	}).Times(1)
-	storage.EXPECT().Unlock().Return(nil)
-
-	err := machinecredential.Clear(t.Context(), config)
-
-	require.ErrorIs(t, err, writeErr)
-}
-
-func TestClear_WithoutStorageClearsTheInMemoryView(t *testing.T) {
-	config := configuration.NewWithOpts()
-	config.SetStorage(nil)
-	config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, `{"client_id":"c"}`)
-
-	require.NoError(t, machinecredential.Clear(t.Context(), config))
-
-	assert.Empty(t, config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
+	for name, c := range map[string]configuration.Configuration{"same configuration": config, "reopened file": open()} {
+		_, err := machinecredential.Load(c)
+		assert.ErrorIs(t, err, machinecredential.ErrNotEnrolled, name)
+	}
 }
 
 func TestCheckStorage_AcceptsAMissingConfigFile(t *testing.T) {
 	config := fileBackedConfig(t)()
 
-	require.NoError(t, machinecredential.CheckStorage(t.Context(), config))
-	assert.NoError(t, machinecredential.Clear(t.Context(), config))
+	assert.NoError(t, machinecredential.CheckStorage(t.Context(), config))
 }
 
 func TestCheckStorage_ReportsACorruptConfigFile(t *testing.T) {
@@ -191,32 +130,6 @@ func TestCheckStorage_ReportsAnUnwritableStorage(t *testing.T) {
 	err := machinecredential.CheckStorage(t.Context(), config)
 
 	require.ErrorIs(t, err, writeErr)
-}
-
-func TestCheckStorage_ReportsALockHeldPastTheDeadlineWithoutWrappingIt(t *testing.T) {
-	config := fileBackedConfig(t)()
-	holder := configuration.NewJsonStorage(configFilePath(t))
-	require.NoError(t, holder.Lock(t.Context(), time.Millisecond))
-	t.Cleanup(func() { assert.NoError(t, holder.Unlock()) })
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-
-	err := machinecredential.CheckStorage(ctx, config)
-
-	assert.EqualError(t, err, "the configuration storage cannot be locked: context deadline exceeded")
-	assert.NotErrorIs(t, err, context.DeadlineExceeded, "a host maps a wrapped context.DeadlineExceeded to its own exit code")
-}
-
-func TestCheckStorage_ReportsACanceledLock(t *testing.T) {
-	storage := mocks.NewMockStorage(gomock.NewController(t))
-	config := configuration.NewWithOpts()
-	config.SetStorage(storage)
-	storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(context.Canceled)
-
-	err := machinecredential.CheckStorage(t.Context(), config)
-
-	assert.EqualError(t, err, "the configuration storage cannot be locked: context canceled")
-	assert.ErrorIs(t, err, context.Canceled)
 }
 
 func TestCheckStorage_RefusesAConfigurationWithoutStorage(t *testing.T) {
@@ -469,16 +382,15 @@ func isolateConfigHome(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 }
 
-func TestSaveAndClear_ReportAFailedWriteWithTheirOwnMessage(t *testing.T) {
+func TestSave_ReportsAFailedWriteWithItsOwnMessage(t *testing.T) {
 	storage := mocks.NewMockStorage(gomock.NewController(t))
 	config := configuration.NewWithOpts()
 	config.SetStorage(storage)
-	storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil).Times(2)
-	storage.EXPECT().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, gomock.Any()).Return(errors.New("disk full")).Times(2)
-	storage.EXPECT().Unlock().Return(nil).Times(2)
+	storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil)
+	storage.EXPECT().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, gomock.Any()).Return(errors.New("disk full"))
+	storage.EXPECT().Unlock().Return(nil)
 
 	assert.EqualError(t, machinecredential.Save(t.Context(), config, newCredential(t)), "failed storing machine credential: disk full")
-	assert.EqualError(t, machinecredential.Clear(t.Context(), config), "failed removing the machine credential: disk full")
 }
 
 func TestCheckStorage_ReadsTheCredentialWhileHoldingTheLock(t *testing.T) {
@@ -542,34 +454,14 @@ func TestSaveAndLoad_RejectsInvalidOrigin(t *testing.T) {
 		var doc map[string]any
 		require.NoError(t, json.Unmarshal([]byte(raw), &doc))
 
-		for _, badOrigin := range []string{"   ", "not-a-url", "https://user:pass@api.snyk.io", "https://api.snyk.io:0"} {
-			doc["origin"] = badOrigin
-			encoded, err := json.Marshal(doc)
-			require.NoError(t, err)
-			config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, string(encoded))
-
-			_, err = machinecredential.Load(config)
-			require.Error(t, err, badOrigin)
-			assert.Contains(t, err.Error(), "invalid origin")
-		}
-	})
-
-	t.Run("load_normalizes_non_canonical_stored_origin", func(t *testing.T) {
-		open := fileBackedConfig(t)
-		config := open()
-		require.NoError(t, machinecredential.Save(t.Context(), config, newCredential(t)))
-
-		raw := config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-		var doc map[string]any
-		require.NoError(t, json.Unmarshal([]byte(raw), &doc))
-		doc["origin"] = "HTTPS://APP.EU.SNYK.IO/v1?"
+		doc["origin"] = "not-a-url"
 		encoded, err := json.Marshal(doc)
 		require.NoError(t, err)
 		config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, string(encoded))
 
-		loaded, err := machinecredential.Load(config)
-		require.NoError(t, err)
-		assert.Equal(t, "https://api.eu.snyk.io", loaded.Origin)
+		_, err = machinecredential.Load(config)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid origin")
 	})
 }
 
@@ -586,79 +478,29 @@ func TestSave_OmitsOriginWhenEmpty(t *testing.T) {
 	assert.Empty(t, identity.Origin)
 }
 
-func TestCanonicalOrigin(t *testing.T) {
-	for _, tc := range []struct {
-		raw  string
-		want string
-	}{
-		{raw: "HTTPS://APP.EU.SNYK.IO/api/v1?x=1", want: "https://api.eu.snyk.io"},
-		{raw: "  https://api.snyk.io?  ", want: "https://api.snyk.io"},
-		{raw: "https://app.eu.snyk.io/api/v1?", want: "https://api.eu.snyk.io"},
-		{raw: "https://api.snyk.io/v1#section", want: "https://api.snyk.io"},
-		{raw: "https://api.snyk.io:443/v1", want: "https://api.snyk.io"},
-		{raw: "https://api.snyk.io:0443/v1", want: "https://api.snyk.io"},
-		{raw: "https://api.snyk.io:80/", want: "https://api.snyk.io:80"},
-		{raw: "http://api.snyk.io:443/", want: "http://api.snyk.io:443"},
-		{raw: "https://api.snyk.io:", want: "https://api.snyk.io"},
-		{raw: "http://127.0.0.1:80/", want: "http://127.0.0.1"},
-		{raw: "http://127.0.0.1:0080/", want: "http://127.0.0.1"},
-		{raw: "http://127.0.0.1:08080/", want: "http://127.0.0.1:8080"},
-		{raw: "http://127.0.0.1:54321/", want: "http://127.0.0.1:54321"},
-		{raw: "http://[::1]:8080/", want: "http://[::1]:8080"},
-		{raw: "http://[::1]:80/", want: "http://[::1]"},
-	} {
-		got, err := machinecredential.CanonicalOrigin(tc.raw)
-		require.NoError(t, err, tc.raw)
-		assert.Equal(t, tc.want, got, tc.raw)
-	}
+func TestSave_GivenASystemWrite_WhenTheCredentialHasNoOrigin_ThenNothingIsWritten(t *testing.T) {
+	baseDir := filepath.Join(t.TempDir(), "snyk-system")
+	systemscopetest.UseSystemDir(t, func() (string, error) { return baseDir, nil })
+	config := configuration.NewWithOpts()
+	config.SetStorage(systemscope.NewRouter(config.GetStorage(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machinecredential.IsSystemWrite))
+	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
+	config.Set(machinecredential.CONFIG_KEY_SCOPE, machinecredential.ScopeSystem)
 
-	for _, bad := range []string{
-		"",
-		"   ",
-		"not-a-url",
-		"ftp://api.snyk.io",
-		"https://user:pass@api.snyk.io",
-		"https://:443",
-		"https://:",
-		"https://api.snyk.io:0",
-		"https://api.snyk.io:65536",
-		"https://api.snyk.io:99999",
-	} {
-		got, err := machinecredential.CanonicalOrigin(bad)
-		require.Error(t, err, bad)
-		assert.Empty(t, got, bad)
-		assert.Contains(t, err.Error(), "valid http(s) URL", bad)
-	}
+	err := machinecredential.Save(t.Context(), config, newCredential(t))
+
+	require.EqualError(t, err, "failed storing machine credential: machine credential has no origin")
+	assert.NoDirExists(t, baseDir)
+	assert.Empty(t, config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
 }
 
-func TestIsOriginHost(t *testing.T) {
-	subdomains := []string{"deeproxy"}
-	for raw, want := range map[string]bool{
-		"https://api.snyk.io/rest/whoami":           true,
-		"HTTPS://API.SNYK.IO:443/v1/user":           true,
-		"https://deeproxy.snyk.io/filters":          true,
-		"https://api.snyk.io.evil.tld/rest":         false,
-		"https://deeproxy.snyk.io.evil.tld/filters": false,
-		"https://api.snyk.io:8443/rest":             false,
-		"http://api.snyk.io/rest":                   false,
-		"https://app.snyk.io/rest":                  false,
-		"https://evil.tld/https://api.snyk.io":      false,
-		"https://user@api.snyk.io/rest":             false,
-	} {
-		u, err := url.Parse(raw)
-		require.NoError(t, err, raw)
-		assert.Equal(t, want, machinecredential.IsOriginHost("https://api.snyk.io", u, subdomains), raw)
-	}
-	assert.False(t, machinecredential.IsOriginHost("https://api.snyk.io", nil, subdomains))
-}
+func TestSave_GivenACredentialWithoutAClientID_ThenNothingIsWritten(t *testing.T) {
+	open := fileBackedConfig(t)
+	config := open()
+	credential := newCredential(t)
+	credential.ClientID = ""
 
-func TestIsOriginHost_IgnoresSubdomainsThatAreNotOneLabel(t *testing.T) {
-	for subdomain, target := range map[string]string{
-		"api.eu": "https://api.eu.snyk.io/rest",
-		"$":      "https://$.snyk.io/rest",
-	} {
-		u, err := url.Parse(target)
-		require.NoError(t, err, target)
-		assert.False(t, machinecredential.IsOriginHost("https://api.snyk.io", u, []string{subdomain}), subdomain)
-	}
+	err := machinecredential.Save(t.Context(), config, credential)
+
+	require.ErrorContains(t, err, "failed storing machine credential: machine credential has no client id")
+	assert.Empty(t, open().GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
 }

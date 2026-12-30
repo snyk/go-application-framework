@@ -1,4 +1,4 @@
-package machinecredential
+package systemscope
 
 import (
 	"path/filepath"
@@ -9,8 +9,6 @@ import (
 	"github.com/snyk/error-catalog-golang-public/snyk_errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
 func TestUnixSystemBaseDir(t *testing.T) {
@@ -33,8 +31,8 @@ func TestWindowsSystemBaseDir(t *testing.T) {
 	}
 }
 
-func TestSystemBaseDir_CurrentOS(t *testing.T) {
-	got, err := SystemBaseDir()
+func TestBaseDir_CurrentOS(t *testing.T) {
+	got, err := BaseDir()
 	require.NoError(t, err)
 	switch runtime.GOOS {
 	case "darwin":
@@ -47,7 +45,7 @@ func TestSystemBaseDir_CurrentOS(t *testing.T) {
 	}
 }
 
-func TestSystemFilePath(t *testing.T) {
+func TestFilePath(t *testing.T) {
 	base := t.TempDir()
 	codeInvalidName := cli.NewInvalidConfigProfileNameError("").ErrorCode
 
@@ -60,7 +58,7 @@ func TestSystemFilePath(t *testing.T) {
 		{profile: "work", want: filepath.Join(base, "snyk_profiles", "work.json")},
 		{profile: "a_b-1", want: filepath.Join(base, "snyk_profiles", "a_b-1.json")},
 	} {
-		got, err := SystemFilePath(base, tc.profile)
+		got, err := FilePath(base, tc.profile)
 		require.NoError(t, err, tc.profile)
 		assert.Equal(t, tc.want, got)
 	}
@@ -69,7 +67,7 @@ func TestSystemFilePath(t *testing.T) {
 		"Work", "bad name", "../escape", "a/b", "..", "a.b",
 		"con", "prn", "aux", "nul", "com1", "com9", "lpt1", "lpt9",
 	} {
-		got, err := SystemFilePath(base, badProfile)
+		got, err := FilePath(base, badProfile)
 		require.Error(t, err, "profile %q should be rejected", badProfile)
 		assert.Empty(t, got, badProfile)
 		var catalogErr snyk_errors.Error
@@ -78,25 +76,9 @@ func TestSystemFilePath(t *testing.T) {
 	}
 
 	for _, badBase := range []string{"", ".", "relative/dir", `\\server\share`, "//server/share", `\/server\share`, `/\server\share`, filepath.Join(base, "bad\x00dir")} {
-		got, err := SystemFilePath(badBase, "")
+		got, err := FilePath(badBase, "")
 		require.Error(t, err, "baseDir %q should be rejected", badBase)
 		assert.Empty(t, got, badBase)
 		assert.Contains(t, err.Error(), "system configuration directory", badBase)
 	}
-}
-
-func TestSystemScopeEnabled(t *testing.T) {
-	assert.False(t, SystemScopeEnabled(nil))
-
-	cfg := configuration.NewInMemory()
-	assert.False(t, SystemScopeEnabled(cfg))
-
-	cfg.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
-	assert.True(t, SystemScopeEnabled(cfg))
-
-	t.Run("env_var_opt_in_with_internal_prefix", func(t *testing.T) {
-		t.Setenv("INTERNAL_MANAGED_MODE_SYSTEM_SCOPE_ENABLED", "true")
-		envCfg := configuration.NewWithOpts(configuration.WithSupportedEnvVarPrefixes("snyk_", "internal_"))
-		assert.True(t, SystemScopeEnabled(envCfg))
-	})
 }

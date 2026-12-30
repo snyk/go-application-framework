@@ -57,7 +57,8 @@ type Configuration interface {
 	SetWithError(ctx context.Context, key string, value interface{}) error
 	// UnsetWithError deletes key and its alternative keys from the storage and from memory. Unlike Unset, it does
 	// not mark them for PersistInStorage. It writes under the storage lock, returns the storage error and leaves
-	// memory unchanged on failure. Without a storage it returns ErrNoStorage.
+	// memory unchanged on failure. Without a storage, or when the storage returns ErrNoStorage, it only deletes them
+	// from memory.
 	// It must not be called while holding the storage lock, which is not re-entrant.
 	UnsetWithError(ctx context.Context, key string) error
 	IsSet(key string) bool
@@ -87,6 +88,7 @@ type Configuration interface {
 
 	// PersistInStorage ensures that when Set is called with the given key, it will be persisted in the config file.
 	PersistInStorage(key string)
+	// SetStorage replaces the storage. A BoundStorage is bound to this configuration first.
 	SetStorage(storage Storage)
 	GetStorage() Storage
 
@@ -117,9 +119,7 @@ type extendedViper struct {
 	defaultCache        *cache.Cache
 
 	// pinnedFile is the file given to WithPinnedFile. When it is set, configFiles are not used.
-	pinnedFile      string
-	pinnedFileMode  *fs.FileMode
-	pinnedFileGroup *int
+	pinnedFile string
 	// pinRejected is true when pinnedFile cannot name a configuration file, see validatePinnedFile.
 	pinRejected bool
 	// loadErr is the error of loadFiles, kept for CheckStorage: why the configuration has no storage although it asked
@@ -143,11 +143,6 @@ type extendedViper struct {
 	ignoredEnvVars []string
 
 	interkeyDependencies map[string][]string
-
-	// layers is replaced, never changed in place, so a clone can share it.
-	layers []layer
-	// layerMapping is the mapping of WithLayerMapping. Only Derive uses it.
-	layerMapping func(LayerStorage) (LayerStorage, error)
 }
 
 // StandardDefaultValueFunction is a default value function that returns the default value if the existing value is nil.
@@ -295,34 +290,6 @@ func WithPinnedFile(path string) Opts {
 	}
 }
 
-// WithPinnedFileMode sets the permissions for writes to a pinned file (default 0600) and the max
-// permissions JsonStorage.Refresh allows. Modes must include 0600 with no group/other write, execute,
-// or non-permission bits (otherwise ErrPinnedFileUnusable). On Windows, only the read-only bit applies.
-// Has no effect without WithPinnedFile.
-func WithPinnedFileMode(mode fs.FileMode) Opts {
-	return func(c Configuration) {
-		ev, ok := c.(*extendedViper)
-		if !ok {
-			panic("configuration must be used with WithPinnedFileMode()")
-		}
-		ev.pinnedFileMode = &mode
-	}
-}
-
-// WithPinnedFileGroup sets the numeric Unix group ID on writes to a pinned file (default unchanged).
-// Values outside [0, math.MaxUint32) fail with ErrPinnedFileUnusable on all platforms; 0 is valid.
-// Applying a valid group on writes is a no-op on non-Unix platforms (including Windows).
-// Has no effect without WithPinnedFile.
-func WithPinnedFileGroup(gid int) Opts {
-	return func(c Configuration) {
-		ev, ok := c.(*extendedViper)
-		if !ok {
-			panic("configuration must be used with WithPinnedFileGroup()")
-		}
-		ev.pinnedFileGroup = &gid
-	}
-}
-
 // PinnedFile returns the cleaned path that WithPinnedFile pinned config to. It returns empty when config is not pinned or
 // WithPinnedFile rejected the path, see validatePinnedFile. It reports the path even when the file could not be read, so
 // a default that sits next to the file, such as the profile directory, does not depend on the contents of the file.
@@ -349,7 +316,11 @@ func StorageLocation(config Configuration) string {
 	if config == nil {
 		return ""
 	}
-	js, ok := config.GetStorage().(*JsonStorage)
+	storage := config.GetStorage()
+	if bound, ok := storage.(BoundStorage); ok {
+		storage = bound.Inner()
+	}
+	js, ok := storage.(*JsonStorage)
 	if !ok || js == nil || !filepath.IsAbs(js.path) {
 		return ""
 	}
@@ -465,20 +436,8 @@ func (ev *extendedViper) pinFile() error {
 		ev.useMemory()
 		return err
 	}
-	if err := validateFileOptions(ev.pinnedFileMode, ev.pinnedFileGroup); err != nil {
-		ev.useMemory()
-		return err
-	}
-
 	path := filepath.Clean(ev.pinnedFile)
-	options := []JsonOption{WithConfiguration(ev), withBlankFileAsEmpty(), withExactNumbers()}
-	if ev.pinnedFileMode != nil {
-		options = append(options, WithFileMode(*ev.pinnedFileMode))
-	}
-	if ev.pinnedFileGroup != nil {
-		options = append(options, WithFileGroup(*ev.pinnedFileGroup))
-	}
-	ev.storage = NewJsonStorage(path, options...)
+	ev.storage = NewJsonStorage(path, WithConfiguration(ev), withBlankFileAsEmpty(), withExactNumbers())
 	ev.configType = jsonFile
 	ev.viper.SetConfigFile(path)
 	ev.viper.SetConfigType(configFileType)
@@ -579,10 +538,11 @@ func readConfigFilesIntoViper(files []string, config *extendedViper) error {
 // The result copies the default value functions (shared by reference), alternative keys, key dependencies, persisted
 // keys, flag sets and supported environment variables and prefixes of base, and its automatic environment. Options in opts
 // apply first, so a registration in opts wins over the one of base for the same key. Values set on base, such as an
-// explicit MACHINE_ID, are not visible; Set what is needed. Layers are copied, or mapped with WithLayerMapping.
+// explicit MACHINE_ID, are not visible; Set what is needed.
 //
 // Persisted keys are copied, so a Set of one of them writes to the storage of the result. Without a storage, for example
-// without WithPinnedFile, Set changes memory only; CheckStorage tells why.
+// without WithPinnedFile, Set changes memory only; CheckStorage tells why. A BoundStorage of base is bound to the result
+// around the result's own file storage.
 //
 // A cache enabled on base is enabled on the result, with the TTL of base, unless opts enable a cache. Values are not
 // carried over, so a cache that base has turned off with its CONFIG_CACHE_DISABLED value is enabled on the result.
@@ -602,9 +562,6 @@ func Derive(base Configuration, opts ...Opts) (Configuration, error) {
 		opt(derived)
 	}
 	hasCache, cacheTTL := src.copyRegistrationsTo(derived)
-	if err := derived.inheritLayers(src.layerSnapshot()); err != nil {
-		return nil, fmt.Errorf("cannot derive configuration: %w", err)
-	}
 
 	if derived.GetAutomaticEnv() && len(ignoredEnvVarsOf(derived)) > 0 {
 		return nil, errors.New("cannot derive configuration: AutomaticEnv is incompatible with ignored environment variables")
@@ -617,12 +574,26 @@ func Derive(base Configuration, opts ...Opts) (Configuration, error) {
 	if err != nil {
 		log.Printf("configuration: continuing in memory, %v", err)
 	}
+	derived.bindStorageOf(src)
 
 	// last, so that the caller's cache option wins and no cache is set up for an invalid file
 	if hasCache && derived.defaultCache == nil {
 		WithCachingEnabled(cacheTTL)(derived)
 	}
 	return derived, nil
+}
+
+// bindStorageOf wraps the file storage of ev in the BoundStorage of src. Without a file storage, ev stays in memory.
+func (ev *extendedViper) bindStorageOf(src *extendedViper) {
+	bound, ok := src.GetStorage().(BoundStorage)
+	if !ok {
+		return
+	}
+	ev.mutex.Lock()
+	defer ev.mutex.Unlock()
+	if ev.storage != nil {
+		ev.storage = bound.Bind(ev, ev.storage)
+	}
 }
 
 // copyRegistrationsTo copies the registrations of ev to dst, where registrations already in dst win. It reports whether ev
@@ -755,7 +726,6 @@ func (ev *extendedViper) Clone() Configuration {
 		panic("cloned configuration is of different type")
 	}
 	evClone.ignoredEnvVars = slices.Clone(ev.ignoredEnvVars)
-	evClone.layers = ev.layers
 	evClone.loadErr = ev.loadErr
 
 	for k, v := range ev.alternativeKeys {
@@ -841,9 +811,10 @@ func (ev *extendedViper) bindEnv(key string) error {
 	return ev.viper.BindEnv(key)
 }
 
-// IsSet returns true if a value for the given key was explicitly set, or a layer for the key holds a value.
+// IsSet returns true if a value for the given key was explicitly set.
 func (ev *extendedViper) IsSet(key string) bool {
 	ev.mutex.RLock()
+	defer ev.mutex.RUnlock()
 
 	//nolint:errcheck // bindenv is actually best effort and we don't care about the error
 	_ = ev.bindEnv(key)
@@ -854,14 +825,7 @@ func (ev *extendedViper) IsSet(key string) bool {
 			isSet = ev.viper.IsSet(altKey)
 		}
 	}
-	layers := ev.layersFor(key)
-	ev.mutex.RUnlock()
-
-	if isSet {
-		return true
-	}
-	_, layerName, err := ev.readLayers(key, layers, nil)
-	return err == nil && layerName != ""
+	return isSet
 }
 
 // Unset removes a key and its alternatives from configuration when stored.
@@ -901,7 +865,15 @@ func (ev *extendedViper) SetWithError(ctx context.Context, key string, value int
 
 // UnsetWithError implements Configuration.UnsetWithError.
 func (ev *extendedViper) UnsetWithError(ctx context.Context, key string) error {
-	return ev.persistThenApply(ctx, append([]string{key}, ev.GetAlternativeKeys(key)...), keyDeleted)
+	keys := append([]string{key}, ev.GetAlternativeKeys(key)...)
+	err := ev.persistThenApply(ctx, keys, keyDeleted)
+	if !errors.Is(err, ErrNoStorage) {
+		return err
+	}
+	ev.mutex.Lock()
+	defer ev.mutex.Unlock()
+	ev.apply(keys, keyDeleted)
+	return nil
 }
 
 func (ev *extendedViper) persistThenApply(ctx context.Context, keys []string, value interface{}) error {
@@ -922,11 +894,16 @@ func (ev *extendedViper) persistThenApply(ctx context.Context, keys []string, va
 
 	ev.mutex.Lock()
 	defer ev.mutex.Unlock()
+	ev.apply(keys, value)
+	return nil
+}
+
+// apply sets keys in memory; the caller holds ev.mutex.
+func (ev *extendedViper) apply(keys []string, value interface{}) {
 	for _, key := range keys {
 		ev.viper.Set(key, value)
 		ev.clearCache(key)
 	}
-	return nil
 }
 
 // Get returns a configuration value.
@@ -938,12 +915,6 @@ func (ev *extendedViper) Get(key string) interface{} {
 
 // GetWithError returns a configuration value and the potential error returned by the DefaultValueFunction for the configuration value.
 func (ev *extendedViper) GetWithError(key string) (interface{}, error) {
-	value, _, err := ev.getWithLayer(key)
-	return value, err
-}
-
-// getWithLayer returns the value of key and the name of the layer that supplied it, "" for any other source.
-func (ev *extendedViper) getWithLayer(key string) (interface{}, string, error) {
 	var err error
 	var defaultFunc DefaultValueFunction
 	var value interface{}
@@ -953,46 +924,37 @@ func (ev *extendedViper) getWithLayer(key string) (interface{}, string, error) {
 
 	ev.mutex.Lock()
 	defaultFunc = ev.defaultValues[key]
-	layers := ev.layersFor(key)
 
 	// if enabled use cache
 	cacheEnabled, cacheDuration = ev.getCacheSettings()
 
 	if cacheEnabled {
 		localDefaultCache = ev.defaultCache
-		cached, valueIsCached := localDefaultCache.Get(key)
+		cachedValue, valueIsCached := localDefaultCache.Get(key)
 
 		// return cached value if found
-		if entry, ok := cached.(cacheEntry); valueIsCached && ok {
+		if valueIsCached {
 			ev.mutex.Unlock()
-			return entry.value, entry.layer, nil
+			return cachedValue, nil
 		}
 	}
 
 	value, err = ev.get(key)
 	ev.mutex.Unlock()
 
-	layerName := ""
-	if !hasValue(value) {
-		var layerErr error
-		value, layerName, layerErr = ev.readLayers(key, layers, value)
-		err = errors.Join(err, layerErr)
-	}
-
 	// if nothing was found in the cache, try to execute the default function
 	if defaultFunc != nil {
 		var defErr error
 		value, defErr = defaultFunc(ev, value)
 		err = errors.Join(err, defErr)
+
+		// if enabled and no error occurred, store value in cache
+		if cacheEnabled && err == nil {
+			localDefaultCache.Set(key, value, cacheDuration)
+		}
 	}
 
-	// if enabled and no error occurred, store value in cache
-	// Layer reads alone are not cached: one that finishes after a concurrent Set or cache clear would restore the older value.
-	if cacheEnabled && err == nil && defaultFunc != nil {
-		localDefaultCache.Set(key, cacheEntry{value: value, layer: layerName}, cacheDuration)
-	}
-
-	return value, layerName, err
+	return value, err
 }
 
 // GetStringWithError returns a configuration value as string.
@@ -1203,6 +1165,9 @@ func (ev *extendedViper) PersistInStorage(key string) {
 func (ev *extendedViper) SetStorage(storage Storage) {
 	ev.mutex.Lock()
 	defer ev.mutex.Unlock()
+	if bound, ok := storage.(BoundStorage); ok {
+		storage = bound.Bind(ev, nil)
+	}
 	ev.storage = storage
 }
 

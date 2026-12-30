@@ -1,4 +1,4 @@
-package machinecredential
+package systemscope
 
 import (
 	"errors"
@@ -7,26 +7,18 @@ import (
 	"strings"
 
 	"github.com/snyk/go-application-framework/internal/configprofile"
-	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
 )
 
 const systemConfigFileName = "snyk.json"
 
-// SystemScopeEnabled reports whether system-scope enrollment and system-scope credential reading
-// are enabled on config via configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED (defaults to false).
-// Callers that cache decisions derived from SystemScopeEnabled (such as active credential
-// selection) should register a dependency on that key.
-func SystemScopeEnabled(config configuration.Configuration) bool {
-	if config == nil {
-		return false
-	}
-	return config.GetBool(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED)
-}
+// EnrollBaseDir is the directory the system scope file is read and written under. Tests replace it so they run
+// against a temporary directory.
+var EnrollBaseDir = BaseDir
 
-// SystemBaseDir returns the fixed OS-specific directory holding system-scope credential files.
+// BaseDir returns the fixed OS-specific directory holding the system scope files.
 // User profile-directory overrides and user environment variables do not change it.
-func SystemBaseDir() (string, error) {
+func BaseDir() (string, error) {
 	return systemBaseDir()
 }
 
@@ -58,10 +50,10 @@ func hasUNCPrefix(p string) bool {
 	return len(p) >= 2 && (p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/')
 }
 
-// SystemFilePath returns the system-scope credential file path for profileName under baseDir.
+// FilePath returns the system scope file path for profileName under baseDir.
 // Empty or "default" selects <baseDir>/snyk.json; any other name must pass configprofile.ValidateName
 // and selects <baseDir>/snyk_profiles/<name>.json.
-func SystemFilePath(baseDir, profileName string) (string, error) {
+func FilePath(baseDir, profileName string) (string, error) {
 	if baseDir == "" || strings.ContainsRune(baseDir, 0) || hasUNCPrefix(baseDir) || !filepath.IsAbs(baseDir) {
 		return "", fmt.Errorf("system configuration directory %q must be a local absolute path", baseDir)
 	}

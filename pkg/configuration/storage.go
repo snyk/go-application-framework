@@ -34,6 +34,16 @@ type Storage interface {
 	Unlock() error
 }
 
+// BoundStorage is a Storage that reads the configuration it serves. Each configuration holds its own copy.
+type BoundStorage interface {
+	Storage
+	// Bind returns a copy of the storage for config. inner replaces the file storage of the copy. A nil inner keeps it.
+	// It must not call config: the configuration holds its lock while it binds.
+	Bind(config Configuration, inner Storage) Storage
+	// Inner returns the file storage of the configuration, nil for a configuration without one.
+	Inner() Storage
+}
+
 type EmptyStorage struct{}
 
 func (*EmptyStorage) Set(string, any) error {
@@ -76,10 +86,14 @@ var (
 // a write in place, which the storage falls back to when it cannot replace the file, would tear a later read.
 func CheckStorage(ctx context.Context, config Configuration, keys ...string) error {
 	storage := config.GetStorage()
+	fileStorage := storage
+	if bound, ok := storage.(BoundStorage); ok {
+		fileStorage = bound.Inner()
+	}
+	if ev, ok := config.(*extendedViper); ok && fileStorage == nil && ev.loadErr != nil {
+		return ev.loadErr
+	}
 	if !hasStorage(storage) {
-		if ev, ok := config.(*extendedViper); ok && storage == nil && ev.loadErr != nil {
-			return ev.loadErr
-		}
 		return ErrNoStorage
 	}
 

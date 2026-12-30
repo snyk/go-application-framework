@@ -38,6 +38,7 @@ import (
 	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/constants"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/machinecredential/machinecredentialtest"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/internal/mocks"
 	"github.com/snyk/go-application-framework/pkg/analytics"
@@ -155,9 +156,15 @@ func serveResettingConnection(conn net.Conn, idx int, resetsBeforeSuccess int, l
 
 func createOAuthTokenWithAudience(t *testing.T, audience string) string {
 	t.Helper()
+	return createOAuthTokenWithClaims(t, audience, nil)
+}
+
+func createOAuthTokenWithClaims(t *testing.T, audience string, privateClaims map[string]any) string {
+	t.Helper()
 	header := &jws.Header{}
 	claims := &jws.ClaimSet{
-		Aud: audience,
+		Aud:           audience,
+		PrivateClaims: privateClaims,
 	}
 	pk, err := rsa.GenerateKey(rand.Reader, 2048)
 	assert.NoError(t, err)
@@ -2340,9 +2347,7 @@ func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredential(t *t
 	const machineRegion, userRegion = "https://api.eu.snyk.io", "https://api.au.snyk.io"
 	key, err := machineenrollment.GenerateKey()
 	require.NoError(t, err)
-	scratch := configuration.NewWithOpts()
-	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "client-1", Key: key}))
-	machineCredential := scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	machineCredential := machinecredentialtest.Encode(t, machinecredential.Credential{ClientID: "client-1", Key: key})
 
 	tests := []struct {
 		name   string
@@ -2354,9 +2359,17 @@ func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredential(t *t
 			values: map[string]string{
 				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
 				auth.CONFIG_KEY_MACHINE_TOKEN:                         createOAuthTokenWithAudience(t, machineRegion),
-				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithAudience(t, userRegion),
 			},
 			want: machineRegion,
+		},
+		{
+			name: "machine credential and a user token: the region of the user token",
+			values: map[string]string{
+				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
+				auth.CONFIG_KEY_MACHINE_TOKEN:                         createOAuthTokenWithAudience(t, machineRegion),
+				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithAudience(t, userRegion),
+			},
+			want: userRegion,
 		},
 		{
 			name: "user: the region of the user token, not of a machine token left behind",
@@ -2367,11 +2380,11 @@ func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredential(t *t
 			want: userRegion,
 		},
 		{
-			name: "machine enrolled before the upgrade: the configured region, not the token under the OAuth key",
+			name: "machine enrolled before the upgrade: the configured region, not the machine token under the OAuth key",
 			values: map[string]string{
 				configuration.API_URL: machineRegion,
 				machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: machineCredential,
-				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithAudience(t, userRegion),
+				auth.CONFIG_KEY_OAUTH_TOKEN:                           createOAuthTokenWithClaims(t, userRegion, map[string]any{"azp": "client-1"}),
 			},
 			want: machineRegion,
 		},
@@ -2395,9 +2408,7 @@ func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredentialWithC
 	const machineRegion, otherMachineRegion, userRegion = "https://api.eu.snyk.io", "https://api.us.snyk.io", "https://api.au.snyk.io"
 	key, err := machineenrollment.GenerateKey()
 	require.NoError(t, err)
-	scratch := configuration.NewWithOpts()
-	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "client-1", Key: key}))
-	machineCredential := scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	machineCredential := machinecredentialtest.Encode(t, machinecredential.Credential{ClientID: "client-1", Key: key})
 
 	newConfig := func(t *testing.T) configuration.Configuration {
 		t.Helper()
@@ -2425,6 +2436,7 @@ func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredentialWithC
 		require.Equal(t, userRegion, config.GetString(configuration.API_URL))
 
 		config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machineCredential)
+		config.Unset(auth.CONFIG_KEY_OAUTH_TOKEN)
 
 		assert.Equal(t, machineRegion, config.GetString(configuration.API_URL))
 	})

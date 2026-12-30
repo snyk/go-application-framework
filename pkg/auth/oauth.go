@@ -65,6 +65,17 @@ func decodeTokenPayload(accessToken string) ([]byte, error) {
 	return base64.RawURLEncoding.DecodeString(s[1])
 }
 
+// authorizedParty returns the azp claim of a token payload, or "" when there is none.
+func authorizedParty(payload []byte) string {
+	var claims struct {
+		Azp string `json:"azp"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return ""
+	}
+	return claims.Azp
+}
+
 func audienceFromPayload(decoded []byte) ([]string, error) {
 	// try decode as array
 	c := arrayClaimSet{}

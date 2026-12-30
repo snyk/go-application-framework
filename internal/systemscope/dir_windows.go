@@ -1,6 +1,6 @@
 //go:build windows
 
-package machinecredential
+package systemscope
 
 import (
 	"fmt"

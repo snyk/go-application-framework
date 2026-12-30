@@ -37,9 +37,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/fakeapi"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
+	"github.com/snyk/go-application-framework/internal/systemscope"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/logging"
@@ -73,6 +75,7 @@ func newEnrollEnvWithRuntimeInfo(t *testing.T, withRuntimeInfo bool) *enrollEnv 
 	config := openFileBackedConfig()
 	config.Set(configuration.API_URL, server.URL)
 	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	config.SetStorage(systemscope.NewRouter(config.GetStorage(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machinecredential.IsSystemWrite))
 
 	engine := workflow.NewWorkFlowEngine(config)
 	if withRuntimeInfo {
@@ -145,6 +148,19 @@ func Test_machineEnroll_installerEnrollsWithDeviceToken(t *testing.T) {
 	}
 	assert.NoDirExists(t, filepath.Join(env.home, ".snyk"))
 	assert.Equal(t, 1, env.server.ClientCount())
+}
+
+func Test_machineEnroll_userScopeStoresTheOriginItEnrolledAgainst(t *testing.T) {
+	env := newEnrollEnv(t)
+	deviceToken := env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-1"))
+
+	require.NoError(t, env.enroll(map[string]string{flagDeviceToken: deviceToken}))
+
+	credential, err := machinecredential.Load(openFileBackedConfig())
+	require.NoError(t, err)
+	origin, err := api.GetCanonicalApiOrigin(env.server.URL)
+	require.NoError(t, err)
+	assert.Equal(t, origin, credential.Origin)
 }
 
 func Test_machineEnroll_installerGetsTheIdentifiersButNeverTheKey(t *testing.T) {
@@ -550,7 +566,7 @@ func Test_storeEnrollment_persistsEvenWhenTheInvocationIsAlreadyCancelled(t *tes
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	err := storeEnrollmentWith(canceled, time.Minute, config, newTestEnrollment(t), true, machinecredential.Save)
+	err := storeEnrollment(canceled, time.Minute, config, newTestEnrollment(t), true)
 
 	require.NoError(t, err)
 	credential, err := machinecredential.Load(openFileBackedConfig())
@@ -569,7 +585,7 @@ func Test_storeEnrollment_givesUpWhenAnotherHolderKeepsTheLock(t *testing.T) {
 	config.SetStorage(storage)
 
 	start := time.Now()
-	err := storeEnrollmentWith(t.Context(), 50*time.Millisecond, config, newTestEnrollment(t), false, machinecredential.Save)
+	err := storeEnrollment(t.Context(), 50*time.Millisecond, config, newTestEnrollment(t), false)
 
 	require.Error(t, err)
 	assert.Less(t, time.Since(start), 5*time.Second)
@@ -803,8 +819,9 @@ func Test_machineEnroll_failedUserTokenRemovalNamesTheClient(t *testing.T) {
 	assert.Empty(t, env.engine.GetConfiguration().GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "the engine no longer holds the previous client's token")
 	assert.Nil(t, output)
 	assert.Contains(t, err.Error(), "enrolled as client client-1, but a stored token could not be removed")
-	assert.Contains(t, err.Error(), "the machine credential is used")
-	assert.Contains(t, err.Error(), "instead of enrolling again")
+	assert.Contains(t, err.Error(), "the stored token is still used instead of the machine credential")
+	assert.Contains(t, err.Error(), "log out")
+	assert.Contains(t, err.Error(), "enroll again")
 	assert.Contains(t, err.Error(), "removing "+auth.CONFIG_KEY_OAUTH_TOKEN+": disk full")
 	assert.NotContains(t, err.Error(), "private_key_pem")
 	_, err = machinecredential.Load(env.engine.GetConfiguration())
@@ -1025,7 +1042,7 @@ func Test_machineEnroll_machineThatCannotAuthenticateSendsNoCredentials(t *testi
 		"unreadable stored credential": {breakAuthentication: func(t *testing.T, env *enrollEnv, _ machinecredential.Credential) {
 			t.Helper()
 			env.config.PersistInStorage(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-			env.config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "{not json")
+			require.NoError(t, env.config.SetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "{not json"))
 			_, err := machinecredential.Load(openFileBackedConfig())
 			require.Error(t, err, "the stored credential is unreadable")
 			require.NotErrorIs(t, err, machinecredential.ErrNotEnrolled)
@@ -1242,4 +1259,29 @@ func Test_forgetStoredTokens_aTimedOutStorageLeavesTheOtherStorageItsOwnTimeout(
 	for _, key := range keys {
 		assert.Empty(t, engineConfig.GetString(key), key)
 	}
+}
+
+func Test_machineEnroll_GivenAFleetKeyEnrolment_WhenADeviceTokenEnrolsAgain_ThenTheFleetKeyIDIsCleared(t *testing.T) {
+	env := newEnrollEnv(t)
+	machineID := env.server.RegisterMachine("SERIAL-42")
+	fleetKeyFile, fleetKey := writeFleetKey(t)
+	env.server.AllowFleetKey(&fleetKey.PublicKey, machineID)
+	env.setMachine(runtimeinfo.Machine{ID: "stable-id", SerialNumber: "SERIAL-42"})
+	fleetKeyID := func() string {
+		config := openFileBackedConfig()
+		require.NoError(t, auth.RegisterMachineFleetKeyID(config))
+		return config.GetString(auth.CONFIG_KEY_MACHINE_FLEET_KEY_ID)
+	}
+
+	require.NoError(t, env.enroll(map[string]string{flagFleetKeyFile: fleetKeyFile}))
+	ecdhKey, err := fleetKey.PublicKey.ECDH()
+	require.NoError(t, err)
+	point := ecdhKey.Bytes()
+	jwk := fmt.Sprintf(`{"crv":"P-256","kty":"EC","x":%q,"y":%q}`,
+		base64.RawURLEncoding.EncodeToString(point[1:33]), base64.RawURLEncoding.EncodeToString(point[33:]))
+	sum := sha256.Sum256([]byte(jwk))
+	assert.Equal(t, base64.RawURLEncoding.EncodeToString(sum[:]), fleetKeyID(), "the RFC 7638 thumbprint of the fleet key")
+
+	require.NoError(t, env.enroll(map[string]string{flagDeviceToken: env.server.IssueDeviceToken(machineID)}))
+	assert.Empty(t, fleetKeyID())
 }

@@ -1,0 +1,395 @@
+//go:build !windows
+
+package systemscope_test
+
+import (
+	"context"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/snyk/go-application-framework/internal/systemscope"
+	"github.com/snyk/go-application-framework/internal/systemscope/systemscopetest"
+	"github.com/snyk/go-application-framework/pkg/configuration"
+	"github.com/snyk/go-application-framework/pkg/configuration/profile"
+)
+
+func readSystemValue(t *testing.T, path string) any {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(content, &doc))
+	return doc[routedKey]
+}
+
+func writeSystemValue(t *testing.T, config configuration.Configuration, value string) error {
+	t.Helper()
+	return config.SetWithError(t.Context(), routedKey, value)
+}
+
+func checkStorage(ctx context.Context, config configuration.Configuration) error {
+	return configuration.CheckStorage(ctx, config, routedKey)
+}
+
+func fileMode(t *testing.T, path string) fs.FileMode {
+	t.Helper()
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	return info.Mode().Perm()
+}
+
+func TestRouter_GivenSystemScope_WhenTheGroupChangesBetweenWrites_ThenEachWriteGivesTheFileItsMode(t *testing.T) {
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
+	path := filepath.Join(baseDir, "snyk.json")
+	groupName, gid := systemscopetest.CurrentGroup(t)
+	config := systemWriter(t)
+
+	require.NoError(t, writeSystemValue(t, config, "system-value"))
+	assert.Equal(t, fs.FileMode(0o644), fileMode(t, path))
+
+	for _, group := range []string{groupName, strconv.FormatUint(uint64(gid), 10)} {
+		grouped := config.Clone()
+		grouped.PersistInStorage(routedKey)
+		grouped.Set(systemscope.CONFIG_KEY_GROUP, group)
+		require.NoError(t, writeSystemValue(t, grouped, "system-value"), group)
+		assert.Equal(t, fs.FileMode(0o640), fileMode(t, path), group)
+	}
+
+	require.NoError(t, checkStorage(t.Context(), config))
+	assert.Equal(t, fs.FileMode(0o640), fileMode(t, path), "checking the storage does not widen the file")
+
+	require.NoError(t, writeSystemValue(t, config, "system-value"))
+	assert.Equal(t, fs.FileMode(0o644), fileMode(t, path))
+}
+
+func TestRouter_GivenASystemScopeWriteOnAClone_WhenTheParentWrites_ThenTheUserFileIsWritten(t *testing.T) {
+	open := fileBackedConfig(t)
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
+	parent := routed(open())
+	clone := parent.Clone()
+	clone.PersistInStorage(routedKey)
+	clone.Set(systemWriteKey, true)
+	require.NoError(t, writeSystemValue(t, clone, "system-value"))
+
+	require.NoError(t, writeSystemValue(t, parent, "user-value"))
+
+	assert.Equal(t, "system-value", readSystemValue(t, filepath.Join(baseDir, "snyk.json")))
+	assert.Equal(t, "user-value", open().GetString(routedKey))
+}
+
+func TestRouter_GivenAUserValue_WhenASystemScopeCheckIsFollowedByWrites_ThenOnlyTheSystemFileChanges(t *testing.T) {
+	open := fileBackedConfig(t)
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
+	systemFile := filepath.Join(baseDir, "snyk.json")
+	require.NoError(t, writeSystemValue(t, routed(open()), "user-value"))
+	config := routed(open())
+	config.Set(systemWriteKey, true)
+	userFile := configuration.StorageLocation(config)
+	userContent, err := os.ReadFile(userFile)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(userFile+".lock"))
+
+	require.NoError(t, checkStorage(t.Context(), config))
+	assert.NoFileExists(t, systemFile)
+
+	require.NoError(t, writeSystemValue(t, config, "system-value"))
+	config.PersistInStorage("other")
+	require.NoError(t, config.SetWithError(t.Context(), "other", "other-value"))
+
+	assert.Equal(t, "system-value", readSystemValue(t, systemFile))
+	rawBytes, err := os.ReadFile(systemFile)
+	require.NoError(t, err)
+	var rawMap map[string]any
+	require.NoError(t, json.Unmarshal(rawBytes, &rawMap))
+	assert.Len(t, rawMap, 1)
+	assert.Contains(t, rawMap, routedKey)
+	after, err := os.ReadFile(userFile)
+	require.NoError(t, err)
+	assert.Equal(t, string(userContent), string(after), "the user file is not written")
+	assert.NoFileExists(t, userFile+".lock", "the user file is not locked")
+	assert.Equal(t, "user-value", open().GetString(routedKey))
+}
+
+func TestRouter_GivenSystemScope_WhenWrittenConcurrently_ThenEveryWriteSucceeds(t *testing.T) {
+	open := fileBackedConfig(t)
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
+	config := routed(open())
+	config.Set(systemWriteKey, true)
+	value := "system-value"
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Go(func() {
+			errs <- config.SetWithError(t.Context(), routedKey, value)
+			config.Set(routedKey, value)
+		})
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	assert.Equal(t, "system-value", readSystemValue(t, filepath.Join(baseDir, "snyk.json")))
+	assert.Empty(t, open().GetString(routedKey))
+}
+
+func TestRouter_GivenSystemScopeWithoutTrustOptions_WhenNotRoot_ThenItRequiresRoot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root")
+	}
+	baseDir := filepath.Join(t.TempDir(), "snyk-system")
+	systemscopetest.UseSystemDir(t, func() (string, error) { return baseDir, nil })
+
+	err := checkStorage(t.Context(), systemWriter(t))
+
+	require.ErrorContains(t, err, "root privileges")
+	assert.NoDirExists(t, baseDir)
+}
+
+func TestRouter_GivenSystemScope_WhenDirectoriesAreCreated_ThenTheyAreTraversable(t *testing.T) {
+	oldUmask := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(oldUmask) })
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
+	config := systemWriter(t)
+	profile.SetMarker(config, "work")
+
+	require.NoError(t, checkStorage(t.Context(), config))
+
+	for _, dir := range []string{baseDir, filepath.Join(baseDir, "snyk_profiles")} {
+		assert.Equal(t, fs.FileMode(0o755), fileMode(t, dir), dir)
+	}
+}
+
+func TestRouter_GivenAnUntrustedSystemTarget_WhenTheStorageIsChecked_ThenItIsRefused(t *testing.T) {
+	tests := []struct {
+		name    string
+		setup   func(t *testing.T, baseDir string)
+		wantErr string
+	}{
+		{
+			name: "group writable directory",
+			setup: func(t *testing.T, baseDir string) {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(baseDir, 0o775))
+				require.NoError(t, os.Chmod(baseDir, 0o775))
+			},
+			wantErr: "writable by group or others",
+		},
+		{
+			name: "symlink at the file",
+			setup: func(t *testing.T, baseDir string) {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(baseDir, 0o755))
+				target := filepath.Join(t.TempDir(), "target.json")
+				require.NoError(t, os.WriteFile(target, []byte("{}"), 0o600))
+				require.NoError(t, os.Symlink(target, filepath.Join(baseDir, "snyk.json")))
+			},
+			wantErr: "not a regular file",
+		},
+		{
+			name: "symlink at the lock",
+			setup: func(t *testing.T, baseDir string) {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(baseDir, 0o755))
+				target := filepath.Join(t.TempDir(), "target.lock")
+				require.NoError(t, os.WriteFile(target, nil, 0o600))
+				require.NoError(t, os.Symlink(target, filepath.Join(baseDir, "snyk.json.lock")))
+			},
+			wantErr: "not a regular file",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			baseDir := systemscopetest.UseTrustedSystemDir(t)
+			tc.setup(t, baseDir)
+
+			err := checkStorage(t.Context(), systemWriter(t))
+
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+func TestRouter_GivenAnUntrustedSystemPath_WhenTheStorageIsChecked_ThenNothingIsCreated(t *testing.T) {
+	// A create and rollback still changes the parent's mtime, so an unchanged mtime proves nothing was created.
+	assertUntouched := func(t *testing.T, dir string, check func() error) {
+		t.Helper()
+		past := time.Now().Add(-time.Hour).Truncate(time.Second)
+		require.NoError(t, os.Chtimes(dir, past, past))
+		require.Error(t, check())
+		info, err := os.Stat(dir)
+		require.NoError(t, err)
+		assert.True(t, info.ModTime().Equal(past), "%s was modified", dir)
+	}
+	checkAt := func(t *testing.T, root, baseDir, profileName string) func() error {
+		t.Helper()
+		systemscopetest.UseSystemDir(t, func() (string, error) { return baseDir, nil }, systemscopetest.Trust(root)...)
+		config := systemWriter(t)
+		if profileName != "" {
+			profile.SetMarker(config, profileName)
+		}
+		return func() error { return checkStorage(t.Context(), config) }
+	}
+
+	t.Run("given a symlinked base dir, when checking a named profile, then it is refused and nothing is created at the target", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, "target")
+		require.NoError(t, os.Mkdir(target, 0o755))
+		baseDir := filepath.Join(root, "snyk-system")
+		require.NoError(t, os.Symlink(target, baseDir))
+
+		assertUntouched(t, target, checkAt(t, root, baseDir, "work"))
+		assert.NoDirExists(t, filepath.Join(target, "snyk_profiles"))
+	})
+
+	t.Run("given a group writable parent, when checking, then it is refused and nothing is created", func(t *testing.T) {
+		root := t.TempDir()
+		parent := filepath.Join(root, "parent")
+		require.NoError(t, os.Mkdir(parent, 0o775))
+		require.NoError(t, os.Chmod(parent, 0o775))
+		baseDir := filepath.Join(parent, "snyk-system")
+
+		assertUntouched(t, parent, checkAt(t, root, baseDir, ""))
+		assert.NoDirExists(t, baseDir)
+	})
+
+	t.Run("given a symlink in a group writable directory above the base dir, when checking, then it is refused and nothing is created at the target", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, "target")
+		require.NoError(t, os.Mkdir(target, 0o755))
+		holder := filepath.Join(root, "holder")
+		require.NoError(t, os.Mkdir(holder, 0o775))
+		require.NoError(t, os.Chmod(holder, 0o775))
+		link := filepath.Join(holder, "link")
+		require.NoError(t, os.Symlink(target, link))
+
+		assertUntouched(t, target, checkAt(t, root, filepath.Join(link, "snyk-system"), ""))
+		assert.NoDirExists(t, filepath.Join(target, "snyk-system"))
+	})
+}
+
+func TestRouter_GivenAnUnusableGroupOrDirectory_WhenTheStorageIsChecked_ThenItFails(t *testing.T) {
+	for _, badGroup := range []string{"no-such-snyk-group-for-test", "999999999", "-1"} {
+		t.Run("unknown group "+badGroup, func(t *testing.T) {
+			baseDir := systemscopetest.UseTrustedSystemDir(t)
+			config := systemWriter(t)
+			config.Set(systemscope.CONFIG_KEY_GROUP, badGroup)
+
+			require.Error(t, checkStorage(t.Context(), config))
+			assert.NoDirExists(t, baseDir, "a group that cannot be resolved creates nothing")
+		})
+	}
+
+	t.Run("unwritable directory", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory permission bits")
+		}
+		baseDir := systemscopetest.UseTrustedSystemDir(t)
+		require.NoError(t, os.MkdirAll(baseDir, 0o500))
+		require.NoError(t, os.Chmod(baseDir, 0o500))
+		t.Cleanup(func() { assert.NoError(t, os.Chmod(baseDir, 0o700)) })
+		config := systemWriter(t)
+		profile.SetMarker(config, "work")
+
+		require.Error(t, checkStorage(t.Context(), config))
+		assert.NoDirExists(t, filepath.Join(baseDir, "snyk_profiles"))
+	})
+}
+
+func TestRouter_GivenTheSystemFileLockIsHeld_WhenTheDeadlinePasses_ThenTheDeadlineIsNotWrapped(t *testing.T) {
+	for name, write := range map[string]func(ctx context.Context, config configuration.Configuration) error{
+		"CheckStorage": checkStorage,
+		"SetWithError": func(ctx context.Context, config configuration.Configuration) error {
+			return config.SetWithError(ctx, routedKey, "system-value")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			baseDir := systemscopetest.UseTrustedSystemDir(t)
+			require.NoError(t, os.MkdirAll(baseDir, 0o755))
+			holder := configuration.NewJsonStorage(filepath.Join(baseDir, "snyk.json"))
+			require.NoError(t, holder.Lock(t.Context(), time.Millisecond))
+			t.Cleanup(func() { assert.NoError(t, holder.Unlock()) })
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+			defer cancel()
+
+			err := write(ctx, systemWriter(t))
+
+			require.ErrorContains(t, err, "cannot be locked")
+			assert.NotErrorIs(t, err, context.DeadlineExceeded)
+		})
+	}
+}
+
+func TestRouter_GivenASystemFileThatIsNotJSON_WhenTheStorageIsChecked_ThenItIsRefusedAndLeftAlone(t *testing.T) {
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
+	require.NoError(t, os.MkdirAll(baseDir, 0o755))
+	systemFile := filepath.Join(baseDir, "snyk.json")
+	require.NoError(t, os.WriteFile(systemFile, []byte(`{"half":`), 0o644))
+
+	err := checkStorage(t.Context(), systemWriter(t))
+
+	require.ErrorContains(t, err, "system configuration file cannot be used")
+	content, readErr := os.ReadFile(systemFile)
+	require.NoError(t, readErr)
+	assert.Equal(t, `{"half":`, string(content))
+}
+
+func TestRouter_GivenAWhitespaceOnlySystemFile_WhenSetWithError_ThenTheValueIsSavedOverIt(t *testing.T) {
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
+	require.NoError(t, os.MkdirAll(baseDir, 0o755))
+	systemFile := filepath.Join(baseDir, "snyk.json")
+	require.NoError(t, os.WriteFile(systemFile, []byte(" \n"), 0o644))
+
+	require.NoError(t, writeSystemValue(t, systemWriter(t), "system-value"))
+
+	assert.Equal(t, "system-value", readSystemValue(t, systemFile))
+}
+
+func TestRouter_SystemValue(t *testing.T) {
+	for name, tc := range map[string]struct {
+		content string
+		want    any
+	}{
+		"missing file is nil":        {},
+		"missing key is nil":         {content: `{"other":"other-value"}`},
+		"string value is returned":   {content: `{"value":"system-value","other":"other-value"}`, want: "system-value"},
+		"JSON value is its encoding": {content: `{"value":{"a":["b",1]}}`, want: `{"a":["b",1]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSystemFixture(t)
+			if tc.content != "" {
+				f.write(t, tc.content)
+			}
+
+			value, path, err := f.systemValue(t)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, value)
+			assert.Equal(t, f.path, path)
+		})
+	}
+
+	t.Run("untrusted file is an error naming the file", func(t *testing.T) {
+		f := newSystemFixture(t)
+		f.write(t, `{"value":"system-value"}`)
+		require.NoError(t, os.Chmod(f.path, 0o664))
+
+		value, path, err := f.systemValue(t)
+
+		require.ErrorContains(t, err, f.path)
+		assert.Nil(t, value)
+		assert.Equal(t, f.path, path)
+	})
+}

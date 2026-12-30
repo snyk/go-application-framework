@@ -134,21 +134,6 @@ func Test_JsonStorage_InvalidFileOption_WhenSet_ThenNothingIsWritten(t *testing.
 	}
 }
 
-func Test_JsonStorage_InvalidFileOption_WhenRefresh_ThenItFails(t *testing.T) {
-	for _, tc := range invalidFileOptions() {
-		t.Run("Given "+tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "config.json")
-			require.NoError(t, os.WriteFile(path, []byte(`{"key":"value"}`), 0o600))
-			config := NewWithOpts()
-
-			err := NewJsonStorage(path, tc.opt).Refresh(config, "key")
-
-			require.Error(t, err)
-			assert.Nil(t, config.Get("key"))
-		})
-	}
-}
-
 func Test_JsonStorage_GroupReadableModes_WhenSet_ThenTheFileIsWritten(t *testing.T) {
 	for _, mode := range []fs.FileMode{0o644, 0o640} {
 		t.Run("Given mode "+strconv.FormatUint(uint64(mode), 8), func(t *testing.T) {

@@ -61,16 +61,29 @@ func Test_UnsetWithError_DeletesTheKeyAndItsAlternativesFromTheFileAndMemory(t *
 	assert.Equal(t, map[string]any{"other-key": "c"}, readStoredValues(t, path))
 }
 
-func Test_WithErrorMethods_WithoutStorageReturnErrNoStorageAndKeepMemory(t *testing.T) {
+func Test_SetWithError_WithoutStorageReturnsErrNoStorageAndKeepsMemory(t *testing.T) {
 	config := configuration.NewWithOpts()
 	config.SetStorage(nil)
 	config.PersistInStorage("some-key")
 	config.Set("some-key", "before")
 
 	assert.ErrorIs(t, config.SetWithError(t.Context(), "some-key", "after"), configuration.ErrNoStorage)
-	assert.ErrorIs(t, config.UnsetWithError(t.Context(), "some-key"), configuration.ErrNoStorage)
 
 	assert.Equal(t, "before", config.GetString("some-key"))
+}
+
+func Test_UnsetWithError_WithoutStorageDeletesTheKeyAndItsAlternativesFromMemory(t *testing.T) {
+	config := configuration.NewWithOpts()
+	config.SetStorage(nil)
+	config.AddAlternativeKeys("some-key", []string{"old-key"})
+	config.PersistInStorage("some-key")
+	config.Set("some-key", "a")
+	config.Set("old-key", "b")
+
+	require.NoError(t, config.UnsetWithError(t.Context(), "some-key"))
+
+	assert.Empty(t, config.GetString("some-key"))
+	assert.Empty(t, config.GetString("old-key"))
 }
 
 func Test_WithErrorMethods_WhileAnotherStorageHoldsTheLockReturnAnErrorAndKeepMemory(t *testing.T) {
@@ -105,6 +118,20 @@ func Test_WithErrorMethods_ReturnAFailedWriteAndKeepMemory(t *testing.T) {
 	assert.ErrorIs(t, config.UnsetWithError(t.Context(), "some-key"), writeErr)
 
 	assert.Equal(t, "before", config.GetString("some-key"))
+}
+
+func Test_UnsetWithError_WhenTheStorageReturnsErrNoStorageDeletesTheKeyFromMemory(t *testing.T) {
+	storage := mocks.NewMockStorage(gomock.NewController(t))
+	config := configuration.NewWithOpts()
+	config.SetStorage(storage)
+	config.Set("some-key", "before")
+	storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(nil)
+	storage.EXPECT().Set("some-key", gomock.Any()).Return(configuration.ErrNoStorage)
+	storage.EXPECT().Unlock().Return(nil)
+
+	require.NoError(t, config.UnsetWithError(t.Context(), "some-key"))
+
+	assert.Empty(t, config.GetString("some-key"))
 }
 
 func Test_SetWithError_KeyNotPersistedSetsMemoryAndLeavesTheFileUnchanged(t *testing.T) {

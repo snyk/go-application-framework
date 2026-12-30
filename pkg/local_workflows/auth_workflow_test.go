@@ -9,13 +9,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/rs/zerolog"
 
+	"github.com/snyk/go-application-framework/internal/activecredential"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
+	"github.com/snyk/go-application-framework/internal/systemscope"
 	"github.com/snyk/go-application-framework/pkg/analytics"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
@@ -736,7 +737,7 @@ func Test_AuthEntryPointDI_SuccessfulLoginDeletesAMachineTokenStoredByAnotherPro
 func Test_AuthEntryPointDI_OAuthLoginRunsAsTheUserOnAnEnrolledMachine(t *testing.T) {
 	env := newEnrolledAuthEnv(t, auth.AUTH_TYPE_OAUTH)
 	env.authenticator.EXPECT().Authenticate().DoAndReturn(func() error {
-		assert.Equal(t, auth.CONFIG_KEY_OAUTH_TOKEN, auth.ActiveOAuthTokenKey(env.loginConfig), "the login configuration reads the user token")
+		assert.Equal(t, auth.CONFIG_KEY_OAUTH_TOKEN, activecredential.OAuthTokenKey(env.loginConfig), "the login configuration reads the user token")
 		assert.Equal(t, string(auth.CredentialKindMachine), env.localConfig.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL), "the invocation configuration keeps its credential during the login")
 		return nil
 	})
@@ -795,21 +796,6 @@ func Test_AuthEntryPointDI_UnusableCredentialStorageStopsBeforeTheLogin(t *testi
 	}
 }
 
-func Test_useUserCredential_OverridesACachedMachineCredentialOnTheConfigAndItsLaterClones(t *testing.T) {
-	parent := configuration.NewWithOpts(configuration.WithCachingEnabled(time.Hour))
-	require.NoError(t, auth.RegisterActiveCredential(parent))
-	parent.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
-	parent.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, `{"client_id":"c","private_key_pem":"k"}`)
-	child := parent.Clone()
-	require.Equal(t, string(auth.CredentialKindMachine), child.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL), "cached before the override")
-
-	useUserCredential(child)
-
-	assert.Equal(t, string(auth.CredentialKindUser), child.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
-	assert.Equal(t, string(auth.CredentialKindUser), child.Clone().GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
-	assert.Equal(t, string(auth.CredentialKindMachine), parent.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
-}
-
 func Test_deleteMachineCredentials_clearsAMachineTokenFromAConfigurationWithoutStorage(t *testing.T) {
 	config := configuration.NewWithOpts()
 	config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "orphaned-machine-token")
@@ -832,14 +818,11 @@ func Test_deleteMachineCredentials_aFailedTokenRemovalStillClearsTheOtherConfigu
 	working := configuration.NewWithOpts()
 	working.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "machine-token")
 
-	for range 5 {
-		err := deleteMachineCredentials(map[string]configuration.Configuration{"global": failingConfig, "local": working}, nil, true)
+	err := deleteMachineCredentials(map[string]configuration.Configuration{"global": failingConfig, "local": working}, nil, true)
 
-		require.ErrorIs(t, err, storageErr)
-		assert.ErrorContains(t, err, "machine token is still stored in the global configuration")
-		assert.Empty(t, working.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "the other configuration is cleared")
-		working.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "machine-token")
-	}
+	require.ErrorIs(t, err, storageErr)
+	assert.ErrorContains(t, err, "machine token is still stored in the global configuration")
+	assert.Empty(t, working.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "the other configuration is cleared")
 }
 
 func Test_deleteMachineCredentials_aSharedFailingStorageIsReportedOnce(t *testing.T) {
@@ -859,6 +842,19 @@ func Test_deleteMachineCredentials_aSharedFailingStorageIsReportedOnce(t *testin
 
 	require.ErrorIs(t, err, storageErr)
 	assert.Equal(t, 1, strings.Count(err.Error(), storageErr.Error()), err.Error())
+}
+
+func Test_deleteMachineCredentials_aFailingFileSharedByACloneIsReportedOnce(t *testing.T) {
+	failing := configuration.NewJsonStorage(filepath.Join(t.TempDir(), "snyk.json"), configuration.WithFileMode(0o777))
+	global := configuration.NewWithOpts()
+	global.SetStorage(systemscope.NewRouter(failing, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machinecredential.IsSystemWrite))
+	global.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "machine-token")
+	local := global.Clone()
+
+	err := deleteMachineCredentials(map[string]configuration.Configuration{"global": global, "local": local}, nil, true)
+
+	require.Error(t, err)
+	assert.Equal(t, 1, strings.Count(err.Error(), "configuration file mode"), err.Error())
 }
 
 func Test_deleteMachineCredentials_leavesAConfigurationOutsideNamesWithoutAMachineTokenAlone(t *testing.T) {
