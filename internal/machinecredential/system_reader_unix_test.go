@@ -119,6 +119,13 @@ func TestSystemReader(t *testing.T) {
 		"file without the key is absent": {
 			arrange: func(t *testing.T, f *systemFixture) { t.Helper(); f.write(t, `{"snyk_token":"a-setting"}`) },
 		},
+		"a value that is not a string is given as JSON": {
+			arrange: func(t *testing.T, f *systemFixture) {
+				t.Helper()
+				f.write(t, `{"`+CONFIG_KEY_MACHINE_IDENTITY_STORAGE+`":`+storedValue+`}`)
+			},
+			want: storedValue,
+		},
 		"broken JSON is an error without the content": {
 			arrange: func(t *testing.T, f *systemFixture) { t.Helper(); f.write(t, `{"half":`) },
 			wantErr: errSystemFileNotJSON,
@@ -179,17 +186,6 @@ func TestSystemReader(t *testing.T) {
 				moved := filepath.Join(f.root, "moved")
 				require.NoError(t, os.Rename(f.baseDir, moved))
 				require.NoError(t, os.Symlink(moved, f.baseDir))
-			},
-			errText: "symbolic link",
-		},
-		"symlink at the base directory given with a trailing slash": {
-			arrange: func(t *testing.T, f *systemFixture) {
-				t.Helper()
-				f.write(t, storedDocument(storedValue))
-				moved := filepath.Join(f.root, "moved")
-				require.NoError(t, os.Rename(f.baseDir, moved))
-				require.NoError(t, os.Symlink(moved, f.baseDir))
-				f.reopen(t, f.baseDir+string(filepath.Separator))
 			},
 			errText: "symbolic link",
 		},

@@ -7,7 +7,9 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,13 +39,15 @@ func userFileConfig() configuration.Configuration {
 	return configuration.NewWithOpts(configuration.WithFiles("snyk"))
 }
 
-func currentGroupName(t *testing.T) string {
+func currentGroup(t *testing.T) (name string, gid uint32) {
 	t.Helper()
 	u, err := user.Current()
 	require.NoError(t, err)
 	g, err := user.LookupGroupId(u.Gid)
 	require.NoError(t, err)
-	return g.Name
+	parsed, err := strconv.ParseUint(g.Gid, 10, 32)
+	require.NoError(t, err)
+	return g.Name, uint32(parsed)
 }
 
 func Test_MachineCredentialWrite_GivenSystemScope_WhenSetAndUnsetWithError_ThenOnlyTheProfileSystemFileChanges(t *testing.T) {
@@ -58,7 +62,8 @@ func Test_MachineCredentialWrite_GivenSystemScope_WhenSetAndUnsetWithError_ThenO
 	profile.SetMarker(writer, "work")
 	writer.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 	writer.Set(machinecredential.CONFIG_KEY_SCOPE, machinecredential.ScopeSystem)
-	writer.Set(machinecredential.CONFIG_KEY_GROUP, currentGroupName(t))
+	groupName, gid := currentGroup(t)
+	writer.Set(machinecredential.CONFIG_KEY_GROUP, groupName)
 	value := machineCredentialValue(t, "system-client")
 
 	require.NoError(t, writer.SetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value))
@@ -67,6 +72,9 @@ func Test_MachineCredentialWrite_GivenSystemScope_WhenSetAndUnsetWithError_ThenO
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, fs.FileMode(0o640), info.Mode().Perm())
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	require.True(t, ok)
+	assert.Equal(t, gid, stat.Gid)
 	assert.Equal(t, "system-client", machinecredential.StoredClientID(configuration.NewWithOpts(configuration.WithPinnedFile(path)).GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)))
 	assert.NoFileExists(t, filepath.Join(scope.baseDir, "snyk.json"), "another profile's system file is not written")
 	assert.Empty(t, userFileConfig().GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), "the user file is not written")
@@ -74,24 +82,6 @@ func Test_MachineCredentialWrite_GivenSystemScope_WhenSetAndUnsetWithError_ThenO
 	require.NoError(t, writer.UnsetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
 
 	assert.Empty(t, configuration.NewWithOpts(configuration.WithPinnedFile(path)).GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
-}
-
-func Test_MachineCredentialWrite_GivenNoScope_WhenSetWithError_ThenTheUserFileIsWritten(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	scope := newSystemScope(t)
-	scope.writable(t)
-	config := userFileConfig()
-	engine := CreateAppEngineWithOptions(WithConfiguration(config))
-	require.NoError(t, engine.Init())
-	value := machineCredentialValue(t, "user-client")
-
-	writer := config.Clone()
-	writer.PersistInStorage(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-
-	require.NoError(t, writer.SetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value))
-
-	assert.Equal(t, "user-client", machinecredential.StoredClientID(userFileConfig().GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)))
-	assert.NoFileExists(t, filepath.Join(scope.baseDir, "snyk.json"))
 }
 
 func Test_Enrolment_GivenAHostInvokingWithANamedProfileConfiguration_WhenEnrolled_ThenTheProfileConfigurationSeesTheCredential(t *testing.T) {

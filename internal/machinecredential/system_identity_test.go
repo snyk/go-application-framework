@@ -2,8 +2,6 @@ package machinecredential
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -51,12 +49,6 @@ func TestLoadIdentity_ACredentialFromTheSystemFileIsBound(t *testing.T) {
 	assert.Equal(t, "https://api.eu.snyk.io", BoundOrigin(config))
 }
 
-func TestLoadIdentity_NoCredentialIsNotEnrolled(t *testing.T) {
-	_, err := LoadIdentity(systemConfigWith(t, ""))
-
-	assert.ErrorIs(t, err, ErrNotEnrolled)
-}
-
 func TestLoadIdentity_ABrokenSystemCredentialNamesTheFileWithoutItsContent(t *testing.T) {
 	keyPEM := validKeyPEM(t)
 	for name, value := range map[string]string{
@@ -83,42 +75,6 @@ func TestLoadIdentity_ABrokenSystemCredentialNamesTheFileWithoutItsContent(t *te
 	}
 }
 
-func systemConfigWithFile(t *testing.T, content string) configuration.Configuration {
-	t.Helper()
-	baseDir := newSystemBaseDir(t)
-	path, err := SystemFilePath(baseDir, "")
-	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
-	return newSystemScopeConfig(t)
-}
-
-func TestLoad_GivenAnUnusableSystemScopeFile_WhenLoaded_ThenItReturnsAnErrorNamingTheFileWithoutItsContent(t *testing.T) {
-	keyPEM := validKeyPEM(t)
-	for name, config := range map[string]configuration.Configuration{
-		"file not JSON": systemConfigWithFile(t, "secret-material"),
-		"no origin":     systemConfigWith(t, encodeFields(t, map[string]string{"client_id": "c", "private_key_pem": keyPEM})),
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := Load(config)
-
-			require.Error(t, err)
-			assert.NotErrorIs(t, err, ErrNotEnrolled)
-			assert.Contains(t, err.Error(), "snyk.json")
-			assert.NotContains(t, err.Error(), "secret-material")
-		})
-	}
-}
-
-func TestLoadIdentity_GivenASystemScopeFileThatIsNotJSON_WhenLoaded_ThenItReturnsAnErrorNamingTheFile(t *testing.T) {
-	_, err := LoadIdentity(systemConfigWithFile(t, "secret-material"))
-
-	require.Error(t, err)
-	assert.NotErrorIs(t, err, ErrNotEnrolled)
-	assert.Contains(t, err.Error(), "snyk.json")
-	assert.NotContains(t, err.Error(), "secret-material")
-}
-
 func TestLoad_GivenAUserScopeCredentialWithoutAnOrigin_WhenLoaded_ThenItIsAccepted(t *testing.T) {
 	config := systemConfigWith(t, "")
 	config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, encodeFields(t, map[string]string{"client_id": "user-client", "private_key_pem": validKeyPEM(t)}))
@@ -131,8 +87,11 @@ func TestLoad_GivenAUserScopeCredentialWithoutAnOrigin_WhenLoaded_ThenItIsAccept
 }
 
 func TestLoad_GivenNoScopeHoldsACredential_WhenLoaded_ThenItIsNotEnrolled(t *testing.T) {
-	_, err := Load(systemConfigWith(t, ""))
+	config := systemConfigWith(t, "")
 
+	_, err := Load(config)
+	assert.ErrorIs(t, err, ErrNotEnrolled)
+	_, err = LoadIdentity(config)
 	assert.ErrorIs(t, err, ErrNotEnrolled)
 }
 

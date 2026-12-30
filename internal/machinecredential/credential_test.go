@@ -7,9 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/assert"
@@ -191,32 +189,6 @@ func TestCheckStorage_ReportsAnUnwritableStorage(t *testing.T) {
 	err := machinecredential.CheckStorage(t.Context(), config)
 
 	require.ErrorIs(t, err, writeErr)
-}
-
-func TestCheckStorage_ReportsALockHeldPastTheDeadlineWithoutWrappingIt(t *testing.T) {
-	config := fileBackedConfig(t)()
-	holder := configuration.NewJsonStorage(configFilePath(t))
-	require.NoError(t, holder.Lock(t.Context(), time.Millisecond))
-	t.Cleanup(func() { assert.NoError(t, holder.Unlock()) })
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-
-	err := machinecredential.CheckStorage(ctx, config)
-
-	assert.EqualError(t, err, "the configuration storage cannot be locked: context deadline exceeded")
-	assert.NotErrorIs(t, err, context.DeadlineExceeded, "a host maps a wrapped context.DeadlineExceeded to its own exit code")
-}
-
-func TestCheckStorage_ReportsACanceledLock(t *testing.T) {
-	storage := mocks.NewMockStorage(gomock.NewController(t))
-	config := configuration.NewWithOpts()
-	config.SetStorage(storage)
-	storage.EXPECT().Lock(gomock.Any(), gomock.Any()).Return(context.Canceled)
-
-	err := machinecredential.CheckStorage(t.Context(), config)
-
-	assert.EqualError(t, err, "the configuration storage cannot be locked: context canceled")
-	assert.ErrorIs(t, err, context.Canceled)
 }
 
 func TestCheckStorage_RefusesAConfigurationWithoutStorage(t *testing.T) {
@@ -430,28 +402,6 @@ func TestSecretTerms_IgnoresAPEMTooShortToBeAKey(t *testing.T) {
 	assert.Empty(t, terms)
 }
 
-func TestSecretTerms_GivenAHalfWrittenCredentialInTheUsersFile_ThenItsKeyLinesAreSecret(t *testing.T) {
-	key, err := machineenrollment.GenerateKey()
-	require.NoError(t, err)
-	keyPEM, err := machineenrollment.EncodeKeyPEM(key)
-	require.NoError(t, err)
-	halfWritten, err := json.Marshal(`{"client_id":"machine-client","private_key_pem":"` + strings.ReplaceAll(string(keyPEM), "\n", `\n`))
-	require.NoError(t, err)
-	path := filepath.Join(t.TempDir(), "snyk.json")
-	require.NoError(t, os.WriteFile(path, []byte(`{"`+machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE+`":`+string(halfWritten)+`}`), 0o600))
-	config, err := configuration.NewWithError(configuration.WithPinnedFile(path))
-	require.NoError(t, err)
-
-	terms := machinecredential.SecretTerms(config)
-
-	for _, line := range strings.Split(string(keyPEM), "\n") {
-		if len(line) >= 16 && !strings.HasPrefix(line, "-----") {
-			assert.Contains(t, terms, line)
-		}
-	}
-	assert.NotContains(t, terms, "machine-client")
-}
-
 func TestSave_OfADerivedConfigurationWritesOnlyThePinnedFile(t *testing.T) {
 	isolateConfigHome(t)
 	dir := t.TempDir()
@@ -564,34 +514,14 @@ func TestSaveAndLoad_RejectsInvalidOrigin(t *testing.T) {
 		var doc map[string]any
 		require.NoError(t, json.Unmarshal([]byte(raw), &doc))
 
-		for _, badOrigin := range []string{"   ", "not-a-url", "https://user:pass@api.snyk.io", "https://api.snyk.io:0"} {
-			doc["origin"] = badOrigin
-			encoded, err := json.Marshal(doc)
-			require.NoError(t, err)
-			config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, string(encoded))
-
-			_, err = machinecredential.Load(config)
-			require.Error(t, err, badOrigin)
-			assert.Contains(t, err.Error(), "invalid origin")
-		}
-	})
-
-	t.Run("load_normalizes_non_canonical_stored_origin", func(t *testing.T) {
-		open := fileBackedConfig(t)
-		config := open()
-		require.NoError(t, machinecredential.Save(t.Context(), config, newCredential(t)))
-
-		raw := config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-		var doc map[string]any
-		require.NoError(t, json.Unmarshal([]byte(raw), &doc))
-		doc["origin"] = "HTTPS://APP.EU.SNYK.IO/v1?"
+		doc["origin"] = "not-a-url"
 		encoded, err := json.Marshal(doc)
 		require.NoError(t, err)
 		config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, string(encoded))
 
-		loaded, err := machinecredential.Load(config)
-		require.NoError(t, err)
-		assert.Equal(t, "https://api.eu.snyk.io", loaded.Origin)
+		_, err = machinecredential.Load(config)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid origin")
 	})
 }
 

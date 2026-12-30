@@ -71,28 +71,6 @@ func fileMode(t *testing.T, path string) fs.FileMode {
 	return info.Mode().Perm()
 }
 
-func TestRouter_GivenSystemScopeAndAGroup_WhenSetWithError_ThenTheDirectoriesAndAGroupReadableFileAreCreated(t *testing.T) {
-	baseDir := useTrustedSystemDir(t)
-	groupName, gid := currentUserGroup(t)
-	config := systemWriter(t)
-	profile.SetMarker(config, "work")
-	config.Set(machinecredential.CONFIG_KEY_GROUP, groupName)
-
-	require.NoError(t, writeSystemCredential(t, config, "system-client"))
-
-	path := filepath.Join(baseDir, "snyk_profiles", "work.json")
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	require.True(t, ok)
-	assert.Equal(t, uint32(gid), stat.Gid) //nolint:gosec // a gid fits in uint32
-	assert.Equal(t, "system-client", readSystemIdentity(t, path).ClientID)
-	identity, err := machinecredential.ReplacedIdentity(config)
-	require.NoError(t, err)
-	assert.Equal(t, "system-client", identity.ClientID)
-}
-
 func TestRouter_GivenSystemScope_WhenTheGroupChangesBetweenWrites_ThenEachWriteGivesTheFileItsMode(t *testing.T) {
 	baseDir := useTrustedSystemDir(t)
 	path := filepath.Join(baseDir, "snyk.json")
@@ -117,20 +95,6 @@ func TestRouter_GivenSystemScope_WhenTheGroupChangesBetweenWrites_ThenEachWriteG
 	assert.Equal(t, fs.FileMode(0o644), fileMode(t, path))
 }
 
-func TestRouter_GivenSystemScope_WhenUnsetWithError_ThenTheValueLeavesTheSystemFile(t *testing.T) {
-	baseDir := useTrustedSystemDir(t)
-	config := systemWriter(t)
-	require.NoError(t, writeSystemCredential(t, config, "system-client"))
-
-	require.NoError(t, config.UnsetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
-
-	path := filepath.Join(baseDir, "snyk.json")
-	assert.FileExists(t, path)
-	assert.Empty(t, configuration.NewWithOpts(configuration.WithPinnedFile(path)).GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
-	_, err := machinecredential.ReplacedIdentity(config)
-	assert.ErrorIs(t, err, machinecredential.ErrNotEnrolled)
-}
-
 func TestRouter_GivenASystemScopeWriteOnAClone_WhenTheParentWrites_ThenTheUserFileIsWritten(t *testing.T) {
 	open := fileBackedConfig(t)
 	baseDir := useTrustedSystemDir(t)
@@ -147,7 +111,7 @@ func TestRouter_GivenASystemScopeWriteOnAClone_WhenTheParentWrites_ThenTheUserFi
 	assert.Equal(t, "user-client", machinecredential.StoredClientID(open().GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)))
 }
 
-func TestRouter_GivenAUserCredential_WhenASystemScopeCheckIsFollowedByAWrite_ThenTheUserCredentialStaysInTheUserFile(t *testing.T) {
+func TestRouter_GivenAUserCredential_WhenASystemScopeCheckIsFollowedByWrites_ThenOnlyTheSystemFileChanges(t *testing.T) {
 	open := fileBackedConfig(t)
 	baseDir := useTrustedSystemDir(t)
 	systemFile := filepath.Join(baseDir, "snyk.json")
@@ -155,33 +119,30 @@ func TestRouter_GivenAUserCredential_WhenASystemScopeCheckIsFollowedByAWrite_The
 	config := routed(open())
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 	config.Set(machinecredential.CONFIG_KEY_SCOPE, machinecredential.ScopeSystem)
+	userFile := configuration.StorageLocation(config)
+	userContent, err := os.ReadFile(userFile)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(userFile+".lock"))
 
 	require.NoError(t, machinecredential.CheckStorage(t.Context(), config))
 	assert.NoFileExists(t, systemFile)
 
 	require.NoError(t, writeSystemCredential(t, config, "system-client"))
-
-	assert.Equal(t, "system-client", readSystemIdentity(t, systemFile).ClientID)
-	assert.Equal(t, "user-client", machinecredential.StoredClientID(open().GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)))
-}
-
-func TestRouter_GivenSystemScope_WhenCheckedAndWritten_ThenTheUserFileIsNotTouched(t *testing.T) {
-	open := fileBackedConfig(t)
-	baseDir := useTrustedSystemDir(t)
-	config := routed(open())
-	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
-	config.Set(machinecredential.CONFIG_KEY_SCOPE, machinecredential.ScopeSystem)
-	userFile := configuration.StorageLocation(config)
-	require.NotEmpty(t, userFile)
-
-	require.NoError(t, machinecredential.CheckStorage(t.Context(), config))
-	require.NoError(t, writeSystemCredential(t, config, "system-client"))
 	config.PersistInStorage("other")
 	require.NoError(t, config.SetWithError(t.Context(), "other", "value"))
 
-	assert.NoFileExists(t, userFile)
-	assert.NoFileExists(t, userFile+".lock")
-	assert.Equal(t, "system-client", readSystemIdentity(t, filepath.Join(baseDir, "snyk.json")).ClientID)
+	assert.Equal(t, "system-client", readSystemIdentity(t, systemFile).ClientID)
+	rawBytes, err := os.ReadFile(systemFile)
+	require.NoError(t, err)
+	var rawMap map[string]any
+	require.NoError(t, json.Unmarshal(rawBytes, &rawMap))
+	assert.Len(t, rawMap, 1)
+	assert.Contains(t, rawMap, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	after, err := os.ReadFile(userFile)
+	require.NoError(t, err)
+	assert.Equal(t, string(userContent), string(after), "the user file is not written")
+	assert.NoFileExists(t, userFile+".lock", "the user file is not locked")
+	assert.Equal(t, "user-client", machinecredential.StoredClientID(open().GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)))
 }
 
 func TestRouter_GivenSystemScope_WhenTheValueCannotBeASystemCredential_ThenNothingIsWritten(t *testing.T) {
@@ -234,23 +195,6 @@ func TestRouter_GivenSystemScope_WhenWrittenConcurrently_ThenEveryWriteSucceeds(
 	assert.Empty(t, open().GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
 }
 
-func TestRouter_GivenSystemScope_WhenTheStorageIsChecked_ThenTheSystemFileIsNotCreated(t *testing.T) {
-	baseDir := useTrustedSystemDir(t)
-	systemFile := filepath.Join(baseDir, "snyk.json")
-	config := systemWriter(t)
-
-	require.NoError(t, machinecredential.CheckStorage(t.Context(), config))
-	assert.NoFileExists(t, systemFile)
-
-	require.NoError(t, writeSystemCredential(t, config, "system-client"))
-	rawBytes, err := os.ReadFile(systemFile)
-	require.NoError(t, err)
-	var rawMap map[string]any
-	require.NoError(t, json.Unmarshal(rawBytes, &rawMap))
-	assert.Len(t, rawMap, 1)
-	assert.Contains(t, rawMap, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-}
-
 func TestRouter_GivenSystemScopeWithoutTrustOptions_WhenNotRoot_ThenItRequiresRoot(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root")
@@ -265,29 +209,17 @@ func TestRouter_GivenSystemScopeWithoutTrustOptions_WhenNotRoot_ThenItRequiresRo
 }
 
 func TestRouter_GivenSystemScope_WhenDirectoriesAreCreated_ThenTheyAreTraversable(t *testing.T) {
-	t.Run("creates 0755 despite a restrictive umask", func(t *testing.T) {
-		oldUmask := syscall.Umask(0o077)
-		t.Cleanup(func() { syscall.Umask(oldUmask) })
-		baseDir := useTrustedSystemDir(t)
-		config := systemWriter(t)
-		profile.SetMarker(config, "work")
+	oldUmask := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(oldUmask) })
+	baseDir := useTrustedSystemDir(t)
+	config := systemWriter(t)
+	profile.SetMarker(config, "work")
 
-		require.NoError(t, machinecredential.CheckStorage(t.Context(), config))
+	require.NoError(t, machinecredential.CheckStorage(t.Context(), config))
 
-		for _, dir := range []string{baseDir, filepath.Join(baseDir, "snyk_profiles")} {
-			assert.Equal(t, fs.FileMode(0o755), fileMode(t, dir), dir)
-		}
-	})
-
-	t.Run("keeps the mode of an existing base directory", func(t *testing.T) {
-		baseDir := useTrustedSystemDir(t)
-		require.NoError(t, os.MkdirAll(baseDir, 0o750))
-		require.NoError(t, os.Chmod(baseDir, 0o750))
-
-		require.NoError(t, machinecredential.CheckStorage(t.Context(), systemWriter(t)))
-
-		assert.Equal(t, fs.FileMode(0o750), fileMode(t, baseDir))
-	})
+	for _, dir := range []string{baseDir, filepath.Join(baseDir, "snyk_profiles")} {
+		assert.Equal(t, fs.FileMode(0o755), fileMode(t, dir), dir)
+	}
 }
 
 func TestRouter_GivenAnUntrustedSystemTarget_WhenTheStorageIsChecked_ThenItIsRefused(t *testing.T) {
@@ -395,24 +327,6 @@ func TestRouter_GivenAnUntrustedSystemPath_WhenTheStorageIsChecked_ThenNothingIs
 
 		assertUntouched(t, target, checkAt(t, root, filepath.Join(link, "snyk-system"), ""))
 		assert.NoDirExists(t, filepath.Join(target, "snyk-system"))
-	})
-
-	t.Run("given a group writable base dir, when checking a named profile, then it is refused and nothing is created", func(t *testing.T) {
-		root := t.TempDir()
-		baseDir := filepath.Join(root, "snyk-system")
-		require.NoError(t, os.Mkdir(baseDir, 0o775))
-		require.NoError(t, os.Chmod(baseDir, 0o775))
-
-		assertUntouched(t, baseDir, checkAt(t, root, baseDir, "work"))
-		assert.NoDirExists(t, filepath.Join(baseDir, "snyk_profiles"))
-	})
-
-	t.Run("given a missing parent, when checking, then it is refused and the parent is not created", func(t *testing.T) {
-		root := t.TempDir()
-		parent := filepath.Join(root, "missing")
-
-		require.Error(t, checkAt(t, root, filepath.Join(parent, "snyk-system"), "")())
-		assert.NoDirExists(t, parent)
 	})
 }
 

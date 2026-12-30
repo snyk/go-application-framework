@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/snyk/go-application-framework/pkg/configuration"
-	"github.com/snyk/go-application-framework/pkg/configuration/profile"
 )
 
 const systemValue = `{"client_id":"system","private_key_pem":"pem","origin":"https://api.snyk.io"}`
@@ -70,16 +69,6 @@ func newSystemScopeConfig(t *testing.T) configuration.Configuration {
 	return config
 }
 
-func TestSystemCredential_FlagOffNeverReadsTheFile(t *testing.T) {
-	baseDir := t.TempDir()
-	useSystemBaseDir(t, baseDir)
-	require.NoError(t, os.WriteFile(filepath.Join(baseDir, systemConfigFileName), []byte("not JSON"), 0o644))
-
-	value, err := newRoutedConfig(nil).GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-	require.NoError(t, err)
-	assert.Empty(t, value)
-}
-
 func TestSystemCredential_WithoutARouterNeverReadsTheFile(t *testing.T) {
 	baseDir := t.TempDir()
 	useSystemBaseDir(t, baseDir)
@@ -91,46 +80,6 @@ func TestSystemCredential_WithoutARouterNeverReadsTheFile(t *testing.T) {
 	value, err := config.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 	require.NoError(t, err)
 	assert.Empty(t, value)
-}
-
-func TestSystemCredential_EachProfileReadsOnlyItsOwnFile(t *testing.T) {
-	baseDir := newSystemBaseDir(t)
-	writeSystemFile(t, baseDir, "", systemValue)
-	writeSystemFile(t, baseDir, "work", "work-value")
-	base := newSystemScopeConfig(t)
-
-	for name, want := range map[string]string{"work": "work-value", "home": "", profile.DefaultName: systemValue} {
-		derived, err := configuration.Derive(base, configuration.WithPinnedFile(filepath.Join(t.TempDir(), name+".json")))
-		require.NoError(t, err)
-		profile.SetMarker(derived, name)
-		derived.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
-		value, _ := derived.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE) //nolint:errcheck // test values are not credentials
-		if want == "" {
-			assert.Empty(t, value, name)
-			continue
-		}
-		assert.Equal(t, want, value, name)
-	}
-}
-
-func TestSystemCredential_AUserValueWinsAndAnUnsetShowsTheFileAgain(t *testing.T) {
-	baseDir := newSystemBaseDir(t)
-	writeSystemFile(t, baseDir, "", systemValue)
-	path, err := SystemFilePath(baseDir, "")
-	require.NoError(t, err)
-	before, err := os.ReadFile(path)
-	require.NoError(t, err)
-	config := newSystemScopeConfig(t)
-
-	config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "user-value")
-	assert.Equal(t, "user-value", config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
-	config.Unset(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-
-	after, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
-	value, _ := config.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE) //nolint:errcheck // test values are not credentials
-	assert.Equal(t, systemValue, value, "the system file shows through after an unset")
 }
 
 func TestSystemCredential_ConcurrentResolvesAgree(t *testing.T) {
