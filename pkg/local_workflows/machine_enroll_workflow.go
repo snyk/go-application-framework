@@ -182,6 +182,9 @@ func prepareEnrollTarget(ctx context.Context, config configuration.Configuration
 	if err != nil {
 		return enrollTarget{}, fmt.Errorf("enrolling in system scope failed: %w", err)
 	}
+	if err = checkCredentialStorage(ctx, storeTimeout, config); err != nil {
+		return enrollTarget{}, err
+	}
 	return enrollTarget{apiURL: origin, origin: origin}, nil
 }
 
@@ -283,12 +286,11 @@ func forgetStoredTokens(ctx context.Context, timeout time.Duration, logger *zero
 		configs = append(configs, engineConfig)
 	}
 	var errs []error
-	var failedStorages []configuration.Storage
+	var failed failedStorages
 	for _, key := range []string{auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, configuration.AUTHENTICATION_TOKEN, legacyTokenKey} {
 		for _, c := range configs {
-			storage := c.GetStorage()
 			// config is usually a clone sharing the engine's storage: a failure is reported once
-			if storage != nil && slices.Contains(failedStorages, storage) {
+			if failed.has(c) {
 				continue
 			}
 			// a timeout per call: a storage that timed out must not leave the other one an expired context
@@ -299,7 +301,7 @@ func forgetStoredTokens(ctx context.Context, timeout time.Duration, logger *zero
 			case errors.Is(err, configuration.ErrNoStorage):
 				c.Unset(key)
 			case err != nil:
-				failedStorages = append(failedStorages, storage)
+				failed.add(c)
 				errs = append(errs, fmt.Errorf("removing %s: %w", key, err))
 			}
 		}
@@ -309,6 +311,26 @@ func forgetStoredTokens(ctx context.Context, timeout time.Duration, logger *zero
 	}
 	logger.Debug().Msg("removed the tokens stored before enrolling, if there were any")
 	return nil
+}
+
+// failedStorages holds the storages whose write failed. A clone holds its own copy of a bound storage, so a storage
+// also counts as failed when it persists to the file of one that failed.
+type failedStorages struct {
+	storages  []configuration.Storage
+	locations []string
+}
+
+func (f *failedStorages) has(config configuration.Configuration) bool {
+	storage := config.GetStorage()
+	location := configuration.StorageLocation(config)
+	return (storage != nil && slices.Contains(f.storages, storage)) || (location != "" && slices.Contains(f.locations, location))
+}
+
+func (f *failedStorages) add(config configuration.Configuration) {
+	f.storages = append(f.storages, config.GetStorage())
+	if location := configuration.StorageLocation(config); location != "" {
+		f.locations = append(f.locations, location)
+	}
 }
 
 func storeFailure(clientID string, usedDeviceToken bool, cause error) error {

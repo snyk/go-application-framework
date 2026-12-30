@@ -846,6 +846,19 @@ func Test_deleteMachineCredentials_aSharedFailingStorageIsReportedOnce(t *testin
 	assert.Equal(t, 1, strings.Count(err.Error(), storageErr.Error()), err.Error())
 }
 
+func Test_deleteMachineCredentials_aFailingFileSharedByACloneIsReportedOnce(t *testing.T) {
+	failing := configuration.NewJsonStorage(filepath.Join(t.TempDir(), "snyk.json"), configuration.WithFileMode(0o777))
+	global := configuration.NewWithOpts()
+	global.SetStorage(machinecredential.NewRouter(failing))
+	global.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "machine-token")
+	local := global.Clone()
+
+	err := deleteMachineCredentials(map[string]configuration.Configuration{"global": global, "local": local}, nil, true)
+
+	require.Error(t, err)
+	assert.Equal(t, 1, strings.Count(err.Error(), "configuration file mode"), err.Error())
+}
+
 func Test_deleteMachineCredentials_leavesAConfigurationOutsideNamesWithoutAMachineTokenAlone(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "snyk.json")
 	storage := configuration.NewJsonStorage(path)

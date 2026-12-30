@@ -236,15 +236,14 @@ func deleteMachineCredentials(configs map[string]configuration.Configuration, na
 		}
 	}
 	var errs []error
-	var failedStorages []configuration.Storage
+	var failed failedStorages
 	for _, name := range slices.Sorted(maps.Keys(configs)) {
 		c := configs[name]
 		// another process holding the machine credential may have minted a token this process never read
 		if !slices.Contains(names, name) && c.GetString(auth.CONFIG_KEY_MACHINE_TOKEN) == "" {
 			continue
 		}
-		storage := c.GetStorage()
-		if storage != nil && slices.Contains(failedStorages, storage) {
+		if failed.has(c) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), clearCredentialTimeout)
@@ -254,7 +253,7 @@ func deleteMachineCredentials(configs map[string]configuration.Configuration, na
 		case errors.Is(err, configuration.ErrNoStorage):
 			c.Unset(auth.CONFIG_KEY_MACHINE_TOKEN)
 		case err != nil:
-			failedStorages = append(failedStorages, storage)
+			failed.add(c)
 			errs = append(errs, fmt.Errorf("the login succeeded, but the machine token is still stored in the %s configuration: %w", name, err))
 		}
 	}

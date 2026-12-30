@@ -142,8 +142,8 @@ func Test_machineEnroll_systemScopeFailsClosedOnWindows(t *testing.T) {
 		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-WIN")),
 		flagScope:       scopeSystem,
 	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "enrolled as client", "the system file is not checked before enrolling")
+	require.ErrorContains(t, err, "not supported")
+	assert.Equal(t, 0, env.server.ClientCount(), "single-use device token must not be spent")
 	assert.NoDirExists(t, systemDir)
 	_, userCredErr := machinecredential.Load(openFileBackedConfig())
 	assert.ErrorIs(t, userCredErr, machinecredential.ErrNotEnrolled, "must never fall back to user storage")
@@ -257,8 +257,6 @@ func Test_machineEnroll_systemScopeInvalidInputsFailWithoutUserStorage(t *testin
 		name  string
 		flags map[string]any
 		setup func(t *testing.T, systemDir string)
-		// the system file is not checked before enrolling, so the error names the client the server created
-		failsAfterEnrolling bool
 	}{
 		{name: "unknown_scope", flags: map[string]any{flagScope: "machine"}},
 		{name: "explicit_empty_scope", flags: map[string]any{flagScope: ""}},
@@ -267,8 +265,8 @@ func Test_machineEnroll_systemScopeInvalidInputsFailWithoutUserStorage(t *testin
 		{name: "group_with_explicit_user_scope", flags: map[string]any{flagScope: scopeUser, flagGroup: "staff"}},
 		{name: "explicit_empty_group", flags: map[string]any{flagScope: scopeSystem, flagGroup: ""}},
 		{name: "non_string_group", flags: map[string]any{flagScope: scopeSystem, flagGroup: true}},
-		{name: "non_string_profile", flags: map[string]any{flagScope: scopeSystem, profile.ConfigKey: 42}, failsAfterEnrolling: true},
-		{name: "invalid_profile", flags: map[string]any{flagScope: scopeSystem, profile.ConfigKey: "../escape"}, failsAfterEnrolling: true},
+		{name: "non_string_profile", flags: map[string]any{flagScope: scopeSystem, profile.ConfigKey: 42}},
+		{name: "invalid_profile", flags: map[string]any{flagScope: scopeSystem, profile.ConfigKey: "../escape"}},
 		{name: "invalid_api_url", flags: map[string]any{flagScope: scopeSystem, configuration.API_URL: "not-a-url"}},
 		{
 			name:  "system_base_dir_unavailable",
@@ -277,7 +275,6 @@ func Test_machineEnroll_systemScopeInvalidInputsFailWithoutUserStorage(t *testin
 				t.Helper()
 				setTestSystemBaseDir(t, func() (string, error) { return "", errors.New("ProgramData unset") })
 			},
-			failsAfterEnrolling: true,
 		},
 		{
 			name:  "storage_preflight_failure",
@@ -287,7 +284,6 @@ func Test_machineEnroll_systemScopeInvalidInputsFailWithoutUserStorage(t *testin
 				require.NoError(t, os.MkdirAll(systemDir, 0o755))
 				require.NoError(t, os.WriteFile(filepath.Join(systemDir, "snyk.json"), []byte("{corrupt"), 0o644))
 			},
-			failsAfterEnrolling: true,
 		},
 	}
 
@@ -308,12 +304,7 @@ func Test_machineEnroll_systemScopeInvalidInputsFailWithoutUserStorage(t *testin
 
 			_, err := env.engine.InvokeWithConfig(WORKFLOWID_MACHINE_ENROLL, cfg)
 			require.Error(t, err)
-			if tc.failsAfterEnrolling {
-				assert.Equal(t, 1, env.server.ClientCount())
-				assert.Contains(t, err.Error(), "enrolled as client")
-			} else {
-				assert.Equal(t, 0, env.server.ClientCount(), "single-use device token must not be spent")
-			}
+			assert.Equal(t, 0, env.server.ClientCount(), "single-use device token must not be spent")
 			_, userCredErr := machinecredential.Load(openFileBackedConfig())
 			assert.ErrorIs(t, userCredErr, machinecredential.ErrNotEnrolled, "must never fall back to user storage")
 		})
