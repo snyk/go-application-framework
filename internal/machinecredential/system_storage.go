@@ -2,26 +2,16 @@ package machinecredential
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/user"
-	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
-	"time"
 
 	"github.com/snyk/go-application-framework/internal/fileperms"
-	"github.com/snyk/go-application-framework/pkg/configuration"
-)
-
-const (
-	systemStorageLockRetryWait = 100 * time.Millisecond
-	systemStorageLockTimeout   = 10 * time.Second
 )
 
 // Enrollment writes the system scope file under SystemEnrollBaseDir and checks it with SystemEnrollTrust. Tests
@@ -31,98 +21,8 @@ var (
 	SystemEnrollTrust   []SystemReaderOption
 )
 
-// OpenSystemWriteStorage checks that enrolment can write the system scope file of profileName under baseDir and returns
-// the storage that SaveSystem writes it through. It probes directory creation, permissions, the group, the lock and the
-// existing file's content without creating the file. It empties a whitespace-only file, which the reader already treats
-// as no credential but the storage cannot parse. The trust options are the reader's, so the file is
-// written under the rules it is read under.
-func OpenSystemWriteStorage(ctx context.Context, baseDir, profileName, group string, trustOpts ...SystemReaderOption) (*SystemWriteStorage, error) {
-	trust := newSystemReader(nil, trustOpts...)
-	if err := checkSystemWritePlatform(trust.ownerUID); err != nil {
-		return nil, err
-	}
-	path, err := SystemFilePath(baseDir, profileName)
-	if err != nil {
-		return nil, err
-	}
-	baseDir = filepath.Clean(baseDir)
-	targetDir := filepath.Dir(path)
-	dirs := []string{baseDir}
-	if targetDir != baseDir {
-		dirs = append(dirs, targetDir)
-	}
-
-	mode := fileperms.FILEPERM_644
-	gid := defaultSystemFileGroup()
-	if group != "" {
-		gid, err = lookupGroupID(group)
-		if err != nil {
-			return nil, err
-		}
-		mode = fileperms.FILEPERM_640
-	}
-	fileOpts := []configuration.JsonOption{configuration.WithFileMode(mode)}
-	if gid >= 0 {
-		fileOpts = append(fileOpts, configuration.WithFileGroup(gid))
-	}
-
-	if err = checkSystemWriteDirs(baseDir, dirs, trust.ownerUID, trust.trustRoot); err != nil {
-		return nil, fmt.Errorf("system configuration path is not trusted: %w", err)
-	}
-	created, err := ensureSystemDirs(dirs)
-	if err != nil {
-		return nil, fmt.Errorf("system configuration directory cannot be created: %w", err)
-	}
-	rollback := true
-	defer func() {
-		if rollback {
-			rollbackSystemDirs(created)
-		}
-	}()
-
-	if err = checkSystemWriteTarget(path, baseDir, trust.ownerUID, trust.trustRoot); err != nil {
-		return nil, fmt.Errorf("system configuration path is not trusted: %w", err)
-	}
-	// Probe with a temp file and lock check instead of CheckStorage so preflight never leaves an
-	// empty snyk.json or widens an existing 0640 file's permissions if enrolment fails.
-	if err = probeSystemWrite(targetDir, mode, gid, group); err != nil {
-		return nil, err
-	}
-
-	file := configuration.NewJsonStorage(path, fileOpts...)
-	if err = checkLockedSystemFile(ctx, file, path); err != nil {
-		return nil, err
-	}
-	rollback = false
-	return &SystemWriteStorage{file: file}, nil
-}
-
-// checkLockedSystemFile parses path while holding the storage lock so preflight validates both lock
-// acquisition and file contents without racing a writer.
-func checkLockedSystemFile(ctx context.Context, file configuration.Storage, path string) error {
-	lockCtx, cancel := context.WithTimeout(ctx, systemStorageLockTimeout)
-	defer cancel()
-	if err := file.Lock(lockCtx, systemStorageLockRetryWait); err != nil {
-		return lockError(err)
-	}
-	checkErr := checkSystemFileJSON(path)
-	unlockErr := file.Unlock()
-	if checkErr != nil {
-		return fmt.Errorf("system configuration file cannot be used: %w", checkErr)
-	}
-	return unlockErr
-}
-
-func lockError(err error) error {
-	const msg = "the configuration storage cannot be locked"
-	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%s: %v", msg, err) //nolint:errorlint // a host maps a wrapped context.DeadlineExceeded to its own exit code
-	}
-	return fmt.Errorf("%s: %w", msg, err)
-}
-
 // checkSystemFileJSON accepts a missing or blank file and a JSON object, the files the storage can write to, and
-// empties a whitespace-only file. The caller holds the file's lock.
+// empties a whitespace-only file, which the storage cannot parse. The caller holds the file's lock.
 func checkSystemFileJSON(path string) error {
 	content, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -140,37 +40,6 @@ func checkSystemFileJSON(path string) error {
 	var doc map[string]any
 	if err = json.Unmarshal(content, &doc); err != nil {
 		return fmt.Errorf("%s is not valid JSON: %w", path, err)
-	}
-	return nil
-}
-
-// SystemWriteStorage is the system scope file of one profile, opened for enrolment by OpenSystemWriteStorage.
-type SystemWriteStorage struct {
-	file *configuration.JsonStorage
-}
-
-// SaveSystem writes credential to the system scope file of storage under the file's lock, as the value of
-// CONFIG_KEY_MACHINE_IDENTITY_STORAGE. Unlike Save, it requires an origin, because a system scope credential is bound to
-// it.
-func SaveSystem(ctx context.Context, storage *SystemWriteStorage, credential Credential) error {
-	if strings.TrimSpace(credential.Origin) == "" {
-		return errors.New("system-scope machine credential requires an origin")
-	}
-	value, err := encode(credential)
-	if err != nil {
-		return err
-	}
-	return storage.write(ctx, value)
-}
-
-// write sets CONFIG_KEY_MACHINE_IDENTITY_STORAGE to value under the file's lock.
-func (s *SystemWriteStorage) write(ctx context.Context, value any) error {
-	if err := s.file.Lock(ctx, systemStorageLockRetryWait); err != nil {
-		return lockError(err)
-	}
-	defer func() { _ = s.file.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
-	if err := s.file.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value); err != nil {
-		return fmt.Errorf("failed storing machine credential: %w", err)
 	}
 	return nil
 }
@@ -198,70 +67,25 @@ func lookupGroupID(group string) (int, error) {
 
 // ensureSystemDirs creates missing system directories and sets 0755 on newly created ones
 // so a restrictive root umask does not block local users from traversing them.
-func ensureSystemDirs(dirs []string) ([]string, error) {
+func ensureSystemDirs(dirs []string) error {
 	var created []string
 	for _, dir := range dirs {
 		err := os.Mkdir(dir, fileperms.FILEPERM_755)
 		if errors.Is(err, os.ErrExist) {
 			continue
 		}
+		if err == nil {
+			created = append(created, dir)
+			if runtime.GOOS != "windows" {
+				err = os.Chmod(dir, fileperms.FILEPERM_755)
+			}
+		}
 		if err != nil {
-			rollbackSystemDirs(created)
-			return nil, err
-		}
-		created = append(created, dir)
-		if runtime.GOOS != "windows" {
-			if err = os.Chmod(dir, fileperms.FILEPERM_755); err != nil {
-				rollbackSystemDirs(created)
-				return nil, err
+			for i := len(created) - 1; i >= 0; i-- {
+				_ = os.Remove(created[i])
 			}
+			return err
 		}
 	}
-	return created, nil
-}
-
-// rollbackSystemDirs removes empty directories created during a failed preflight. It never unlinks
-// path+".lock" so it cannot detach an inode held by a concurrent flock holder.
-func rollbackSystemDirs(created []string) {
-	for i := len(created) - 1; i >= 0; i-- {
-		_ = os.Remove(created[i])
-	}
-}
-
-func probeSystemWrite(dir string, mode fs.FileMode, gid int, group string) error {
-	tmp, err := os.CreateTemp(dir, ".snyk-enroll-check-*")
-	if err != nil {
-		return fmt.Errorf("cannot write to system configuration directory %q: %w", dir, err)
-	}
-	tmpPath := tmp.Name()
-	closed := false
-	removed := false
-	defer func() {
-		if !closed {
-			_ = tmp.Close()
-		}
-		if !removed {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if gid >= 0 {
-		if err = tmp.Chown(-1, gid); err != nil {
-			if group != "" {
-				return fmt.Errorf("cannot set group %q (gid %d) in %q: %w", group, gid, dir, err)
-			}
-			return fmt.Errorf("cannot set group gid %d in %q: %w", gid, dir, err)
-		}
-	}
-	if err = tmp.Chmod(mode); err != nil {
-		return fmt.Errorf("cannot set permissions %#o in %q: %w", mode, dir, err)
-	}
-	if err = tmp.Close(); err != nil {
-		return fmt.Errorf("cannot close probe file in %q: %w", dir, err)
-	}
-	closed = true
-	if err = os.Remove(tmpPath); err != nil {
-		return fmt.Errorf("cannot clean up probe file in %q: %w", dir, err)
-	}
-	removed = true
 	return nil
 }

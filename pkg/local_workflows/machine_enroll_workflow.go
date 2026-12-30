@@ -174,8 +174,8 @@ func prepareEnrollTarget(ctx context.Context, config configuration.Configuration
 		return enrollTarget{userScope: true, apiURL: apiURL, origin: origin}, nil
 	}
 
-	// without the application's writer, the system scope credential would land in the user's configuration file
-	if !configuration.HasWriteFunction(config, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE) {
+	// a storage that a host replaced would write the system scope credential to the user's configuration file
+	if _, routed := config.GetStorage().(*machinecredential.Router); !routed {
 		return enrollTarget{}, errors.New("enrolling in system scope is refused because this application cannot store a system scope credential")
 	}
 	origin, err := machinecredential.CanonicalOrigin(withoutStoredCredentials(config).GetString(configuration.API_URL))

@@ -189,7 +189,7 @@ func Test_machineEnroll_systemScopeClearsEngineCache(t *testing.T) {
 	env.config.Set(configuration.API_URL, env.server.URL)
 	env.config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
 	enableSystemScope(env)
-	require.NoError(t, machinecredential.RegisterCredentialWrite(env.config))
+	env.config.SetStorage(machinecredential.NewRouter(env.config.GetStorage()))
 	nop := zerolog.Nop()
 	machinecredential.RegisterSystemCredential(
 		env.config,
@@ -234,6 +234,22 @@ func Test_machineEnroll_GivenNoCredentialWriter_WhenEnrollingInSystemScope_ThenI
 	assert.Equal(t, 0, env.server.ClientCount())
 	_, userCredErr := machinecredential.Load(openFileBackedConfig())
 	assert.ErrorIs(t, userCredErr, machinecredential.ErrNotEnrolled)
+}
+
+func Test_machineEnroll_GivenAHostReplacedTheStorage_WhenEnrollingInSystemScope_ThenItFailsBeforeAnyRequest(t *testing.T) {
+	systemDir := useTempSystemBaseDir(t)
+	env := newEnrollEnv(t)
+	enableSystemScope(env)
+	env.config.SetStorage(configuration.NewJsonStorage(filepath.Join(t.TempDir(), "host.json")))
+
+	err := env.enroll(map[string]string{
+		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-HOST-STORAGE")),
+		flagScope:       scopeSystem,
+	})
+
+	require.ErrorContains(t, err, "cannot store a system scope credential")
+	assert.Equal(t, 0, env.server.EnrollmentRequests())
+	assert.NoDirExists(t, systemDir)
 }
 
 func Test_machineEnroll_systemScopeInvalidInputsFailWithoutUserStorage(t *testing.T) {

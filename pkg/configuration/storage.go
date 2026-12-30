@@ -86,10 +86,14 @@ var (
 // a write in place, which the storage falls back to when it cannot replace the file, would tear a later read.
 func CheckStorage(ctx context.Context, config Configuration, keys ...string) error {
 	storage := config.GetStorage()
+	fileStorage := storage
+	if bound, ok := storage.(BoundStorage); ok {
+		fileStorage = bound.Inner()
+	}
+	if ev, ok := config.(*extendedViper); ok && fileStorage == nil && ev.loadErr != nil {
+		return ev.loadErr
+	}
 	if !hasStorage(storage) {
-		if ev, ok := config.(*extendedViper); ok && storage == nil && ev.loadErr != nil {
-			return ev.loadErr
-		}
 		return ErrNoStorage
 	}
 

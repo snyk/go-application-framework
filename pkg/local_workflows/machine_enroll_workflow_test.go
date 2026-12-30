@@ -73,7 +73,7 @@ func newEnrollEnvWithRuntimeInfo(t *testing.T, withRuntimeInfo bool) *enrollEnv 
 	config := openFileBackedConfig()
 	config.Set(configuration.API_URL, server.URL)
 	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
-	require.NoError(t, machinecredential.RegisterCredentialWrite(config))
+	config.SetStorage(machinecredential.NewRouter(config.GetStorage()))
 
 	engine := workflow.NewWorkFlowEngine(config)
 	if withRuntimeInfo {

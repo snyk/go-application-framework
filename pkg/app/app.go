@@ -502,9 +502,7 @@ func initConfiguration(engine workflow.Engine, config configuration.Configuratio
 	config.AddDefaultValue(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, configuration.StandardDefaultValueFunction(false))
 	systemScopeDir, _ := machinecredential.SystemBaseDir() //nolint:errcheck // RegisterSystemCredential reports an unusable directory
 	machinecredential.RegisterSystemCredential(config, systemScopeDir, logger)
-	if err = machinecredential.RegisterCredentialWrite(config); err != nil {
-		logger.Print("Failed to add the write function of the machine credential:", err)
-	}
+	config.SetStorage(machinecredential.NewRouter(config.GetStorage()))
 	if err = auth.RegisterActiveCredential(config); err != nil {
 		logger.Print("Failed to add dependency for the active credential:", err)
 	}

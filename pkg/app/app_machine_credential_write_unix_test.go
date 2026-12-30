@@ -54,6 +54,7 @@ func Test_MachineCredentialWrite_GivenSystemScope_WhenSetAndUnsetWithError_ThenO
 	engine := CreateAppEngineWithOptions(WithConfiguration(config))
 	require.NoError(t, engine.Init())
 	writer := config.Clone()
+	writer.PersistInStorage(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 	profile.SetMarker(writer, "work")
 	writer.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 	writer.Set(machinecredential.CONFIG_KEY_SCOPE, machinecredential.ScopeSystem)
