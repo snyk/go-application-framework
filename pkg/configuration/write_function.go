@@ -36,6 +36,18 @@ func AddWriteFunction(config Configuration, key string, fn WriteFunction) error 
 	return nil
 }
 
+// HasWriteFunction reports whether key has a write function registered with AddWriteFunction. It reports false for a
+// configuration that this package did not create.
+func HasWriteFunction(config Configuration, key string) bool {
+	ev, ok := config.(*extendedViper)
+	if !ok {
+		return false
+	}
+	ev.mutex.RLock()
+	defer ev.mutex.RUnlock()
+	return ev.writeFunctions[key] != nil
+}
+
 // writeFunctionsFor returns the write function of each of keys, nil for a key without one, and the keys without one.
 func (ev *extendedViper) writeFunctionsFor(keys []string) ([]WriteFunction, []string) {
 	ev.mutex.RLock()

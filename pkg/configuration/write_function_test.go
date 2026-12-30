@@ -215,3 +215,34 @@ func Test_WriteFunction_GivenAnInvalidRegistration_WhenAdded_ThenItReturnsAnErro
 		})
 	}
 }
+
+func Test_HasWriteFunction_GivenARegistration_WhenAsked_ThenItReportsTheKeysWithAFunction(t *testing.T) {
+	config := configuration.NewWithOpts()
+	assert.False(t, configuration.HasWriteFunction(config, routedKey))
+
+	require.NoError(t, configuration.AddWriteFunction(config, routedKey, (&writeRecorder{}).write))
+
+	assert.True(t, configuration.HasWriteFunction(config, routedKey))
+	assert.True(t, configuration.HasWriteFunction(config.Clone(), routedKey))
+	assert.False(t, configuration.HasWriteFunction(config, "other_key"))
+	assert.False(t, configuration.HasWriteFunction(mocks.NewMockConfiguration(gomock.NewController(t)), routedKey))
+}
+
+func Test_HasWriteFunction_GivenConcurrentRegistration_WhenAsked_ThenThereIsNoRace(t *testing.T) {
+	config := configuration.NewWithOpts()
+	write := (&writeRecorder{}).write
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			assert.NoError(t, configuration.AddWriteFunction(config, routedKey, write))
+		}()
+		go func() {
+			defer wg.Done()
+			configuration.HasWriteFunction(config, routedKey)
+		}()
+	}
+	wg.Wait()
+	assert.True(t, configuration.HasWriteFunction(config, routedKey))
+}

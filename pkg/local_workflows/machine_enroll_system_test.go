@@ -21,6 +21,7 @@ import (
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
+	"github.com/snyk/go-application-framework/pkg/runtimeinfo"
 	"github.com/snyk/go-application-framework/pkg/workflow"
 )
 
@@ -209,6 +210,30 @@ func Test_machineEnroll_systemScopeClearsEngineCache(t *testing.T) {
 	}))
 
 	assert.Contains(t, env.config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), env.server.URL)
+}
+
+func Test_machineEnroll_GivenNoCredentialWriter_WhenEnrollingInSystemScope_ThenItFailsBeforeAnyRequest(t *testing.T) {
+	useTempSystemBaseDir(t)
+	env := newEnrollEnv(t)
+	env.config = openFileBackedConfig()
+	env.config.Set(configuration.API_URL, env.server.URL)
+	env.config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	enableSystemScope(env)
+	env.engine = workflow.NewWorkFlowEngine(env.config)
+	env.engine.SetRuntimeInfo(runtimeinfo.New())
+	require.NoError(t, InitMachineEnrollWorkflow(env.engine))
+	require.NoError(t, env.engine.Init())
+
+	err := env.enroll(map[string]string{
+		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-NO-WRITER")),
+		flagScope:       string(scopeSystem),
+	})
+
+	require.ErrorContains(t, err, "cannot store a system scope credential")
+	assert.Equal(t, 0, env.server.EnrollmentRequests())
+	assert.Equal(t, 0, env.server.ClientCount())
+	_, userCredErr := machinecredential.Load(openFileBackedConfig())
+	assert.ErrorIs(t, userCredErr, machinecredential.ErrNotEnrolled)
 }
 
 func Test_machineEnroll_systemScopeInvalidInputsFailWithoutUserStorage(t *testing.T) {
