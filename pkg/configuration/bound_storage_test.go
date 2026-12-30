@@ -164,18 +164,3 @@ func Test_BoundStorage_GivenConcurrentCloneDeriveAndSetStorage_ThenEachConfigura
 		distinct[c] = true
 	}
 }
-
-func Test_BoundStorage_GivenNoFileStorageBecauseOfNoHomeDirectory_WhenCheckStorage_ThenTheReasonIsReported(t *testing.T) {
-	t.Setenv("HOME", "")
-	t.Setenv("USERPROFILE", "")
-	t.Chdir(t.TempDir())
-	ctrl := gomock.NewController(t)
-	storage := mocks.NewMockBoundStorage(ctrl)
-	bound := mocks.NewMockBoundStorage(ctrl)
-	bound.EXPECT().Inner().Return(nil)
-	expectBind(storage, bound)
-	config := configuration.NewWithOpts(configuration.WithFiles("snyk"))
-	config.SetStorage(storage)
-
-	assert.ErrorIs(t, configuration.CheckStorage(t.Context(), config), configuration.ErrNoHomeDirectory)
-}

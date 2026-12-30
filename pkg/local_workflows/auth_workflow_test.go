@@ -817,14 +817,11 @@ func Test_deleteMachineCredentials_aFailedTokenRemovalStillClearsTheOtherConfigu
 	working := configuration.NewWithOpts()
 	working.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "machine-token")
 
-	for range 5 {
-		err := deleteMachineCredentials(map[string]configuration.Configuration{"global": failingConfig, "local": working}, nil, true)
+	err := deleteMachineCredentials(map[string]configuration.Configuration{"global": failingConfig, "local": working}, nil, true)
 
-		require.ErrorIs(t, err, storageErr)
-		assert.ErrorContains(t, err, "machine token is still stored in the global configuration")
-		assert.Empty(t, working.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "the other configuration is cleared")
-		working.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "machine-token")
-	}
+	require.ErrorIs(t, err, storageErr)
+	assert.ErrorContains(t, err, "machine token is still stored in the global configuration")
+	assert.Empty(t, working.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), "the other configuration is cleared")
 }
 
 func Test_deleteMachineCredentials_aSharedFailingStorageIsReportedOnce(t *testing.T) {

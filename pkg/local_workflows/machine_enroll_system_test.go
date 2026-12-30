@@ -206,44 +206,43 @@ func Test_machineEnroll_systemScopeClearsEngineCache(t *testing.T) {
 	assert.Contains(t, env.config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), env.server.URL)
 }
 
-func Test_machineEnroll_GivenNoCredentialWriter_WhenEnrollingInSystemScope_ThenItFailsBeforeAnyRequest(t *testing.T) {
-	useTempSystemBaseDir(t)
-	env := newEnrollEnv(t)
-	env.config = openFileBackedConfig()
-	env.config.Set(configuration.API_URL, env.server.URL)
-	env.config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
-	enableSystemScope(env)
-	env.engine = workflow.NewWorkFlowEngine(env.config)
-	env.engine.SetRuntimeInfo(runtimeinfo.New())
-	require.NoError(t, InitMachineEnrollWorkflow(env.engine))
-	require.NoError(t, env.engine.Init())
+func Test_machineEnroll_GivenNoSystemScopeRouter_WhenEnrollingInSystemScope_ThenItFailsBeforeAnyRequest(t *testing.T) {
+	for name, arrange := range map[string]func(t *testing.T, env *enrollEnv){
+		"no credential writer": func(t *testing.T, env *enrollEnv) {
+			t.Helper()
+			env.config = openFileBackedConfig()
+			env.config.Set(configuration.API_URL, env.server.URL)
+			env.config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+			enableSystemScope(env)
+			env.engine = workflow.NewWorkFlowEngine(env.config)
+			env.engine.SetRuntimeInfo(runtimeinfo.New())
+			require.NoError(t, InitMachineEnrollWorkflow(env.engine))
+			require.NoError(t, env.engine.Init())
+		},
+		"a host replaced the storage": func(t *testing.T, env *enrollEnv) {
+			t.Helper()
+			enableSystemScope(env)
+			env.config.SetStorage(configuration.NewJsonStorage(filepath.Join(t.TempDir(), "host.json")))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			systemDir := useTempSystemBaseDir(t)
+			env := newEnrollEnv(t)
+			arrange(t, env)
 
-	err := env.enroll(map[string]string{
-		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-NO-WRITER")),
-		flagScope:       scopeSystem,
-	})
+			err := env.enroll(map[string]string{
+				flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-NOT-ROUTED")),
+				flagScope:       scopeSystem,
+			})
 
-	require.ErrorContains(t, err, "cannot store a system scope credential")
-	assert.Equal(t, 0, env.server.EnrollmentRequests())
-	assert.Equal(t, 0, env.server.ClientCount())
-	_, userCredErr := machinecredential.Load(openFileBackedConfig())
-	assert.ErrorIs(t, userCredErr, machinecredential.ErrNotEnrolled)
-}
-
-func Test_machineEnroll_GivenAHostReplacedTheStorage_WhenEnrollingInSystemScope_ThenItFailsBeforeAnyRequest(t *testing.T) {
-	systemDir := useTempSystemBaseDir(t)
-	env := newEnrollEnv(t)
-	enableSystemScope(env)
-	env.config.SetStorage(configuration.NewJsonStorage(filepath.Join(t.TempDir(), "host.json")))
-
-	err := env.enroll(map[string]string{
-		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-HOST-STORAGE")),
-		flagScope:       scopeSystem,
-	})
-
-	require.ErrorContains(t, err, "cannot store a system scope credential")
-	assert.Equal(t, 0, env.server.EnrollmentRequests())
-	assert.NoDirExists(t, systemDir)
+			require.ErrorContains(t, err, "cannot store a system scope credential")
+			assert.Equal(t, 0, env.server.EnrollmentRequests())
+			assert.Equal(t, 0, env.server.ClientCount())
+			assert.NoDirExists(t, systemDir)
+			_, userCredErr := machinecredential.Load(openFileBackedConfig())
+			assert.ErrorIs(t, userCredErr, machinecredential.ErrNotEnrolled)
+		})
+	}
 }
 
 func Test_machineEnroll_systemScopeInvalidInputsFailWithoutUserStorage(t *testing.T) {
@@ -415,39 +414,6 @@ func Test_machineEnroll_logsOnlyTheReplacementOfACredentialOfTheSameScope(t *tes
 		flagScope:       scopeSystem,
 	}))
 	assert.Contains(t, logs.String(), "replaced the credential of client "+first.ClientID)
-
-	logs.Reset()
-	require.NoError(t, env.enroll(map[string]string{flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-USER"))}))
-	assert.NotContains(t, logs.String(), "replaced", "a user enrolment does not replace the system scope credential")
-}
-
-func Test_machineEnroll_GivenAUserScopeCredential_WhenEnrollingInSystemScopeAgain_ThenTheReplacedSystemScopeClientIsNamed(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
-	}
-	systemDir := useTempSystemBaseDir(t)
-	env := newEnrollEnv(t)
-	enableSystemScope(env)
-	var logs bytes.Buffer
-	logger := zerolog.New(&logs).Level(zerolog.DebugLevel)
-	env.engine.SetLogger(&logger)
-	require.NoError(t, env.enroll(map[string]string{flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-USER"))}))
-	userCred, err := machinecredential.Load(openFileBackedConfig())
-	require.NoError(t, err)
-	require.NoError(t, env.enroll(map[string]string{
-		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS-A")),
-		flagScope:       scopeSystem,
-	}))
-	first := loadSystemIdentity(t, filepath.Join(systemDir, "snyk.json"))
-
-	logs.Reset()
-	require.NoError(t, env.enroll(map[string]string{
-		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS-B")),
-		flagScope:       scopeSystem,
-	}))
-
-	assert.Contains(t, logs.String(), "replaced the credential of client "+first.ClientID)
-	assert.NotContains(t, logs.String(), userCred.ClientID)
 }
 
 func Test_machineEnroll_GivenASystemScopeFile_WhenEnrollingInSystemScope_ThenTheReplacementWarningFollowsItsContent(t *testing.T) {

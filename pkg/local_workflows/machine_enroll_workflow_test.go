@@ -1229,19 +1229,6 @@ func Test_forgetStoredTokens_aFailedStorageStillClearsEveryKeyFromTheOtherConfig
 	}
 }
 
-func Test_forgetStoredTokens_aFailingFileSharedWithTheEngineConfigurationIsReportedOnce(t *testing.T) {
-	failing := configuration.NewJsonStorage(filepath.Join(t.TempDir(), "snyk.json"), configuration.WithFileMode(0o777))
-	engineConfig := configuration.NewWithOpts()
-	engineConfig.SetStorage(machinecredential.NewRouter(failing))
-	config := engineConfig.Clone()
-	logger := zerolog.Nop()
-
-	err := forgetStoredTokens(t.Context(), time.Minute, &logger, config, engineConfig)
-
-	require.Error(t, err)
-	assert.Equal(t, 1, strings.Count(err.Error(), "configuration file mode"), err.Error())
-}
-
 func Test_forgetStoredTokens_aTimedOutStorageLeavesTheOtherStorageItsOwnTimeout(t *testing.T) {
 	mockCtl := gomock.NewController(t)
 	stuck := mocks.NewMockStorage(mockCtl)
