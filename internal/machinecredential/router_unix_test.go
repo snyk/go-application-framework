@@ -147,6 +147,24 @@ func TestRouter_GivenASystemScopeWriteOnAClone_WhenTheParentWrites_ThenTheUserFi
 	assert.Equal(t, "user-client", machinecredential.StoredClientID(open().GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)))
 }
 
+func TestRouter_GivenAUserCredential_WhenASystemScopeCheckIsFollowedByAWrite_ThenTheUserCredentialStaysInTheUserFile(t *testing.T) {
+	open := fileBackedConfig(t)
+	baseDir := useTrustedSystemDir(t)
+	systemFile := filepath.Join(baseDir, "snyk.json")
+	require.NoError(t, writeSystemCredential(t, routed(open()), "user-client"))
+	config := routed(open())
+	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
+	config.Set(machinecredential.CONFIG_KEY_SCOPE, machinecredential.ScopeSystem)
+
+	require.NoError(t, machinecredential.CheckStorage(t.Context(), config))
+	assert.NoFileExists(t, systemFile)
+
+	require.NoError(t, writeSystemCredential(t, config, "system-client"))
+
+	assert.Equal(t, "system-client", readSystemIdentity(t, systemFile).ClientID)
+	assert.Equal(t, "user-client", machinecredential.StoredClientID(open().GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)))
+}
+
 func TestRouter_GivenSystemScope_WhenTheValueCannotBeASystemCredential_ThenNothingIsWritten(t *testing.T) {
 	withoutOrigin := newCredential(t)
 	scratch := configuration.NewWithOpts()

@@ -117,24 +117,38 @@ func Test_BoundStorage_GivenStorageLocation_ThenItIsTheFileOfTheInnerStorage(t *
 func Test_BoundStorage_GivenConcurrentCloneDeriveAndSetStorage_ThenEachConfigurationGetsItsOwnCopy(t *testing.T) {
 	isolateHome(t)
 	ctrl := gomock.NewController(t)
-	storage := mocks.NewMockBoundStorage(ctrl)
-	storage.EXPECT().Bind(gomock.Any(), gomock.Any()).Return(storage).AnyTimes()
+	var newCopy func() *mocks.MockBoundStorage
+	newCopy = func() *mocks.MockBoundStorage {
+		storage := mocks.NewMockBoundStorage(ctrl)
+		storage.EXPECT().Bind(gomock.Any(), gomock.Any()).DoAndReturn(func(configuration.Configuration, configuration.Storage) configuration.Storage {
+			return newCopy()
+		}).AnyTimes()
+		return storage
+	}
+	storage := newCopy()
 	base := configuration.NewWithOpts(configuration.WithPinnedFile(filepath.Join(t.TempDir(), "base.json")))
 	base.SetStorage(storage)
 	dir := t.TempDir()
 
+	var mu sync.Mutex
+	var copies []configuration.Storage
+	keep := func(s configuration.Storage) {
+		mu.Lock()
+		defer mu.Unlock()
+		copies = append(copies, s)
+	}
 	var wg sync.WaitGroup
 	for i := range 8 {
 		wg.Add(3)
 		go func() {
 			defer wg.Done()
-			assert.NotNil(t, base.Clone().GetStorage())
+			keep(base.Clone().GetStorage())
 		}()
 		go func() {
 			defer wg.Done()
 			derived, err := configuration.Derive(base, configuration.WithPinnedFile(filepath.Join(dir, fmt.Sprintf("%d.json", i))))
 			assert.NoError(t, err)
-			assert.NotNil(t, derived.GetStorage())
+			keep(derived.GetStorage())
 		}()
 		go func() {
 			defer wg.Done()
@@ -142,6 +156,13 @@ func Test_BoundStorage_GivenConcurrentCloneDeriveAndSetStorage_ThenEachConfigura
 		}()
 	}
 	wg.Wait()
+
+	distinct := map[configuration.Storage]bool{storage: true}
+	for _, c := range copies {
+		require.NotNil(t, c)
+		assert.False(t, distinct[c], "a configuration shares the copy of another")
+		distinct[c] = true
+	}
 }
 
 func Test_BoundStorage_GivenNoFileStorageBecauseOfNoHomeDirectory_WhenCheckStorage_ThenTheReasonIsReported(t *testing.T) {
