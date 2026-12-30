@@ -56,8 +56,8 @@ func Test_MachineCredentialWrite_GivenSystemScope_WhenSetAndUnsetWithError_ThenO
 	writer := config.Clone()
 	profile.SetMarker(writer, "work")
 	writer.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
-	writer.Set("scope", "system")
-	writer.Set("group", currentGroupName(t))
+	writer.Set(machinecredential.CONFIG_KEY_SCOPE, machinecredential.ScopeSystem)
+	writer.Set(machinecredential.CONFIG_KEY_GROUP, currentGroupName(t))
 	value := machineCredentialValue(t, "system-client")
 
 	require.NoError(t, writer.SetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value))
@@ -94,13 +94,13 @@ func Test_MachineCredentialWrite_GivenNoScope_WhenSetWithError_ThenTheUserFileIs
 }
 
 func Test_Enrolment_GivenAHostInvokingWithANamedProfileConfiguration_WhenEnrolled_ThenTheProfileConfigurationSeesTheCredential(t *testing.T) {
-	for _, scopeName := range []string{"user", "system"} {
+	for _, scopeName := range []string{machinecredential.ScopeUser, machinecredential.ScopeSystem} {
 		t.Run(scopeName, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			server := fakeapi.NewServer(t)
 			scope := newSystemScope(t)
 			scope.writable(t)
-			t.Setenv("INTERNAL_MANAGED_MODE_SYSTEM_SCOPE_ENABLED", "true")
+			t.Setenv(strings.ToUpper(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED), "true")
 			config := configuration.NewWithOpts(configuration.WithFiles("snyk"), configuration.WithSupportedEnvVarPrefixes("internal_"), configuration.WithCachingEnabled(time.Hour))
 			engine := CreateAppEngineWithOptions(WithConfiguration(config))
 			machinecredential.RegisterSystemCredential(engine.GetConfiguration(), scope.baseDir, nil, scope.trust()...)
@@ -115,7 +115,7 @@ func Test_Enrolment_GivenAHostInvokingWithANamedProfileConfiguration_WhenEnrolle
 			invoke := kept.Clone()
 			invoke.Set(configuration.API_URL, server.URL)
 			invoke.Set(machinecredential.CONFIG_KEY_DEVICE_TOKEN, server.IssueDeviceToken(server.RegisterMachine("SERIAL-work")))
-			invoke.Set("scope", scopeName)
+			invoke.Set(machinecredential.CONFIG_KEY_SCOPE, scopeName)
 			_, err = engine.InvokeWithConfig(localworkflows.WORKFLOWID_MACHINE_ENROLL, invoke)
 			require.NoError(t, err)
 

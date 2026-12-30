@@ -202,11 +202,10 @@ func Test_CredentialOrder(t *testing.T) {
 	flagOn := map[string]any{configuration.FF_OAUTH_AUTH_FLOW_ENABLED: true}
 	flagOff := map[string]any{configuration.FF_OAUTH_AUTH_FLOW_ENABLED: false}
 	valid := time.Now().Add(20 * time.Minute)
-	machineTokenBeforeUpgrade := unsignedToken(t, map[string]any{"aud": []string{"https://api.eu.snyk.io"}, "azp": "client-1"})
+	euMachineToken := unsignedToken(t, map[string]any{"aud": []string{"https://api.eu.snyk.io"}, "azp": "client-1"})
 	userLoginToken := unsignedToken(t, map[string]any{"aud": []string{"https://api.eu.snyk.io"}, "azp": "user-client"})
 	expired := time.Now().Add(-time.Minute)
 	cachedMachineToken := unsignedToken(t, map[string]any{"azp": "client-1"})
-	foreignAudienceToken := unsignedToken(t, map[string]any{"aud": []string{"https://api.eu.snyk.io"}, "azp": "client-1"})
 
 	cases := []credentialOrderCase{
 		{
@@ -340,7 +339,7 @@ func Test_CredentialOrder(t *testing.T) {
 				t.Helper()
 				return map[string]any{
 					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredBoundMachine(t, server),
-					auth.CONFIG_KEY_MACHINE_TOKEN:                         oauthTokenValue(t, unsignedToken(t, map[string]any{"aud": []string{"https://api.eu.snyk.io"}, "azp": "client-1"}), valid),
+					auth.CONFIG_KEY_MACHINE_TOKEN:                         oauthTokenValue(t, euMachineToken, valid),
 				}
 			},
 			env:      flagOn,
@@ -353,12 +352,12 @@ func Test_CredentialOrder(t *testing.T) {
 				t.Helper()
 				return map[string]any{
 					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
-					auth.CONFIG_KEY_MACHINE_TOKEN:                         oauthTokenValue(t, foreignAudienceToken, valid),
+					auth.CONFIG_KEY_MACHINE_TOKEN:                         oauthTokenValue(t, euMachineToken, valid),
 				}
 			},
 			env:      flagOn,
 			wantKind: auth.CredentialKindMachine,
-			check:    sendsHeader("Bearer " + foreignAudienceToken),
+			check:    sendsHeader("Bearer " + euMachineToken),
 		},
 		{
 			name: "enrolled before the machine token had its own key: a fresh machine token is minted, not the old one sent",
@@ -366,7 +365,7 @@ func Test_CredentialOrder(t *testing.T) {
 				t.Helper()
 				return map[string]any{
 					machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE: registeredMachine(t, server),
-					auth.CONFIG_KEY_OAUTH_TOKEN:                           oauthTokenValue(t, machineTokenBeforeUpgrade, valid),
+					auth.CONFIG_KEY_OAUTH_TOKEN:                           oauthTokenValue(t, euMachineToken, valid),
 				}
 			},
 			env:      flagOn,
@@ -374,7 +373,7 @@ func Test_CredentialOrder(t *testing.T) {
 			check: func(t *testing.T, server *fakeapi.Server, req *http.Request, err error) {
 				t.Helper()
 				sendsMachineToken(t, server, req, err)
-				assert.NotContains(t, req.Header.Get("Authorization"), machineTokenBeforeUpgrade)
+				assert.NotContains(t, req.Header.Get("Authorization"), euMachineToken)
 			},
 		},
 		{

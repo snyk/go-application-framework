@@ -1,6 +1,7 @@
 package machinecredential_test
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -48,4 +49,55 @@ func TestCredentialWrite_GivenSystemScopeOff_WhenTheScopeSaysSystem_ThenTheUserS
 
 	assert.Empty(t, open().GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
 	assert.NoDirExists(t, baseDir)
+}
+
+func TestCredentialWrite_GivenNoStorage_WhenSetWithError_ThenItReportsErrNoStorage(t *testing.T) {
+	for name, storage := range map[string]configuration.Storage{"nil": nil, "empty": &configuration.EmptyStorage{}} {
+		t.Run(name, func(t *testing.T) {
+			config := configuration.NewWithOpts()
+			config.SetStorage(storage)
+			require.NoError(t, machinecredential.RegisterCredentialWrite(config))
+
+			err := config.SetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, encodedCredential(t, "client"))
+
+			require.ErrorIs(t, err, configuration.ErrNoStorage)
+			assert.Empty(t, config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
+		})
+	}
+}
+
+func systemWriter(t *testing.T) configuration.Configuration {
+	t.Helper()
+	config := configuration.NewWithOpts()
+	require.NoError(t, machinecredential.RegisterCredentialWrite(config))
+	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
+	config.Set(machinecredential.CONFIG_KEY_SCOPE, machinecredential.ScopeSystem)
+	return config
+}
+
+func TestCredentialWrite_GivenSystemScope_WhenTheValueIsNotAString_ThenNothingIsWritten(t *testing.T) {
+	baseDir := filepath.Join(t.TempDir(), "snyk-system")
+	useSystemEnrollDir(t, func() (string, error) { return baseDir, nil })
+	config := systemWriter(t)
+
+	err := config.SetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, 42)
+
+	require.ErrorContains(t, err, "not a string")
+	assert.NoDirExists(t, baseDir)
+}
+
+func TestReplaced_GivenSystemScope_WhenTheBaseDirectoryIsUnusable_ThenItReportsAnError(t *testing.T) {
+	for name, baseDir := range map[string]func() (string, error){
+		"unknown":  func() (string, error) { return "", errors.New("no system directory") },
+		"relative": func() (string, error) { return "relative/snyk", nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			useSystemEnrollDir(t, baseDir)
+
+			_, err := machinecredential.Replaced(systemWriter(t))
+
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, machinecredential.ErrNotEnrolled)
+		})
+	}
 }

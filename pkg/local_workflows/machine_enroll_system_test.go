@@ -95,7 +95,7 @@ func Test_machineEnroll_systemScopeIsGatedWhenDisabled(t *testing.T) {
 		name  string
 		flags map[string]string
 	}{
-		{name: "scope_system", flags: map[string]string{flagScope: string(scopeSystem)}},
+		{name: "scope_system", flags: map[string]string{flagScope: scopeSystem}},
 		{name: "unknown_scope_does_not_advertise_system", flags: map[string]string{flagScope: "other"}},
 		{name: "group_flag_does_not_advertise_system", flags: map[string]string{flagGroup: "staff"}},
 		{name: "empty_group_does_not_advertise_system", flags: map[string]string{flagGroup: ""}},
@@ -140,7 +140,7 @@ func Test_machineEnroll_systemScopeFailsClosedOnWindows(t *testing.T) {
 
 	err := env.enroll(map[string]string{
 		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-WIN")),
-		flagScope:       string(scopeSystem),
+		flagScope:       scopeSystem,
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "enrolled as client", "the system file is not checked before enrolling")
@@ -162,7 +162,7 @@ func Test_machineEnroll_systemScopePreservesUserTokens(t *testing.T) {
 
 	require.NoError(t, env.enroll(map[string]string{
 		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS-1")),
-		flagScope:       string(scopeSystem),
+		flagScope:       scopeSystem,
 	}))
 
 	assert.Equal(t, env.server.URL, loadSystemIdentity(t, filepath.Join(systemDir, "snyk.json")).Origin)
@@ -206,7 +206,7 @@ func Test_machineEnroll_systemScopeClearsEngineCache(t *testing.T) {
 
 	require.NoError(t, env.enroll(map[string]string{
 		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-CACHE")),
-		flagScope:       string(scopeSystem),
+		flagScope:       scopeSystem,
 	}))
 
 	assert.Contains(t, env.config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), env.server.URL)
@@ -226,7 +226,7 @@ func Test_machineEnroll_GivenNoCredentialWriter_WhenEnrollingInSystemScope_ThenI
 
 	err := env.enroll(map[string]string{
 		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-NO-WRITER")),
-		flagScope:       string(scopeSystem),
+		flagScope:       scopeSystem,
 	})
 
 	require.ErrorContains(t, err, "cannot store a system scope credential")
@@ -248,15 +248,15 @@ func Test_machineEnroll_systemScopeInvalidInputsFailWithoutUserStorage(t *testin
 		{name: "explicit_empty_scope", flags: map[string]any{flagScope: ""}},
 		{name: "non_string_scope", flags: map[string]any{flagScope: 123}},
 		{name: "group_with_default_user_scope", flags: map[string]any{flagGroup: "staff"}},
-		{name: "group_with_explicit_user_scope", flags: map[string]any{flagScope: string(scopeUser), flagGroup: "staff"}},
-		{name: "explicit_empty_group", flags: map[string]any{flagScope: string(scopeSystem), flagGroup: ""}},
-		{name: "non_string_group", flags: map[string]any{flagScope: string(scopeSystem), flagGroup: true}},
-		{name: "non_string_profile", flags: map[string]any{flagScope: string(scopeSystem), profile.ConfigKey: 42}, failsAfterEnrolling: true},
-		{name: "invalid_profile", flags: map[string]any{flagScope: string(scopeSystem), profile.ConfigKey: "../escape"}, failsAfterEnrolling: true},
-		{name: "invalid_api_url", flags: map[string]any{flagScope: string(scopeSystem), configuration.API_URL: "not-a-url"}},
+		{name: "group_with_explicit_user_scope", flags: map[string]any{flagScope: scopeUser, flagGroup: "staff"}},
+		{name: "explicit_empty_group", flags: map[string]any{flagScope: scopeSystem, flagGroup: ""}},
+		{name: "non_string_group", flags: map[string]any{flagScope: scopeSystem, flagGroup: true}},
+		{name: "non_string_profile", flags: map[string]any{flagScope: scopeSystem, profile.ConfigKey: 42}, failsAfterEnrolling: true},
+		{name: "invalid_profile", flags: map[string]any{flagScope: scopeSystem, profile.ConfigKey: "../escape"}, failsAfterEnrolling: true},
+		{name: "invalid_api_url", flags: map[string]any{flagScope: scopeSystem, configuration.API_URL: "not-a-url"}},
 		{
 			name:  "system_base_dir_unavailable",
-			flags: map[string]any{flagScope: string(scopeSystem)},
+			flags: map[string]any{flagScope: scopeSystem},
 			setup: func(t *testing.T, _ string) {
 				t.Helper()
 				setTestSystemBaseDir(t, func() (string, error) { return "", errors.New("ProgramData unset") })
@@ -265,7 +265,7 @@ func Test_machineEnroll_systemScopeInvalidInputsFailWithoutUserStorage(t *testin
 		},
 		{
 			name:  "storage_preflight_failure",
-			flags: map[string]any{flagScope: string(scopeSystem)},
+			flags: map[string]any{flagScope: scopeSystem},
 			setup: func(t *testing.T, systemDir string) {
 				t.Helper()
 				require.NoError(t, os.MkdirAll(systemDir, 0o755))
@@ -316,14 +316,14 @@ func Test_machineEnroll_systemScopeFailedEnrolmentLeavesExistingStateIntact(t *t
 	// Failed first enrolment must not leave an empty snyk.json behind.
 	require.Error(t, env.enroll(map[string]string{
 		flagDeviceToken: "invalid-device-token",
-		flagScope:       string(scopeSystem),
+		flagScope:       scopeSystem,
 	}))
 	assert.NoFileExists(t, systemFile)
 
 	// Enroll with --group (0640), then fail re-enrolment without --group and verify mode + contents stay intact.
 	require.NoError(t, env.enroll(map[string]string{
 		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-GRP")),
-		flagScope:       string(scopeSystem),
+		flagScope:       scopeSystem,
 		flagGroup:       currentGroupName(t),
 	}))
 	info, err := os.Stat(systemFile)
@@ -334,7 +334,7 @@ func Test_machineEnroll_systemScopeFailedEnrolmentLeavesExistingStateIntact(t *t
 
 	require.Error(t, env.enroll(map[string]string{
 		flagDeviceToken: "invalid-device-token",
-		flagScope:       string(scopeSystem),
+		flagScope:       scopeSystem,
 	}))
 	info, err = os.Stat(systemFile)
 	require.NoError(t, err)
@@ -379,7 +379,7 @@ func Test_machineEnroll_systemScopeIgnoresUserTokenRegionAndUserCredential(t *te
 	logs.Reset()
 	require.NoError(t, env.enroll(map[string]string{
 		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS-A")),
-		flagScope:       string(scopeSystem),
+		flagScope:       scopeSystem,
 	}))
 	assert.NotContains(t, logs.String(), "replaced", "first system enrolment must not log replacement")
 	assert.NotContains(t, logs.String(), userCred.ClientID)
@@ -404,14 +404,14 @@ func Test_machineEnroll_logsOnlyTheReplacementOfACredentialOfTheSameScope(t *tes
 	env.engine.SetLogger(&logger)
 	require.NoError(t, env.enroll(map[string]string{
 		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS-A")),
-		flagScope:       string(scopeSystem),
+		flagScope:       scopeSystem,
 	}))
 	first := loadSystemIdentity(t, filepath.Join(systemDir, "snyk.json"))
 
 	logs.Reset()
 	require.NoError(t, env.enroll(map[string]string{
 		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS-B")),
-		flagScope:       string(scopeSystem),
+		flagScope:       scopeSystem,
 	}))
 	assert.Contains(t, logs.String(), "replaced the credential of client "+first.ClientID)
 
@@ -435,14 +435,14 @@ func Test_machineEnroll_GivenAUserScopeCredential_WhenEnrollingInSystemScopeAgai
 	require.NoError(t, err)
 	require.NoError(t, env.enroll(map[string]string{
 		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS-A")),
-		flagScope:       string(scopeSystem),
+		flagScope:       scopeSystem,
 	}))
 	first := loadSystemIdentity(t, filepath.Join(systemDir, "snyk.json"))
 
 	logs.Reset()
 	require.NoError(t, env.enroll(map[string]string{
 		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS-B")),
-		flagScope:       string(scopeSystem),
+		flagScope:       scopeSystem,
 	}))
 
 	assert.Contains(t, logs.String(), "replaced the credential of client "+first.ClientID)
@@ -479,7 +479,7 @@ func Test_machineEnroll_GivenASystemScopeFile_WhenEnrollingInSystemScope_ThenThe
 			logs.Reset()
 			require.NoError(t, env.enroll(map[string]string{
 				flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS")),
-				flagScope:       string(scopeSystem),
+				flagScope:       scopeSystem,
 			}))
 
 			if tt.want == "" {
