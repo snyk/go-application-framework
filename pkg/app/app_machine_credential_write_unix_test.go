@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,4 +124,33 @@ func Test_Enrolment_GivenAHostInvokingWithANamedProfileConfiguration_WhenEnrolle
 			assert.Equal(t, string(auth.CredentialKindNone), engine.GetConfiguration().GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL), "the default profile is not enrolled")
 		})
 	}
+}
+
+func Test_Enrolment_GivenAHostNamingTheProfileOnAnEngineClone_WhenEnrolledInSystemScope_ThenTheProfileConfigurationSeesTheCredential(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	server := fakeapi.NewServer(t)
+	scope := newSystemScope(t)
+	scope.writable(t)
+	t.Setenv(strings.ToUpper(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED), "true")
+	config := configuration.NewWithOpts(configuration.WithFiles("snyk"), configuration.WithSupportedEnvVarPrefixes("internal_"), configuration.WithCachingEnabled(time.Hour))
+	engine := CreateAppEngineWithOptions(WithConfiguration(config))
+	machinecredential.RegisterSystemCredential(engine.GetConfiguration(), scope.baseDir, nil, scope.trust()...)
+	require.NoError(t, engine.Init())
+	registry, err := workflow.GetProfileRegistry(engine)
+	require.NoError(t, err)
+	work, err := registry.Profile("work")
+	require.NoError(t, err)
+	profileConfig := work.Configuration()
+	require.Equal(t, string(auth.CredentialKindNone), profileConfig.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+
+	invoke := engine.GetConfiguration().Clone()
+	invoke.Set(profile.ConfigKey, "work")
+	invoke.Set(configuration.API_URL, server.URL)
+	invoke.Set(machinecredential.CONFIG_KEY_DEVICE_TOKEN, server.IssueDeviceToken(server.RegisterMachine("SERIAL-work")))
+	invoke.Set(machinecredential.CONFIG_KEY_SCOPE, machinecredential.ScopeSystem)
+	_, err = engine.InvokeWithConfig(localworkflows.WORKFLOWID_MACHINE_ENROLL, invoke)
+	require.NoError(t, err)
+
+	assert.FileExists(t, filepath.Join(scope.baseDir, "snyk_profiles", "work.json"))
+	assert.Equal(t, string(auth.CredentialKindMachine), profileConfig.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
 }

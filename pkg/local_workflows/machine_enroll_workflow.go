@@ -107,7 +107,7 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 		return nil, err
 	}
 	logReplacement()
-	keptConfig := profileConfiguration(invocationCtx.GetEngine(), config)
+	keptConfig := profileConfiguration(invocationCtx.GetEngine(), invocationCtx.GetEnhancedLogger(), config)
 	if target.userScope {
 		if keptConfig != config {
 			if err = machinecredential.Publish(keptConfig, credential); err != nil {
@@ -124,25 +124,31 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 	return enrollmentData(enrollment, config.GetBool(jsonFlag))
 }
 
-// profileConfiguration returns the configuration that the host keeps for the profile of config, which the next
-// invocations on that profile start from. Without a registry that knows the profile, it is config itself.
-func profileConfiguration(engine workflow.Engine, config configuration.Configuration) configuration.Configuration {
-	name := profile.Name(config)
-	if name == "" {
+// profileConfiguration returns the configuration that the host keeps for the profile that the credential was written
+// for, which the next invocations on that profile start from. Without a registry that knows the profile, it is config
+// itself.
+func profileConfiguration(engine workflow.Engine, logger *zerolog.Logger, config configuration.Configuration) configuration.Configuration {
+	name, err := machinecredential.ProfileName(config)
+	if err != nil {
+		logger.Warn().Err(err).Msg("the enrolled credential is not shown to the configuration of the profile")
+		return config
+	}
+	if name == "" || name == profile.DefaultName {
 		if engineConfig := engine.GetConfiguration(); engineConfig != nil {
 			return engineConfig
 		}
 		return config
 	}
 	registry, err := workflow.GetProfileRegistry(engine)
-	if err != nil {
-		return config
+	if err == nil {
+		var p profile.Profile
+		if p, err = registry.Profile(name); err == nil && p != nil && p.Configuration() != nil {
+			return p.Configuration()
+		}
 	}
-	p, err := registry.Profile(name)
-	if err != nil || p == nil || p.Configuration() == nil {
-		return config
-	}
-	return p.Configuration()
+	// the credential is stored already: only the host's kept configuration misses it until it reads the profile again
+	logger.Warn().Err(err).Msgf("the enrolled credential is not shown to the configuration of profile %s", name)
+	return config
 }
 
 type enrollTarget struct {

@@ -48,7 +48,7 @@ func writeSystemCredential(ctx context.Context, config configuration.Configurati
 	if err != nil {
 		return fmt.Errorf("the system credential directory cannot be determined: %w", err)
 	}
-	profileName, err := systemProfileName(config)
+	profileName, err := ProfileName(config)
 	if err != nil {
 		return err
 	}
@@ -81,10 +81,12 @@ func isSystemWrite(config configuration.Configuration) bool {
 	return config.GetString(CONFIG_KEY_SCOPE) == ScopeSystem && SystemScopeEnabled(config)
 }
 
-// systemProfileName falls back to profile.ConfigKey for a host that names the profile on a configuration it invokes
-// with, which skips the engine's profile selection.
-func systemProfileName(config configuration.Configuration) (string, error) {
-	if profileName := profile.Name(config); profileName != "" {
+// ProfileName returns the name of the profile whose credential a write of the machine credential on config replaces,
+// "" for the default profile. A system scope write falls back to profile.ConfigKey for a host that names the profile on
+// a configuration it invokes with, which skips the engine's profile selection.
+func ProfileName(config configuration.Configuration) (string, error) {
+	profileName := profile.Name(config)
+	if profileName != "" || !isSystemWrite(config) {
 		return profileName, nil
 	}
 	raw, err := config.GetWithError(profile.ConfigKey)
@@ -94,7 +96,7 @@ func systemProfileName(config configuration.Configuration) (string, error) {
 	if raw == nil {
 		return "", nil
 	}
-	profileName, err := config.GetStringWithError(profile.ConfigKey)
+	profileName, err = config.GetStringWithError(profile.ConfigKey)
 	if err != nil {
 		return "", fmt.Errorf("invalid %s: %w", profile.ConfigKey, err)
 	}
@@ -117,7 +119,7 @@ func Replaced(config configuration.Configuration) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
-	profileName, err := systemProfileName(config)
+	profileName, err := ProfileName(config)
 	if err != nil {
 		return Identity{}, err
 	}

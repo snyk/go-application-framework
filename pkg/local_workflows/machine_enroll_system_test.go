@@ -517,3 +517,25 @@ func Test_machineEnroll_GivenACachedSystemScopeCredential_WhenEnrollingInUserSco
 
 	assert.NotContains(t, logs.String(), "replaced", "a user enrolment does not replace the system scope credential")
 }
+
+func Test_machineEnroll_GivenAProfileTheEngineCannotLoad_WhenEnrolledInSystemScope_ThenItWarnsAndSucceeds(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+	}
+	systemDir := useTempSystemBaseDir(t)
+	env := newEnrollEnv(t)
+	enableSystemScope(env)
+	var logs bytes.Buffer
+	logger := zerolog.New(&logs).Level(zerolog.DebugLevel)
+	env.engine.SetLogger(&logger)
+
+	require.NoError(t, env.enroll(map[string]string{
+		flagDeviceToken:   env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS")),
+		flagScope:         scopeSystem,
+		profile.ConfigKey: "work",
+	}))
+
+	assert.FileExists(t, filepath.Join(systemDir, "snyk_profiles", "work.json"))
+	assert.Contains(t, logs.String(), `"level":"warn"`)
+	assert.Contains(t, logs.String(), "the configuration of profile work")
+}
