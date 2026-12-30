@@ -24,6 +24,7 @@ func WithClientAssertionProvider(clientID string, p ClientAssertionProvider) OAu
 		authenticator.assertionProvider = p
 		authenticator.grantType = ClientCredentialsGrant
 		authenticator.tokenRefresherFunc = authenticator.refreshTokenClientAssertion
+		authenticator.tokenKey = CONFIG_KEY_MACHINE_TOKEN
 	}
 }
 

@@ -303,18 +303,14 @@ func NewOAuth2AuthenticatorWithOpts(config configuration.Configuration, opts ...
 	} else {
 		o.tokenRefresherFunc = RefreshToken
 	}
+	o.tokenKey = CONFIG_KEY_OAUTH_TOKEN
 
-	// apply options; WithClientAssertionProvider, if used, overrides grantType and
-	// tokenRefresherFunc set above to use a client assertion instead of a static secret.
+	// apply options; WithClientAssertionProvider, if used, overrides grantType,
+	// tokenRefresherFunc and tokenKey set above to use a client assertion instead of a static secret.
 	for _, opt := range opts {
 		opt(o)
 	}
 
-	// only the options tell whether tokens are minted from a client assertion
-	o.tokenKey = CONFIG_KEY_OAUTH_TOKEN
-	if o.assertionProvider != nil {
-		o.tokenKey = CONFIG_KEY_MACHINE_TOKEN
-	}
 	//nolint:errcheck // breaking api change needed to fix this
 	o.token, _ = o.loadToken()
 	config.PersistInStorage(o.tokenKey)
