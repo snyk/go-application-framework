@@ -37,8 +37,9 @@ var (
 
 // Router is the storage of a configuration. It writes the machine credential of a configuration with CONFIG_KEY_SCOPE
 // set to ScopeSystem, while SystemScopeEnabled is true, to the system scope file of its profile under
-// SystemEnrollBaseDir, and only while Lock holds that file's lock. Every other write goes to the configuration's own
-// file storage. Without a file storage, Lock and Refresh do nothing for it and Set returns configuration.ErrNoStorage.
+// SystemEnrollBaseDir, and only while Lock holds that file's lock. While it holds that lock, the configuration's own
+// file storage is neither locked, read nor written. Every other write goes to the configuration's own file storage.
+// Without a file storage, Lock and Refresh do nothing for it and Set returns configuration.ErrNoStorage.
 // Storage.Set cannot tell callers apart, so a plain Set of the machine credential that runs while another call on the
 // same configuration holds the lock reaches the system scope file.
 type Router struct {
@@ -68,71 +69,59 @@ func (r *Router) Inner() configuration.Storage {
 	return r.inner
 }
 
-// Lock locks the configuration's file storage, then, for a system scope write, the system scope file.
+// Lock locks the system scope file for a system scope write, and the configuration's file storage otherwise.
 func (r *Router) Lock(ctx context.Context, retryDelay time.Duration) error {
-	if hasStorage(r.inner) {
-		if err := r.inner.Lock(ctx, retryDelay); err != nil {
-			return err
-		}
-	}
 	if !r.isSystemWrite() {
+		if hasStorage(r.inner) {
+			return r.inner.Lock(ctx, retryDelay)
+		}
 		return nil
 	}
 	file, err := r.lockSystemFile(ctx, retryDelay)
 	if err != nil {
-		if hasStorage(r.inner) {
-			_ = r.inner.Unlock() //nolint:errcheck // the lock error is the one to report
-		}
 		return err
 	}
 	r.locked.Store(file)
 	return nil
 }
 
-// Unlock releases the locks that Lock took.
+// Unlock releases the lock that Lock took.
 func (r *Router) Unlock() error {
-	var err error
 	if file := r.locked.Swap(nil); file != nil {
-		err = file.Unlock()
+		return file.Unlock()
 	}
 	if hasStorage(r.inner) {
-		err = errors.Join(err, r.inner.Unlock())
+		return r.inner.Unlock()
 	}
-	return err
+	return nil
 }
 
 // Set writes the machine credential to the system scope file while Lock holds its lock, and refuses it for a system
-// scope write without the lock. Every other value goes to the configuration's file storage.
+// scope write without the lock. Other values are dropped while the system scope file is locked, and go to the
+// configuration's file storage otherwise.
 func (r *Router) Set(key string, value any) error {
-	file := r.locked.Load()
-	if key == CONFIG_KEY_MACHINE_IDENTITY_STORAGE {
-		if file != nil {
-			if err := checkSystemValue(value); err != nil {
-				return err
-			}
-			return file.Set(key, value)
+	if file := r.locked.Load(); file != nil {
+		if key != CONFIG_KEY_MACHINE_IDENTITY_STORAGE {
+			return nil
 		}
-		if r.isSystemWrite() {
-			return errSystemWriteUnlocked
+		if err := checkSystemValue(value); err != nil {
+			return err
 		}
+		return file.Set(key, value)
+	}
+	if key == CONFIG_KEY_MACHINE_IDENTITY_STORAGE && r.isSystemWrite() {
+		return errSystemWriteUnlocked
 	}
 	if hasStorage(r.inner) {
 		return r.inner.Set(key, value)
 	}
-	if file != nil {
-		// a system scope write needs no file storage for the other keys
-		return nil
-	}
 	return configuration.ErrNoStorage
 }
 
-// Refresh loads key from the configuration's file storage. While the system scope file is locked, the machine
-// credential is not loaded: the user's credential would shadow the system scope one.
+// Refresh loads key from the configuration's file storage, except while the system scope file is locked: the user's
+// credential would shadow the system scope one.
 func (r *Router) Refresh(config configuration.Configuration, key string) error {
-	if key == CONFIG_KEY_MACHINE_IDENTITY_STORAGE && r.locked.Load() != nil {
-		return nil
-	}
-	if !hasStorage(r.inner) {
+	if r.locked.Load() != nil || !hasStorage(r.inner) {
 		return nil
 	}
 	return r.inner.Refresh(config, key)
