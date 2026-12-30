@@ -57,7 +57,8 @@ type Configuration interface {
 	SetWithError(ctx context.Context, key string, value interface{}) error
 	// UnsetWithError deletes key and its alternative keys from the storage and from memory. Unlike Unset, it does
 	// not mark them for PersistInStorage. It writes under the storage lock, returns the storage error and leaves
-	// memory unchanged on failure. Without a storage it returns ErrNoStorage.
+	// memory unchanged on failure. Without a storage, or when the storage returns ErrNoStorage, it only deletes them
+	// from memory.
 	// It must not be called while holding the storage lock, which is not re-entrant.
 	UnsetWithError(ctx context.Context, key string) error
 	IsSet(key string) bool
@@ -864,7 +865,15 @@ func (ev *extendedViper) SetWithError(ctx context.Context, key string, value int
 
 // UnsetWithError implements Configuration.UnsetWithError.
 func (ev *extendedViper) UnsetWithError(ctx context.Context, key string) error {
-	return ev.persistThenApply(ctx, append([]string{key}, ev.GetAlternativeKeys(key)...), keyDeleted)
+	keys := append([]string{key}, ev.GetAlternativeKeys(key)...)
+	err := ev.persistThenApply(ctx, keys, keyDeleted)
+	if !errors.Is(err, ErrNoStorage) {
+		return err
+	}
+	ev.mutex.Lock()
+	defer ev.mutex.Unlock()
+	ev.apply(keys, keyDeleted)
+	return nil
 }
 
 func (ev *extendedViper) persistThenApply(ctx context.Context, keys []string, value interface{}) error {
@@ -885,11 +894,16 @@ func (ev *extendedViper) persistThenApply(ctx context.Context, keys []string, va
 
 	ev.mutex.Lock()
 	defer ev.mutex.Unlock()
+	ev.apply(keys, value)
+	return nil
+}
+
+// apply sets keys in memory; the caller holds ev.mutex.
+func (ev *extendedViper) apply(keys []string, value interface{}) {
 	for _, key := range keys {
 		ev.viper.Set(key, value)
 		ev.clearCache(key)
 	}
-	return nil
 }
 
 // Get returns a configuration value.
