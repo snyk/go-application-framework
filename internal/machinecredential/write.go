@@ -52,25 +52,23 @@ func writeSystemCredential(ctx context.Context, config configuration.Configurati
 	if err != nil {
 		return err
 	}
-	group := config.GetString(CONFIG_KEY_GROUP)
-	if configuration.IsKeyDeleted(value) {
-		storage, openErr := OpenSystemWriteStorage(ctx, baseDir, profileName, group, SystemEnrollTrust...)
-		if openErr != nil {
-			return openErr
+	deleted := configuration.IsKeyDeleted(value)
+	var credential Credential
+	if !deleted {
+		encoded, isString := value.(string)
+		if !isString {
+			return errors.New("machine credential is not a string")
 		}
+		if credential, err = decode(encoded, true); err != nil {
+			return err
+		}
+	}
+	storage, err := OpenSystemWriteStorage(ctx, baseDir, profileName, config.GetString(CONFIG_KEY_GROUP), SystemEnrollTrust...)
+	if err != nil {
+		return err
+	}
+	if deleted {
 		return storage.write(ctx, value)
-	}
-	encoded, isString := value.(string)
-	if !isString {
-		return errors.New("machine credential is not a string")
-	}
-	credential, err := decode(encoded, true)
-	if err != nil {
-		return err
-	}
-	storage, err := OpenSystemWriteStorage(ctx, baseDir, profileName, group, SystemEnrollTrust...)
-	if err != nil {
-		return err
 	}
 	return SaveSystem(ctx, storage, credential)
 }
@@ -103,17 +101,24 @@ func ProfileName(config configuration.Configuration) (string, error) {
 	return profileName, nil
 }
 
-// Replaced returns the credential that a write of the machine credential on config replaces: the one in the system
-// scope file that the write targets, or the configuration's own value. It returns ErrNotEnrolled when there is none.
-func Replaced(config configuration.Configuration) (Identity, error) {
+// withoutSystemCredential returns a clone of config whose machine credential comes from every source except the system
+// scope file.
+func withoutSystemCredential(config configuration.Configuration) configuration.Configuration {
+	clone := config.Clone()
+	clone.AddDefaultValue(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, func(_ configuration.Configuration, existing any) (any, error) {
+		return existing, nil
+	})
+	// the cache is copied from config and may hold a credential read from the system scope file
+	clone.ClearCache()
+	return clone
+}
+
+// ReplacedIdentity returns the identity of the credential that a write of the machine credential on config replaces:
+// the one in the system scope file that the write targets, or the configuration's own value. It returns ErrNotEnrolled
+// when there is none.
+func ReplacedIdentity(config configuration.Configuration) (Identity, error) {
 	if !isSystemWrite(config) {
-		own := config.Clone()
-		own.AddDefaultValue(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, func(_ configuration.Configuration, existing any) (any, error) {
-			return existing, nil
-		})
-		// the cache is copied from config and may hold a credential read from the system scope file
-		own.ClearCache()
-		return LoadIdentity(own)
+		return LoadIdentity(withoutSystemCredential(config))
 	}
 	baseDir, err := SystemEnrollBaseDir()
 	if err != nil {

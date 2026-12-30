@@ -86,7 +86,7 @@ func TestCredentialWrite_GivenSystemScope_WhenTheValueIsNotAString_ThenNothingIs
 	assert.NoDirExists(t, baseDir)
 }
 
-func TestReplaced_GivenSystemScope_WhenTheBaseDirectoryIsUnusable_ThenItReportsAnError(t *testing.T) {
+func TestReplacedIdentity_GivenSystemScope_WhenTheBaseDirectoryIsUnusable_ThenItReportsAnError(t *testing.T) {
 	for name, baseDir := range map[string]func() (string, error){
 		"unknown":  func() (string, error) { return "", errors.New("no system directory") },
 		"relative": func() (string, error) { return "relative/snyk", nil },
@@ -94,7 +94,7 @@ func TestReplaced_GivenSystemScope_WhenTheBaseDirectoryIsUnusable_ThenItReportsA
 		t.Run(name, func(t *testing.T) {
 			useSystemEnrollDir(t, baseDir)
 
-			_, err := machinecredential.Replaced(systemWriter(t))
+			_, err := machinecredential.ReplacedIdentity(systemWriter(t))
 
 			require.Error(t, err)
 			assert.NotErrorIs(t, err, machinecredential.ErrNotEnrolled)

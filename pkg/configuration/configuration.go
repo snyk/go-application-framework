@@ -842,7 +842,7 @@ func (ev *extendedViper) bindEnv(key string) error {
 	return ev.viper.BindEnv(key)
 }
 
-// IsSet returns true if a value for the given key was explicitly set
+// IsSet returns true if a value for the given key was explicitly set.
 func (ev *extendedViper) IsSet(key string) bool {
 	ev.mutex.RLock()
 	defer ev.mutex.RUnlock()

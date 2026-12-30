@@ -107,20 +107,20 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 		return nil, err
 	}
 	logReplacement()
-	keptConfig := profileConfiguration(invocationCtx.GetEngine(), invocationCtx.GetEnhancedLogger(), config)
+	profileConfig := profileConfiguration(invocationCtx.GetEngine(), invocationCtx.GetEnhancedLogger(), config)
 	if target.userScope {
-		if keptConfig != config {
-			if err = machinecredential.Publish(keptConfig, credential); err != nil {
+		if profileConfig != config {
+			if err = machinecredential.Publish(profileConfig, credential); err != nil {
 				return nil, err
 			}
 		}
-		if err = forgetStoredTokens(invocationCtx.Context(), storeTimeout, invocationCtx.GetEnhancedLogger(), config, keptConfig); err != nil {
+		if err = forgetStoredTokens(invocationCtx.Context(), storeTimeout, invocationCtx.GetEnhancedLogger(), config, profileConfig); err != nil {
 			return nil, fmt.Errorf("enrolled as client %s, but a stored token could not be removed, so the stored token is still used instead of the machine credential; log out to remove it, or fix the configuration storage and enroll again: %w", credential.ClientID, err)
 		}
 	}
 	// a cached read of the system scope file would hide the new credential from long-lived hosts
 	config.ClearCache()
-	keptConfig.ClearCache()
+	profileConfig.ClearCache()
 	return enrollmentData(enrollment, config.GetBool(jsonFlag))
 }
 
@@ -322,7 +322,7 @@ func storeFailure(clientID string, usedDeviceToken bool, cause error) error {
 // replacement. It never blocks enrolling: a stored credential that can't be read is replaced too. A credential of the
 // other scope is not replaced, so it is never named.
 func replacedCredentialLogger(logger *zerolog.Logger, config configuration.Configuration) func() {
-	previous, err := machinecredential.Replaced(config)
+	previous, err := machinecredential.ReplacedIdentity(config)
 	switch {
 	case err == nil:
 		return func() { logger.Warn().Msgf("replaced the credential of client %s", previous.ClientID) }

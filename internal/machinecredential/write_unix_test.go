@@ -35,7 +35,7 @@ func TestCredentialWrite_GivenSystemScopeAndAGroup_WhenSetWithError_ThenTheDirec
 	require.True(t, ok)
 	assert.Equal(t, uint32(gid), stat.Gid) //nolint:gosec // a gid fits in uint32
 	assert.Equal(t, "system-client", readSystemIdentity(t, path).ClientID)
-	identity, err := machinecredential.Replaced(config)
+	identity, err := machinecredential.ReplacedIdentity(config)
 	require.NoError(t, err)
 	assert.Equal(t, "system-client", identity.ClientID)
 }
@@ -52,18 +52,18 @@ func TestCredentialWrite_GivenSystemScope_WhenUnsetWithError_ThenTheValueLeavesT
 	path := filepath.Join(baseDir, "snyk.json")
 	assert.FileExists(t, path)
 	assert.Empty(t, configuration.NewWithOpts(configuration.WithPinnedFile(path)).GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
-	_, err := machinecredential.Replaced(config)
+	_, err := machinecredential.ReplacedIdentity(config)
 	assert.ErrorIs(t, err, machinecredential.ErrNotEnrolled)
 }
 
-func TestReplaced_GivenSystemScope_WhenTheSystemFileCannotBeRead_ThenItReportsAnError(t *testing.T) {
+func TestReplacedIdentity_GivenSystemScope_WhenTheSystemFileCannotBeRead_ThenItReportsAnError(t *testing.T) {
 	root := t.TempDir()
 	baseDir := filepath.Join(root, "snyk-system")
 	require.NoError(t, os.MkdirAll(baseDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(baseDir, "snyk.json"), []byte("{not json"), 0o644))
 	useSystemEnrollDir(t, func() (string, error) { return baseDir, nil }, testWriteOpts(root)...)
 
-	_, err := machinecredential.Replaced(systemWriter(t))
+	_, err := machinecredential.ReplacedIdentity(systemWriter(t))
 
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, machinecredential.ErrNotEnrolled)

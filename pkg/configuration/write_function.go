@@ -14,8 +14,9 @@ type WriteFunction func(ctx context.Context, config Configuration, key string, v
 // AddWriteFunction registers fn to store key, the write-side twin of a default value function. SetWithError and
 // UnsetWithError call fn in place of the storage, whether or not key is persisted, and apply the value in memory only
 // after fn succeeds. Set and Unset never call fn and never write key to the storage; they change only memory. fn runs
-// without the configuration's lock or the storage lock, so it may read the configuration. Clone and Derive copy the
-// registration. Registering key again replaces its function.
+// without the configuration's lock or the storage lock, so it may read the configuration. A write function runs before
+// the storage writes of the other keys in the same call, so an UnsetWithError whose alternative keys go to the storage
+// is not atomic. Clone and Derive copy the registration. Registering key again replaces its function.
 //
 // AddWriteFunction returns an error for a configuration that this package did not create, an empty key or a nil fn.
 func AddWriteFunction(config Configuration, key string, fn WriteFunction) error {
