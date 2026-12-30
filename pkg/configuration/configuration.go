@@ -88,6 +88,7 @@ type Configuration interface {
 
 	// PersistInStorage ensures that when Set is called with the given key, it will be persisted in the config file.
 	PersistInStorage(key string)
+	// SetStorage replaces the storage. A BoundStorage is bound to this configuration first.
 	SetStorage(storage Storage)
 	GetStorage() Storage
 
@@ -346,7 +347,11 @@ func StorageLocation(config Configuration) string {
 	if config == nil {
 		return ""
 	}
-	js, ok := config.GetStorage().(*JsonStorage)
+	storage := config.GetStorage()
+	if bound, ok := storage.(BoundStorage); ok {
+		storage = bound.Inner()
+	}
+	js, ok := storage.(*JsonStorage)
 	if !ok || js == nil || !filepath.IsAbs(js.path) {
 		return ""
 	}
@@ -580,7 +585,8 @@ func readConfigFilesIntoViper(files []string, config *extendedViper) error {
 // explicit MACHINE_ID, are not visible; Set what is needed.
 //
 // Persisted keys are copied, so a Set of one of them writes to the storage of the result. Without a storage, for example
-// without WithPinnedFile, Set changes memory only; CheckStorage tells why.
+// without WithPinnedFile, Set changes memory only; CheckStorage tells why. A BoundStorage of base is bound to the result
+// around the result's own file storage.
 //
 // A cache enabled on base is enabled on the result, with the TTL of base, unless opts enable a cache. Values are not
 // carried over, so a cache that base has turned off with its CONFIG_CACHE_DISABLED value is enabled on the result.
@@ -612,12 +618,26 @@ func Derive(base Configuration, opts ...Opts) (Configuration, error) {
 	if err != nil {
 		log.Printf("configuration: continuing in memory, %v", err)
 	}
+	derived.bindStorageOf(src)
 
 	// last, so that the caller's cache option wins and no cache is set up for an invalid file
 	if hasCache && derived.defaultCache == nil {
 		WithCachingEnabled(cacheTTL)(derived)
 	}
 	return derived, nil
+}
+
+// bindStorageOf wraps the file storage of ev in the BoundStorage of src. Without a file storage, ev stays in memory.
+func (ev *extendedViper) bindStorageOf(src *extendedViper) {
+	bound, ok := src.GetStorage().(BoundStorage)
+	if !ok {
+		return
+	}
+	ev.mutex.Lock()
+	defer ev.mutex.Unlock()
+	if ev.storage != nil {
+		ev.storage = bound.Bind(ev, ev.storage)
+	}
 }
 
 // copyRegistrationsTo copies the registrations of ev to dst, where registrations already in dst win. It reports whether ev
@@ -1194,6 +1214,9 @@ func (ev *extendedViper) PersistInStorage(key string) {
 func (ev *extendedViper) SetStorage(storage Storage) {
 	ev.mutex.Lock()
 	defer ev.mutex.Unlock()
+	if bound, ok := storage.(BoundStorage); ok {
+		storage = bound.Bind(ev, nil)
+	}
 	ev.storage = storage
 }
 

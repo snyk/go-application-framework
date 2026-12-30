@@ -34,6 +34,16 @@ type Storage interface {
 	Unlock() error
 }
 
+// BoundStorage is a Storage that reads the configuration it serves. Each configuration holds its own copy.
+type BoundStorage interface {
+	Storage
+	// Bind returns a copy of the storage for config. inner replaces the file storage of the copy. A nil inner keeps it.
+	// It must not call config: the configuration holds its lock while it binds.
+	Bind(config Configuration, inner Storage) Storage
+	// Inner returns the file storage of the configuration.
+	Inner() Storage
+}
+
 type EmptyStorage struct{}
 
 func (*EmptyStorage) Set(string, any) error {

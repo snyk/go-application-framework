@@ -91,3 +91,110 @@ func (mr *MockStorageMockRecorder) Unlock() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Unlock", reflect.TypeOf((*MockStorage)(nil).Unlock))
 }
+
+// MockBoundStorage is a mock of BoundStorage interface.
+type MockBoundStorage struct {
+	ctrl     *gomock.Controller
+	recorder *MockBoundStorageMockRecorder
+}
+
+// MockBoundStorageMockRecorder is the mock recorder for MockBoundStorage.
+type MockBoundStorageMockRecorder struct {
+	mock *MockBoundStorage
+}
+
+// NewMockBoundStorage creates a new mock instance.
+func NewMockBoundStorage(ctrl *gomock.Controller) *MockBoundStorage {
+	mock := &MockBoundStorage{ctrl: ctrl}
+	mock.recorder = &MockBoundStorageMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockBoundStorage) EXPECT() *MockBoundStorageMockRecorder {
+	return m.recorder
+}
+
+// Bind mocks base method.
+func (m *MockBoundStorage) Bind(config configuration.Configuration, inner configuration.Storage) configuration.Storage {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Bind", config, inner)
+	ret0, _ := ret[0].(configuration.Storage)
+	return ret0
+}
+
+// Bind indicates an expected call of Bind.
+func (mr *MockBoundStorageMockRecorder) Bind(config, inner interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Bind", reflect.TypeOf((*MockBoundStorage)(nil).Bind), config, inner)
+}
+
+// Inner mocks base method.
+func (m *MockBoundStorage) Inner() configuration.Storage {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Inner")
+	ret0, _ := ret[0].(configuration.Storage)
+	return ret0
+}
+
+// Inner indicates an expected call of Inner.
+func (mr *MockBoundStorageMockRecorder) Inner() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Inner", reflect.TypeOf((*MockBoundStorage)(nil).Inner))
+}
+
+// Lock mocks base method.
+func (m *MockBoundStorage) Lock(ctx context.Context, retryDelay time.Duration) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Lock", ctx, retryDelay)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Lock indicates an expected call of Lock.
+func (mr *MockBoundStorageMockRecorder) Lock(ctx, retryDelay interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Lock", reflect.TypeOf((*MockBoundStorage)(nil).Lock), ctx, retryDelay)
+}
+
+// Refresh mocks base method.
+func (m *MockBoundStorage) Refresh(config configuration.Configuration, key string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Refresh", config, key)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Refresh indicates an expected call of Refresh.
+func (mr *MockBoundStorageMockRecorder) Refresh(config, key interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Refresh", reflect.TypeOf((*MockBoundStorage)(nil).Refresh), config, key)
+}
+
+// Set mocks base method.
+func (m *MockBoundStorage) Set(key string, value any) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Set", key, value)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Set indicates an expected call of Set.
+func (mr *MockBoundStorageMockRecorder) Set(key, value interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Set", reflect.TypeOf((*MockBoundStorage)(nil).Set), key, value)
+}
+
+// Unlock mocks base method.
+func (m *MockBoundStorage) Unlock() error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Unlock")
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Unlock indicates an expected call of Unlock.
+func (mr *MockBoundStorageMockRecorder) Unlock() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Unlock", reflect.TypeOf((*MockBoundStorage)(nil).Unlock))
+}
