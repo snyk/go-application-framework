@@ -30,3 +30,11 @@ func IsolateEnvironmentForTest(t *testing.T, keys ...string) {
 		t.Setenv(k, "")
 	}
 }
+
+// IsolateHome points the home directory of the test at an empty temporary directory.
+func IsolateHome(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+}

@@ -18,9 +18,11 @@ import (
 
 	"github.com/snyk/go-application-framework/internal/fakeapi"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/machinecredential/machinecredentialtest"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
-	"github.com/snyk/go-application-framework/internal/systemscope"
+	"github.com/snyk/go-application-framework/internal/systemscope/systemscopetest"
 	"github.com/snyk/go-application-framework/pkg/auth"
+	"github.com/snyk/go-application-framework/pkg/configtest"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
@@ -46,9 +48,7 @@ var configSources = []configSource{
 	}},
 	{name: "json storage", open: func(t *testing.T, values map[string]any) configuration.Configuration {
 		t.Helper()
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		t.Setenv("USERPROFILE", home)
+		configtest.IsolateHome(t)
 		writer := configuration.NewWithOpts(configuration.WithFiles("snyk"))
 		for key, value := range values {
 			writer.PersistInStorage(key)
@@ -74,9 +74,7 @@ func machineCredentialValue(t *testing.T) (string, *rsa.PrivateKey) {
 	t.Helper()
 	key, err := machineenrollment.GenerateKey()
 	require.NoError(t, err)
-	scratch := configuration.NewWithOpts()
-	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "client-1", Key: key}))
-	return scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), key
+	return machinecredentialtest.Encode(t, machinecredential.Credential{ClientID: "client-1", Key: key}), key
 }
 
 func oauthTokenValue(t *testing.T, accessToken string, expiry time.Time) string {
@@ -110,10 +108,9 @@ func registeredBoundMachine(t *testing.T, server *fakeapi.Server) string {
 	t.Helper()
 	key, err := machineenrollment.GenerateKey()
 	require.NoError(t, err)
-	scratch := configuration.NewWithOpts()
-	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "client-1", Key: key, Origin: server.URL}))
+	value := machinecredentialtest.Encode(t, machinecredential.Credential{ClientID: "client-1", Key: key, Origin: server.URL})
 	server.RegisterClient("client-1", &key.PublicKey)
-	return scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	return value
 }
 
 func sendsMachineToken(t *testing.T, server *fakeapi.Server, req *http.Request, err error) {
@@ -155,12 +152,11 @@ func systemMachine(t *testing.T, server *fakeapi.Server, register bool) string {
 	t.Helper()
 	key, err := machineenrollment.GenerateKey()
 	require.NoError(t, err)
-	scratch := configuration.NewWithOpts()
-	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "system-client", Key: key, Origin: server.URL}))
+	value := machinecredentialtest.Encode(t, machinecredential.Credential{ClientID: "system-client", Key: key, Origin: server.URL})
 	if register {
 		server.RegisterClient("system-client", &key.PublicKey)
 	}
-	return scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	return value
 }
 
 func systemDocument(t *testing.T, value string) string {
@@ -176,33 +172,14 @@ func attachSystemFile(t *testing.T, config configuration.Configuration, file *sy
 	if runtime.GOOS == "windows" {
 		t.Skip("the system scope is off on Windows")
 	}
-	root := t.TempDir()
-	require.NoError(t, os.Chmod(root, 0o755))
-	baseDir := filepath.Join(root, "snyk")
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
 	require.NoError(t, os.MkdirAll(baseDir, 0o755))
 	if file != nil {
 		path := filepath.Join(baseDir, "snyk.json")
 		require.NoError(t, os.WriteFile(path, []byte(file.content), 0o644))
 		require.NoError(t, os.Chmod(path, 0o644))
 	}
-	useSystemBaseDir(t, baseDir, root)
-	machinecredential.RegisterSystemCredential(config, nil)
-	config.SetStorage(systemscope.NewRouter(config.GetStorage(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machinecredential.IsSystemWrite))
-	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
-}
-
-// useSystemBaseDir makes the application storage read the system scope file under baseDir, trusting the test user up to root.
-func useSystemBaseDir(t *testing.T, baseDir, root string) {
-	t.Helper()
-	prevDir, prevTrust := systemscope.EnrollBaseDir, systemscope.EnrollTrust
-	systemscope.EnrollBaseDir = func() (string, error) { return baseDir, nil }
-	systemscope.EnrollTrust = []systemscope.TrustOption{
-		systemscope.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
-		systemscope.WithTrustRoot(root),
-	}
-	t.Cleanup(func() {
-		systemscope.EnrollBaseDir, systemscope.EnrollTrust = prevDir, prevTrust
-	})
+	machinecredentialtest.RouteSystemScope(config)
 }
 
 // unsignedToken returns an access token whose claims the client reads, as the fake API mints them.

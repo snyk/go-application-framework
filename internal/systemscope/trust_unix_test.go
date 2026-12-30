@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/snyk/go-application-framework/internal/systemscope"
+	"github.com/snyk/go-application-framework/internal/systemscope/systemscopetest"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
@@ -52,7 +53,7 @@ func (f *systemFixture) write(t *testing.T, content string) {
 // systemValue reads the routed key through Router.SystemValue with the fixture's trust.
 func (f *systemFixture) systemValue(t *testing.T) (any, string, error) {
 	t.Helper()
-	useSystemEnrollDir(t, func() (string, error) { return f.baseDir, nil }, systemscope.WithTrustedOwner(f.ownerUID), systemscope.WithTrustRoot(f.root))
+	systemscopetest.UseSystemDir(t, func() (string, error) { return f.baseDir, nil }, systemscope.WithTrustedOwner(f.ownerUID), systemscope.WithTrustRoot(f.root))
 	config := configuration.NewWithOpts()
 	return systemscope.NewRouter(config.GetStorage(), routedKey, isSystemWrite).SystemValue(config)
 }

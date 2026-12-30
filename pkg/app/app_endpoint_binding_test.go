@@ -11,6 +11,7 @@ import (
 
 	"github.com/snyk/go-application-framework/internal/fakeapi"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/machinecredential/machinecredentialtest"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configtest"
@@ -24,17 +25,13 @@ func userScopeCredential(t *testing.T, server *fakeapi.Server, origin string) st
 	key, err := machineenrollment.GenerateKey()
 	require.NoError(t, err)
 	server.RegisterClient("user-client", &key.PublicKey)
-	scratch := configuration.NewWithOpts()
-	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "user-client", Key: key, Origin: origin}))
-	return scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	return machinecredentialtest.Encode(t, machinecredential.Credential{ClientID: "user-client", Key: key, Origin: origin})
 }
 
 func startWith(t *testing.T, values map[string]any) workflow.Engine {
 	t.Helper()
 	configtest.IsolateEnvironmentForTest(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	configtest.IsolateHome(t)
 	config := configuration.NewWithOpts()
 	config.Set(configuration.MACHINE_ID, "supplied-machine-id")
 	for key, value := range values {

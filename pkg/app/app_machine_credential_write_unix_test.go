@@ -5,9 +5,7 @@ package app
 import (
 	"io/fs"
 	"os"
-	"os/user"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -18,8 +16,10 @@ import (
 
 	"github.com/snyk/go-application-framework/internal/fakeapi"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/machinecredential/machinecredentialtest"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/internal/systemscope"
+	"github.com/snyk/go-application-framework/internal/systemscope/systemscopetest"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
@@ -31,24 +31,11 @@ func machineCredentialValue(t *testing.T, clientID string) string {
 	t.Helper()
 	key, err := machineenrollment.GenerateKey()
 	require.NoError(t, err)
-	scratch := configuration.NewWithOpts()
-	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: clientID, Key: key, Origin: "https://api.example.com"}))
-	return scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	return machinecredentialtest.Encode(t, machinecredential.Credential{ClientID: clientID, Key: key, Origin: "https://api.example.com"})
 }
 
 func userFileConfig() configuration.Configuration {
 	return configuration.NewWithOpts(configuration.WithFiles("snyk"))
-}
-
-func currentGroup(t *testing.T) (name string, gid uint32) {
-	t.Helper()
-	u, err := user.Current()
-	require.NoError(t, err)
-	g, err := user.LookupGroupId(u.Gid)
-	require.NoError(t, err)
-	parsed, err := strconv.ParseUint(g.Gid, 10, 32)
-	require.NoError(t, err)
-	return g.Name, uint32(parsed)
 }
 
 func Test_MachineCredentialWrite_GivenSystemScope_WhenSetAndUnsetWithError_ThenOnlyTheProfileSystemFileChanges(t *testing.T) {
@@ -63,7 +50,7 @@ func Test_MachineCredentialWrite_GivenSystemScope_WhenSetAndUnsetWithError_ThenO
 	profile.SetMarker(writer, "work")
 	writer.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 	writer.Set(machinecredential.CONFIG_KEY_SCOPE, machinecredential.ScopeSystem)
-	groupName, gid := currentGroup(t)
+	groupName, gid := systemscopetest.CurrentGroup(t)
 	writer.Set(systemscope.CONFIG_KEY_GROUP, groupName)
 	value := machineCredentialValue(t, "system-client")
 

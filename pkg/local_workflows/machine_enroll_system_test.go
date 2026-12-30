@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -19,39 +18,13 @@ import (
 
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/systemscope"
+	"github.com/snyk/go-application-framework/internal/systemscope/systemscopetest"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
 	"github.com/snyk/go-application-framework/pkg/runtimeinfo"
 	"github.com/snyk/go-application-framework/pkg/workflow"
 )
-
-func setTestSystemBaseDir(t *testing.T, fn func() (string, error), opts ...systemscope.TrustOption) {
-	t.Helper()
-	prevDir := systemscope.EnrollBaseDir
-	prevOpts := systemscope.EnrollTrust
-	systemscope.EnrollBaseDir = fn
-	systemscope.EnrollTrust = opts
-	t.Cleanup(func() {
-		systemscope.EnrollBaseDir = prevDir
-		systemscope.EnrollTrust = prevOpts
-	})
-}
-
-func useTempSystemBaseDir(t *testing.T) string {
-	t.Helper()
-	root := t.TempDir()
-	baseDir := filepath.Join(root, "snyk-system")
-	var opts []systemscope.TrustOption
-	if runtime.GOOS != "windows" {
-		opts = []systemscope.TrustOption{
-			systemscope.WithTrustedOwner(uint32(os.Geteuid())), //nolint:gosec // uid fits in uint32
-			systemscope.WithTrustRoot(root),
-		}
-	}
-	setTestSystemBaseDir(t, func() (string, error) { return baseDir, nil }, opts...)
-	return baseDir
-}
 
 func enableSystemScope(env *enrollEnv) {
 	env.config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
@@ -64,15 +37,6 @@ func loadSystemIdentity(t *testing.T, path string) machinecredential.Identity {
 	identity, err := machinecredential.LoadIdentity(cfg)
 	require.NoError(t, err)
 	return identity
-}
-
-func currentGroupName(t *testing.T) string {
-	t.Helper()
-	u, err := user.Current()
-	require.NoError(t, err)
-	g, err := user.LookupGroupId(u.Gid)
-	require.NoError(t, err)
-	return g.Name
 }
 
 func Test_machineEnroll_scopeAndGroupFlagsAreHidden(t *testing.T) {
@@ -102,7 +66,7 @@ func Test_machineEnroll_systemScopeIsGatedWhenDisabled(t *testing.T) {
 		{name: "empty_group_does_not_advertise_system", flags: map[string]string{flagGroup: ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			systemDir := useTempSystemBaseDir(t)
+			systemDir := systemscopetest.UseTrustedSystemDir(t)
 			env := newEnrollEnv(t)
 			env.config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, false)
 
@@ -135,7 +99,7 @@ func Test_machineEnroll_systemScopeFailsClosedOnWindows(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows-only fail-closed check")
 	}
-	systemDir := useTempSystemBaseDir(t)
+	systemDir := systemscopetest.UseTrustedSystemDir(t)
 	env := newEnrollEnv(t)
 	enableSystemScope(env)
 
@@ -154,7 +118,7 @@ func Test_machineEnroll_systemScopePreservesUserTokens(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
 	}
-	systemDir := useTempSystemBaseDir(t)
+	systemDir := systemscopetest.UseTrustedSystemDir(t)
 	env := newEnrollEnv(t)
 	enableSystemScope(env)
 	userTokens := env.storeUserTokens(t)
@@ -184,7 +148,7 @@ func Test_machineEnroll_systemScopeClearsEngineCache(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
 	}
-	useTempSystemBaseDir(t)
+	systemscopetest.UseTrustedSystemDir(t)
 	env := newEnrollEnv(t)
 	env.config = openFileBackedConfig(configuration.WithCachingEnabled(time.Hour))
 	env.config.Set(configuration.API_URL, env.server.URL)
@@ -227,7 +191,7 @@ func Test_machineEnroll_GivenNoSystemScopeRouter_WhenEnrollingInSystemScope_Then
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			systemDir := useTempSystemBaseDir(t)
+			systemDir := systemscopetest.UseTrustedSystemDir(t)
 			env := newEnrollEnv(t)
 			arrange(t, env)
 
@@ -267,7 +231,7 @@ func Test_machineEnroll_systemScopeInvalidInputsFailWithoutUserStorage(t *testin
 			flags: map[string]any{flagScope: scopeSystem},
 			setup: func(t *testing.T, _ string) {
 				t.Helper()
-				setTestSystemBaseDir(t, func() (string, error) { return "", errors.New("ProgramData unset") })
+				systemscopetest.UseSystemDir(t, func() (string, error) { return "", errors.New("ProgramData unset") })
 			},
 		},
 		{
@@ -283,7 +247,7 @@ func Test_machineEnroll_systemScopeInvalidInputsFailWithoutUserStorage(t *testin
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			systemDir := useTempSystemBaseDir(t)
+			systemDir := systemscopetest.UseTrustedSystemDir(t)
 			env := newEnrollEnv(t)
 			enableSystemScope(env)
 			if tc.setup != nil {
@@ -309,7 +273,7 @@ func Test_machineEnroll_systemScopeFailedEnrolmentLeavesExistingStateIntact(t *t
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
 	}
-	systemDir := useTempSystemBaseDir(t)
+	systemDir := systemscopetest.UseTrustedSystemDir(t)
 	systemFile := filepath.Join(systemDir, "snyk.json")
 	env := newEnrollEnv(t)
 	enableSystemScope(env)
@@ -322,10 +286,11 @@ func Test_machineEnroll_systemScopeFailedEnrolmentLeavesExistingStateIntact(t *t
 	assert.NoFileExists(t, systemFile)
 
 	// Enroll with --group (0640), then fail re-enrolment without --group and verify mode + contents stay intact.
+	groupName, _ := systemscopetest.CurrentGroup(t)
 	require.NoError(t, env.enroll(map[string]string{
 		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-GRP")),
 		flagScope:       scopeSystem,
-		flagGroup:       currentGroupName(t),
+		flagGroup:       groupName,
 	}))
 	info, err := os.Stat(systemFile)
 	require.NoError(t, err)
@@ -349,7 +314,7 @@ func Test_machineEnroll_systemScopeIgnoresUserTokenRegionAndUserCredential(t *te
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
 	}
-	systemDir := useTempSystemBaseDir(t)
+	systemDir := systemscopetest.UseTrustedSystemDir(t)
 	env := newEnrollEnv(t)
 	enableSystemScope(env)
 	var logs bytes.Buffer
@@ -395,7 +360,7 @@ func Test_machineEnroll_logsOnlyTheReplacementOfACredentialOfTheSameScope(t *tes
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
 	}
-	systemDir := useTempSystemBaseDir(t)
+	systemDir := systemscopetest.UseTrustedSystemDir(t)
 	env := newEnrollEnv(t)
 	enableSystemScope(env)
 	nop := zerolog.Nop()
@@ -433,7 +398,7 @@ func Test_machineEnroll_GivenASystemScopeFile_WhenEnrollingInSystemScope_ThenThe
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			systemDir := useTempSystemBaseDir(t)
+			systemDir := systemscopetest.UseTrustedSystemDir(t)
 			env := newEnrollEnv(t)
 			enableSystemScope(env)
 			var logs bytes.Buffer
@@ -465,7 +430,7 @@ func Test_machineEnroll_GivenACachedSystemScopeCredential_WhenEnrollingInUserSco
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
 	}
-	systemDir := useTempSystemBaseDir(t)
+	systemDir := systemscopetest.UseTrustedSystemDir(t)
 	env := newEnrollEnv(t)
 	enableSystemScope(env)
 	configuration.WithCachingEnabled(time.Hour)(env.config)
@@ -490,7 +455,7 @@ func Test_machineEnroll_GivenAProfileTheEngineCannotLoad_WhenEnrolledInSystemSco
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
 	}
-	systemDir := useTempSystemBaseDir(t)
+	systemDir := systemscopetest.UseTrustedSystemDir(t)
 	env := newEnrollEnv(t)
 	enableSystemScope(env)
 	var logs bytes.Buffer

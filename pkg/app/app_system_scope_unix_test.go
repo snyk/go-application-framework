@@ -14,8 +14,9 @@ import (
 
 	"github.com/snyk/go-application-framework/internal/fakeapi"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/machinecredential/machinecredentialtest"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
-	"github.com/snyk/go-application-framework/internal/systemscope"
+	"github.com/snyk/go-application-framework/internal/systemscope/systemscopetest"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
@@ -38,22 +39,10 @@ func newSystemScope(t *testing.T) systemScope {
 	return systemScope{root: root, baseDir: baseDir}
 }
 
-func (s systemScope) trust() []systemscope.TrustOption {
-	return []systemscope.TrustOption{
-		systemscope.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
-		systemscope.WithTrustRoot(s.root),
-	}
-}
-
 // writable makes a system scope write go to this directory.
 func (s systemScope) writable(t *testing.T) {
 	t.Helper()
-	prevBaseDir, prevTrust := systemscope.EnrollBaseDir, systemscope.EnrollTrust
-	systemscope.EnrollBaseDir = func() (string, error) { return s.baseDir, nil }
-	systemscope.EnrollTrust = s.trust()
-	t.Cleanup(func() {
-		systemscope.EnrollBaseDir, systemscope.EnrollTrust = prevBaseDir, prevTrust
-	})
+	systemscopetest.UseSystemDir(t, func() (string, error) { return s.baseDir, nil }, systemscopetest.Trust(s.root)...)
 }
 
 // enroll runs machine.enroll --scope=system against server for profileName, as an administrator would.
@@ -215,10 +204,9 @@ func Test_SystemScope_AUserScopeCredentialWinsAndIsBoundToItsOrigin(t *testing.T
 	key, err := machineenrollment.GenerateKey()
 	require.NoError(t, err)
 	userOrigin.RegisterClient("user-client", &key.PublicKey)
-	scratch := configuration.NewWithOpts()
-	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "user-client", Key: key, Origin: userOrigin.URL}))
+	value := machinecredentialtest.Encode(t, machinecredential.Credential{ClientID: "user-client", Key: key, Origin: userOrigin.URL})
 	writer := scope.start(t, nil)
-	require.NoError(t, writer.GetConfiguration().GetStorage().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)))
+	require.NoError(t, writer.GetConfiguration().GetStorage().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value))
 
 	engine := scope.start(t, nil)
 	config := engine.GetConfiguration()

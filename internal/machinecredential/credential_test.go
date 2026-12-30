@@ -17,6 +17,7 @@ import (
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/internal/systemscope"
+	"github.com/snyk/go-application-framework/internal/systemscope/systemscopetest"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/mocks"
@@ -479,9 +480,7 @@ func TestSave_OmitsOriginWhenEmpty(t *testing.T) {
 
 func TestSave_GivenASystemWrite_WhenTheCredentialHasNoOrigin_ThenNothingIsWritten(t *testing.T) {
 	baseDir := filepath.Join(t.TempDir(), "snyk-system")
-	prevDir := systemscope.EnrollBaseDir
-	systemscope.EnrollBaseDir = func() (string, error) { return baseDir, nil }
-	t.Cleanup(func() { systemscope.EnrollBaseDir = prevDir })
+	systemscopetest.UseSystemDir(t, func() (string, error) { return baseDir, nil })
 	config := configuration.NewWithOpts()
 	config.SetStorage(systemscope.NewRouter(config.GetStorage(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machinecredential.IsSystemWrite))
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)

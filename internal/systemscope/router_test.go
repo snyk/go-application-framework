@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/snyk/go-application-framework/internal/systemscope"
+	"github.com/snyk/go-application-framework/internal/systemscope/systemscopetest"
+	"github.com/snyk/go-application-framework/pkg/configtest"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
@@ -23,22 +25,10 @@ func isSystemWrite(config configuration.Configuration) bool {
 
 func fileBackedConfig(t *testing.T) func() configuration.Configuration {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	configtest.IsolateHome(t)
 	return func() configuration.Configuration {
 		return configuration.NewWithOpts(configuration.WithFiles("snyk"))
 	}
-}
-
-// useSystemEnrollDir makes system scope reads and writes use baseDir.
-func useSystemEnrollDir(t *testing.T, baseDir func() (string, error), trust ...systemscope.TrustOption) {
-	t.Helper()
-	prevDir, prevTrust := systemscope.EnrollBaseDir, systemscope.EnrollTrust
-	systemscope.EnrollBaseDir, systemscope.EnrollTrust = baseDir, trust
-	t.Cleanup(func() {
-		systemscope.EnrollBaseDir, systemscope.EnrollTrust = prevDir, prevTrust
-	})
 }
 
 // routed installs a router on config, as the application does, and persists the routed key.
@@ -59,7 +49,7 @@ func systemWriter(t *testing.T) configuration.Configuration {
 func TestRouter_GivenNoSystemWrite_WhenSetAndUnsetWithError_ThenTheUserFileIsWritten(t *testing.T) {
 	open := fileBackedConfig(t)
 	baseDir := filepath.Join(t.TempDir(), "snyk-system")
-	useSystemEnrollDir(t, func() (string, error) { return baseDir, nil })
+	systemscopetest.UseSystemDir(t, func() (string, error) { return baseDir, nil })
 	config := routed(open())
 
 	require.NoError(t, config.SetWithError(t.Context(), routedKey, "user-value"))
@@ -76,7 +66,7 @@ func TestRouter_GivenNoSystemWrite_WhenSetAndUnsetWithError_ThenTheUserFileIsWri
 func TestRouter_GivenSystemScope_WhenSet_ThenNeitherFileIsWritten(t *testing.T) {
 	open := fileBackedConfig(t)
 	baseDir := filepath.Join(t.TempDir(), "snyk-system")
-	useSystemEnrollDir(t, func() (string, error) { return baseDir, nil })
+	systemscopetest.UseSystemDir(t, func() (string, error) { return baseDir, nil })
 	config := routed(open())
 	config.Set(systemWriteKey, true)
 
@@ -115,7 +105,7 @@ func TestRouter_GivenAnUnusableBaseDir_WhenSystemValue_ThenItIsErrUnusableBaseDi
 		"relative": func() (string, error) { return "relative/snyk", nil },
 	} {
 		t.Run(name, func(t *testing.T) {
-			useSystemEnrollDir(t, baseDir)
+			systemscopetest.UseSystemDir(t, baseDir)
 			config := configuration.NewWithOpts()
 
 			value, path, err := systemscope.NewRouter(config.GetStorage(), routedKey, isSystemWrite).SystemValue(config)

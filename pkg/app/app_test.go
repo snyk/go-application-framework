@@ -38,6 +38,7 @@ import (
 	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/constants"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/machinecredential/machinecredentialtest"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/internal/mocks"
 	"github.com/snyk/go-application-framework/pkg/analytics"
@@ -2346,9 +2347,7 @@ func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredential(t *t
 	const machineRegion, userRegion = "https://api.eu.snyk.io", "https://api.au.snyk.io"
 	key, err := machineenrollment.GenerateKey()
 	require.NoError(t, err)
-	scratch := configuration.NewWithOpts()
-	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "client-1", Key: key}))
-	machineCredential := scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	machineCredential := machinecredentialtest.Encode(t, machinecredential.Credential{ClientID: "client-1", Key: key})
 
 	tests := []struct {
 		name   string
@@ -2409,9 +2408,7 @@ func Test_CreateAppEngine_config_apiUrlFollowsTheTokenOfTheActiveCredentialWithC
 	const machineRegion, otherMachineRegion, userRegion = "https://api.eu.snyk.io", "https://api.us.snyk.io", "https://api.au.snyk.io"
 	key, err := machineenrollment.GenerateKey()
 	require.NoError(t, err)
-	scratch := configuration.NewWithOpts()
-	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "client-1", Key: key}))
-	machineCredential := scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	machineCredential := machinecredentialtest.Encode(t, machinecredential.Credential{ClientID: "client-1", Key: key})
 
 	newConfig := func(t *testing.T) configuration.Configuration {
 		t.Helper()

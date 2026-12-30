@@ -17,8 +17,10 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/machinecredential/machinecredentialtest"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/internal/systemscope"
+	"github.com/snyk/go-application-framework/internal/systemscope/systemscopetest"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
@@ -134,27 +136,13 @@ func newSystemScopeConfigWithFile(t *testing.T, content string) configuration.Co
 	if runtime.GOOS == "windows" {
 		t.Skip("the system scope file is read only on Unix")
 	}
-	root := t.TempDir()
-	require.NoError(t, os.Chmod(root, 0o755))
-	baseDir := filepath.Join(root, "snyk")
-	path, err := systemscope.FilePath(baseDir, "")
+	path, err := systemscope.FilePath(systemscopetest.UseTrustedSystemDir(t), "")
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	require.NoError(t, os.Chmod(path, 0o644))
-	prevDir, prevTrust := systemscope.EnrollBaseDir, systemscope.EnrollTrust
-	systemscope.EnrollBaseDir = func() (string, error) { return baseDir, nil }
-	systemscope.EnrollTrust = []systemscope.TrustOption{
-		systemscope.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
-		systemscope.WithTrustRoot(root),
-	}
-	t.Cleanup(func() {
-		systemscope.EnrollBaseDir, systemscope.EnrollTrust = prevDir, prevTrust
-	})
 	config := configuration.NewWithOpts()
-	machinecredential.RegisterSystemCredential(config, nil)
-	config.SetStorage(systemscope.NewRouter(config.GetStorage(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machinecredential.IsSystemWrite))
-	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
+	machinecredentialtest.RouteSystemScope(config)
 	return config
 }
 

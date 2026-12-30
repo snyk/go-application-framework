@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -19,27 +18,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/snyk/go-application-framework/internal/systemscope"
+	"github.com/snyk/go-application-framework/internal/systemscope/systemscopetest"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
 )
-
-func testWriteOpts(trustRoot string) []systemscope.TrustOption {
-	return []systemscope.TrustOption{
-		systemscope.WithTrustedOwner(uint32(os.Geteuid())), //nolint:gosec // uid fits in uint32
-		systemscope.WithTrustRoot(trustRoot),
-	}
-}
-
-func currentUserGroup(t *testing.T) (name string, gid int) {
-	t.Helper()
-	u, err := user.Current()
-	require.NoError(t, err)
-	g, err := user.LookupGroupId(u.Gid)
-	require.NoError(t, err)
-	parsed, err := strconv.Atoi(g.Gid)
-	require.NoError(t, err)
-	return g.Name, parsed
-}
 
 func readSystemValue(t *testing.T, path string) any {
 	t.Helper()
@@ -48,15 +30,6 @@ func readSystemValue(t *testing.T, path string) any {
 	var doc map[string]any
 	require.NoError(t, json.Unmarshal(content, &doc))
 	return doc[routedKey]
-}
-
-// useTrustedSystemDir makes system scope writes go to a directory below a fresh trust root and returns it.
-func useTrustedSystemDir(t *testing.T) string {
-	t.Helper()
-	root := t.TempDir()
-	baseDir := filepath.Join(root, "snyk-system")
-	useSystemEnrollDir(t, func() (string, error) { return baseDir, nil }, testWriteOpts(root)...)
-	return baseDir
 }
 
 func writeSystemValue(t *testing.T, config configuration.Configuration, value string) error {
@@ -76,15 +49,15 @@ func fileMode(t *testing.T, path string) fs.FileMode {
 }
 
 func TestRouter_GivenSystemScope_WhenTheGroupChangesBetweenWrites_ThenEachWriteGivesTheFileItsMode(t *testing.T) {
-	baseDir := useTrustedSystemDir(t)
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
 	path := filepath.Join(baseDir, "snyk.json")
-	groupName, gid := currentUserGroup(t)
+	groupName, gid := systemscopetest.CurrentGroup(t)
 	config := systemWriter(t)
 
 	require.NoError(t, writeSystemValue(t, config, "system-value"))
 	assert.Equal(t, fs.FileMode(0o644), fileMode(t, path))
 
-	for _, group := range []string{groupName, strconv.Itoa(gid)} {
+	for _, group := range []string{groupName, strconv.FormatUint(uint64(gid), 10)} {
 		grouped := config.Clone()
 		grouped.PersistInStorage(routedKey)
 		grouped.Set(systemscope.CONFIG_KEY_GROUP, group)
@@ -101,7 +74,7 @@ func TestRouter_GivenSystemScope_WhenTheGroupChangesBetweenWrites_ThenEachWriteG
 
 func TestRouter_GivenASystemScopeWriteOnAClone_WhenTheParentWrites_ThenTheUserFileIsWritten(t *testing.T) {
 	open := fileBackedConfig(t)
-	baseDir := useTrustedSystemDir(t)
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
 	parent := routed(open())
 	clone := parent.Clone()
 	clone.PersistInStorage(routedKey)
@@ -116,7 +89,7 @@ func TestRouter_GivenASystemScopeWriteOnAClone_WhenTheParentWrites_ThenTheUserFi
 
 func TestRouter_GivenAUserValue_WhenASystemScopeCheckIsFollowedByWrites_ThenOnlyTheSystemFileChanges(t *testing.T) {
 	open := fileBackedConfig(t)
-	baseDir := useTrustedSystemDir(t)
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
 	systemFile := filepath.Join(baseDir, "snyk.json")
 	require.NoError(t, writeSystemValue(t, routed(open()), "user-value"))
 	config := routed(open())
@@ -149,7 +122,7 @@ func TestRouter_GivenAUserValue_WhenASystemScopeCheckIsFollowedByWrites_ThenOnly
 
 func TestRouter_GivenSystemScope_WhenWrittenConcurrently_ThenEveryWriteSucceeds(t *testing.T) {
 	open := fileBackedConfig(t)
-	baseDir := useTrustedSystemDir(t)
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
 	config := routed(open())
 	config.Set(systemWriteKey, true)
 	value := "system-value"
@@ -177,7 +150,7 @@ func TestRouter_GivenSystemScopeWithoutTrustOptions_WhenNotRoot_ThenItRequiresRo
 		t.Skip("running as root")
 	}
 	baseDir := filepath.Join(t.TempDir(), "snyk-system")
-	useSystemEnrollDir(t, func() (string, error) { return baseDir, nil })
+	systemscopetest.UseSystemDir(t, func() (string, error) { return baseDir, nil })
 
 	err := checkStorage(t.Context(), systemWriter(t))
 
@@ -188,7 +161,7 @@ func TestRouter_GivenSystemScopeWithoutTrustOptions_WhenNotRoot_ThenItRequiresRo
 func TestRouter_GivenSystemScope_WhenDirectoriesAreCreated_ThenTheyAreTraversable(t *testing.T) {
 	oldUmask := syscall.Umask(0o077)
 	t.Cleanup(func() { syscall.Umask(oldUmask) })
-	baseDir := useTrustedSystemDir(t)
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
 	config := systemWriter(t)
 	profile.SetMarker(config, "work")
 
@@ -239,7 +212,7 @@ func TestRouter_GivenAnUntrustedSystemTarget_WhenTheStorageIsChecked_ThenItIsRef
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			baseDir := useTrustedSystemDir(t)
+			baseDir := systemscopetest.UseTrustedSystemDir(t)
 			tc.setup(t, baseDir)
 
 			err := checkStorage(t.Context(), systemWriter(t))
@@ -262,7 +235,7 @@ func TestRouter_GivenAnUntrustedSystemPath_WhenTheStorageIsChecked_ThenNothingIs
 	}
 	checkAt := func(t *testing.T, root, baseDir, profileName string) func() error {
 		t.Helper()
-		useSystemEnrollDir(t, func() (string, error) { return baseDir, nil }, testWriteOpts(root)...)
+		systemscopetest.UseSystemDir(t, func() (string, error) { return baseDir, nil }, systemscopetest.Trust(root)...)
 		config := systemWriter(t)
 		if profileName != "" {
 			profile.SetMarker(config, profileName)
@@ -310,7 +283,7 @@ func TestRouter_GivenAnUntrustedSystemPath_WhenTheStorageIsChecked_ThenNothingIs
 func TestRouter_GivenAnUnusableGroupOrDirectory_WhenTheStorageIsChecked_ThenItFails(t *testing.T) {
 	for _, badGroup := range []string{"no-such-snyk-group-for-test", "999999999", "-1"} {
 		t.Run("unknown group "+badGroup, func(t *testing.T) {
-			baseDir := useTrustedSystemDir(t)
+			baseDir := systemscopetest.UseTrustedSystemDir(t)
 			config := systemWriter(t)
 			config.Set(systemscope.CONFIG_KEY_GROUP, badGroup)
 
@@ -323,7 +296,7 @@ func TestRouter_GivenAnUnusableGroupOrDirectory_WhenTheStorageIsChecked_ThenItFa
 		if os.Geteuid() == 0 {
 			t.Skip("root ignores directory permission bits")
 		}
-		baseDir := useTrustedSystemDir(t)
+		baseDir := systemscopetest.UseTrustedSystemDir(t)
 		require.NoError(t, os.MkdirAll(baseDir, 0o500))
 		require.NoError(t, os.Chmod(baseDir, 0o500))
 		t.Cleanup(func() { assert.NoError(t, os.Chmod(baseDir, 0o700)) })
@@ -343,7 +316,7 @@ func TestRouter_GivenTheSystemFileLockIsHeld_WhenTheDeadlinePasses_ThenTheDeadli
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			baseDir := useTrustedSystemDir(t)
+			baseDir := systemscopetest.UseTrustedSystemDir(t)
 			require.NoError(t, os.MkdirAll(baseDir, 0o755))
 			holder := configuration.NewJsonStorage(filepath.Join(baseDir, "snyk.json"))
 			require.NoError(t, holder.Lock(t.Context(), time.Millisecond))
@@ -360,7 +333,7 @@ func TestRouter_GivenTheSystemFileLockIsHeld_WhenTheDeadlinePasses_ThenTheDeadli
 }
 
 func TestRouter_GivenASystemFileThatIsNotJSON_WhenTheStorageIsChecked_ThenItIsRefusedAndLeftAlone(t *testing.T) {
-	baseDir := useTrustedSystemDir(t)
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
 	require.NoError(t, os.MkdirAll(baseDir, 0o755))
 	systemFile := filepath.Join(baseDir, "snyk.json")
 	require.NoError(t, os.WriteFile(systemFile, []byte(`{"half":`), 0o644))
@@ -374,7 +347,7 @@ func TestRouter_GivenASystemFileThatIsNotJSON_WhenTheStorageIsChecked_ThenItIsRe
 }
 
 func TestRouter_GivenAWhitespaceOnlySystemFile_WhenSetWithError_ThenTheValueIsSavedOverIt(t *testing.T) {
-	baseDir := useTrustedSystemDir(t)
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
 	require.NoError(t, os.MkdirAll(baseDir, 0o755))
 	systemFile := filepath.Join(baseDir, "snyk.json")
 	require.NoError(t, os.WriteFile(systemFile, []byte(" \n"), 0o644))

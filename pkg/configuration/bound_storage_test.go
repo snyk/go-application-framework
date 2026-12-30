@@ -10,16 +10,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/snyk/go-application-framework/pkg/configtest"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/mocks"
 )
-
-func isolateHome(t *testing.T) {
-	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-}
 
 // expectBind expects one Bind on storage and returns what it was called with once it has been.
 func expectBind(storage *mocks.MockBoundStorage, result configuration.Storage) (*configuration.Configuration, *configuration.Storage) {
@@ -65,7 +59,7 @@ func Test_BoundStorage_GivenClone_ThenItIsBoundToTheClone(t *testing.T) {
 }
 
 func Test_BoundStorage_GivenDerive_ThenItIsBoundToTheDerivedConfigurationAroundItsOwnFile(t *testing.T) {
-	isolateHome(t)
+	configtest.IsolateHome(t)
 	ctrl := gomock.NewController(t)
 	storage := mocks.NewMockBoundStorage(ctrl)
 	bound := mocks.NewMockBoundStorage(ctrl)
@@ -100,7 +94,7 @@ func Test_BoundStorage_GivenDeriveWithoutFileStorage_ThenItStaysInMemory(t *test
 }
 
 func Test_BoundStorage_GivenStorageLocation_ThenItIsTheFileOfTheInnerStorage(t *testing.T) {
-	isolateHome(t)
+	configtest.IsolateHome(t)
 	file := filepath.Join(t.TempDir(), "profile.json")
 	inner := configuration.NewWithOpts(configuration.WithPinnedFile(file)).GetStorage()
 	ctrl := gomock.NewController(t)
@@ -115,7 +109,7 @@ func Test_BoundStorage_GivenStorageLocation_ThenItIsTheFileOfTheInnerStorage(t *
 }
 
 func Test_BoundStorage_GivenConcurrentCloneDeriveAndSetStorage_ThenEachConfigurationGetsItsOwnCopy(t *testing.T) {
-	isolateHome(t)
+	configtest.IsolateHome(t)
 	ctrl := gomock.NewController(t)
 	var newCopy func() *mocks.MockBoundStorage
 	newCopy = func() *mocks.MockBoundStorage {

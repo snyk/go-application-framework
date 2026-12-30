@@ -17,23 +17,16 @@ import (
 
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/internal/systemscope"
+	"github.com/snyk/go-application-framework/internal/systemscope/systemscopetest"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
 const systemValue = `{"client_id":"system","private_key_pem":"pem","origin":"https://api.snyk.io"}`
 
-// useEnrollBaseDir makes the router read and write the system scope file under baseDir, checked with trust.
-func useEnrollBaseDir(t *testing.T, baseDir func() (string, error), trust ...systemscope.TrustOption) {
+// useSystemBaseDir makes the router read the system scope file under baseDir.
+func useSystemBaseDir(t *testing.T, baseDir string) {
 	t.Helper()
-	prevDir, prevTrust := systemscope.EnrollBaseDir, systemscope.EnrollTrust
-	systemscope.EnrollBaseDir, systemscope.EnrollTrust = baseDir, trust
-	t.Cleanup(func() { systemscope.EnrollBaseDir, systemscope.EnrollTrust = prevDir, prevTrust })
-}
-
-// useSystemBaseDir makes the router read the system scope file under baseDir, checked with trust.
-func useSystemBaseDir(t *testing.T, baseDir string, trust ...systemscope.TrustOption) {
-	t.Helper()
-	useEnrollBaseDir(t, func() (string, error) { return baseDir, nil }, trust...)
+	systemscopetest.UseSystemDir(t, func() (string, error) { return baseDir, nil })
 }
 
 func newRouter(inner configuration.Storage) *systemscope.Router {
@@ -57,10 +50,8 @@ func newSystemBaseDir(t *testing.T) string {
 	if runtime.GOOS == "windows" {
 		t.Skip("the system scope is off on Windows")
 	}
-	root := t.TempDir()
-	baseDir := filepath.Join(root, "snyk")
+	baseDir := systemscopetest.UseTrustedSystemDir(t)
 	require.NoError(t, os.Mkdir(baseDir, 0o755))
-	useSystemBaseDir(t, baseDir, systemscope.WithTrustedOwner(uint32(os.Getuid())), systemscope.WithTrustRoot(root)) //nolint:gosec // a uid fits in uint32
 	return baseDir
 }
 
@@ -260,7 +251,7 @@ func TestReplacedIdentity_GivenSystemScope_WhenTheBaseDirectoryIsUnusable_ThenIt
 		"relative": func() (string, error) { return "relative/snyk", nil },
 	} {
 		t.Run(name, func(t *testing.T) {
-			useEnrollBaseDir(t, baseDir)
+			systemscopetest.UseSystemDir(t, baseDir)
 
 			_, err := ReplacedIdentity(systemWriter(t))
 

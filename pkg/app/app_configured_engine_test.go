@@ -45,9 +45,7 @@ func Test_CreateConfiguredEngine_registersNoWorkflowByItself(t *testing.T) {
 
 func Test_CreateConfiguredEngine_hasTheConfigurationDefaultsOfTheAppEngine(t *testing.T) {
 	configtest.IsolateEnvironmentForTest(t, "SNYK_API", "SNYK_CONFIG_PROFILE_DIR", "INTERNAL_MANAGED_MODE_SYSTEM_SCOPE_ENABLED")
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	configtest.IsolateHome(t)
 
 	configured := newConfiguredTestEngine(t, CreateConfiguredEngineWithOptions)
 	require.NoError(t, configured.Init())
