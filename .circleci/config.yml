@@ -73,6 +73,14 @@ jobs:
             export PATH="/c/ProgramData/mingw64/mingw64/bin:$PATH"
             gcc --version
             make test
+      # EE-4315: verbose spike logs (ACL, WSL probe, Windows version) for the draft report.
+      - run:
+          name: EE-4315 UDS/HTTP spike (verbose)
+          shell: bash.exe
+          command: |
+            set -euo pipefail
+            export PATH="/c/ProgramData/mingw64/mingw64/bin:$PATH"
+            go test -v -count=1 ./internal/spike/udshttp/
 
   build:
     <<: *base_image
