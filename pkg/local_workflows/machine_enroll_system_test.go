@@ -492,3 +492,28 @@ func Test_machineEnroll_GivenASystemScopeFile_WhenEnrollingInSystemScope_ThenThe
 		})
 	}
 }
+
+func Test_machineEnroll_GivenACachedSystemScopeCredential_WhenEnrollingInUserScope_ThenNoReplacementIsLogged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
+	}
+	systemDir := useTempSystemBaseDir(t)
+	env := newEnrollEnv(t)
+	enableSystemScope(env)
+	configuration.WithCachingEnabled(time.Hour)(env.config)
+	nop := zerolog.Nop()
+	machinecredential.RegisterSystemCredential(env.config, systemDir, &nop, machinecredential.SystemEnrollTrust...)
+	require.NoError(t, env.enroll(map[string]string{
+		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS")),
+		flagScope:       scopeSystem,
+	}))
+	systemClient := loadSystemIdentity(t, filepath.Join(systemDir, "snyk.json")).ClientID
+	require.Equal(t, systemClient, machinecredential.StoredClientID(env.config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)), "precondition: the system scope credential is cached")
+	var logs bytes.Buffer
+	logger := zerolog.New(&logs).Level(zerolog.DebugLevel)
+	env.engine.SetLogger(&logger)
+
+	require.NoError(t, env.enroll(map[string]string{flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-USER"))}))
+
+	assert.NotContains(t, logs.String(), "replaced", "a user enrolment does not replace the system scope credential")
+}

@@ -54,6 +54,7 @@ func Test_MachineCredentialWrite_GivenSystemScope_WhenSetAndUnsetWithError_ThenO
 	require.NoError(t, engine.Init())
 	writer := config.Clone()
 	profile.SetMarker(writer, "work")
+	writer.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 	writer.Set("scope", "system")
 	writer.Set("group", currentGroupName(t))
 	value := machineCredentialValue(t, "system-client")

@@ -37,7 +37,7 @@ func RegisterSystemCredential(config configuration.Configuration, baseDir string
 		}
 		value, err := readSystemCredential(reader, path, baseDir)
 		if err != nil {
-			return value, fmt.Errorf("the machine credential in %s cannot be used: %w", path, err)
+			return value, fmt.Errorf("reading %s: %w", path, err)
 		}
 		if value == "" {
 			return existing, nil

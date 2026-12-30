@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	// CONFIG_KEY_SCOPE selects where the machine credential is written: ScopeSystem for the system scope file of the
-	// profile, anything else for the configuration's storage.
+	// CONFIG_KEY_SCOPE selects where the machine credential is written: ScopeSystem, while SystemScopeEnabled is true,
+	// for the system scope file of the profile, anything else for the configuration's storage.
 	CONFIG_KEY_SCOPE = "scope"
 	// CONFIG_KEY_GROUP is the Unix group name or GID allowed to read the system scope file.
 	CONFIG_KEY_GROUP = "group"
@@ -21,14 +21,15 @@ const (
 )
 
 // RegisterCredentialWrite adds the write function of CONFIG_KEY_MACHINE_IDENTITY_STORAGE to config. A write on a
-// configuration with CONFIG_KEY_SCOPE set to ScopeSystem goes to the system scope file of its profile under
-// SystemEnrollBaseDir, and never to the configuration's storage. Any other write goes to the configuration's storage.
+// configuration with CONFIG_KEY_SCOPE set to ScopeSystem, while SystemScopeEnabled is true, goes to the system scope
+// file of its profile under SystemEnrollBaseDir, and never to the configuration's storage. Any other write goes to the
+// configuration's storage.
 func RegisterCredentialWrite(config configuration.Configuration) error {
 	return configuration.AddWriteFunction(config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE, writeCredential)
 }
 
 func writeCredential(ctx context.Context, config configuration.Configuration, key string, value any) error {
-	if config.GetString(CONFIG_KEY_SCOPE) == ScopeSystem {
+	if isSystemWrite(config) {
 		return writeSystemCredential(ctx, config, value)
 	}
 	storage := config.GetStorage()
@@ -74,6 +75,12 @@ func writeSystemCredential(ctx context.Context, config configuration.Configurati
 	return SaveSystem(ctx, storage, credential)
 }
 
+// isSystemWrite reports whether a write of the machine credential on config goes to the system scope file. A scope
+// that a host resolves from an environment variable must not reach the system file while the system scope is off.
+func isSystemWrite(config configuration.Configuration) bool {
+	return config.GetString(CONFIG_KEY_SCOPE) == ScopeSystem && SystemScopeEnabled(config)
+}
+
 // systemProfileName falls back to profile.ConfigKey for a host that names the profile on a configuration it invokes
 // with, which skips the engine's profile selection.
 func systemProfileName(config configuration.Configuration) (string, error) {
@@ -97,11 +104,13 @@ func systemProfileName(config configuration.Configuration) (string, error) {
 // Replaced returns the credential that a write of the machine credential on config replaces: the one in the system
 // scope file that the write targets, or the configuration's own value. It returns ErrNotEnrolled when there is none.
 func Replaced(config configuration.Configuration) (Identity, error) {
-	if config.GetString(CONFIG_KEY_SCOPE) != ScopeSystem {
+	if !isSystemWrite(config) {
 		own := config.Clone()
 		own.AddDefaultValue(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, func(_ configuration.Configuration, existing any) (any, error) {
 			return existing, nil
 		})
+		// the cache is copied from config and may hold a credential read from the system scope file
+		own.ClearCache()
 		return LoadIdentity(own)
 	}
 	baseDir, err := SystemEnrollBaseDir()

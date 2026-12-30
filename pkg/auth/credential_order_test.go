@@ -500,7 +500,11 @@ func Test_CredentialOrder(t *testing.T) {
 			system:   func(*testing.T, *fakeapi.Server) *systemFile { return &systemFile{content: `{"half":`} },
 			env:      flagOn,
 			wantKind: auth.CredentialKindMachine,
-			check:    failsWithoutHeader("snyk.json cannot be used"),
+			check: func(t *testing.T, server *fakeapi.Server, req *http.Request, err error) {
+				t.Helper()
+				failsWithoutHeader("snyk.json")(t, server, req, err)
+				assert.Equal(t, 1, strings.Count(err.Error(), "cannot be used"), err.Error())
+			},
 		},
 		{
 			name: "system scope and a corrupt user scope machine credential: fails, never the system scope credential",
