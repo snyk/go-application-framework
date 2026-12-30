@@ -31,7 +31,8 @@ type scopedGlob struct {
 	regexp     func() *regexp.Regexp // nil result when go-gitignore drops the glob
 	required   []string              // literals that every path the glob matches contains
 	negated    bool
-	scopeIndex int // index into scopes, -1 when the glob can match any path
+	folderOnly bool // matches folders only, see cutFolderSlash
+	scopeIndex int  // index into scopes, -1 when the glob can match any path
 }
 
 // literalPrefixTerminators lists the characters that end the literal prefix of a glob, i.e. the part that
@@ -42,20 +43,22 @@ type scopedGlob struct {
 // glob that has one in its first folder gets no scope and is checked against every path.
 const literalPrefixTerminators = `*?[\+()}$^` + "\uFFFD"
 
-// newScopedMatcher compiles globs. With gitSemantics every glob matches only the path it names (see exactExpr).
+// newScopedMatcher compiles globs. With gitSemantics every glob matches only the path it names (see exactExpr),
+// and a glob ending in "/" matches folders only (see cutFolderSlash).
 func newScopedMatcher(globs []string, gitSemantics bool) *scopedMatcher {
 	m := &scopedMatcher{globs: make([]scopedGlob, len(globs))}
 
 	indexOfScope := map[string]int{}
 	for i, glob := range globs {
-		expr, negated := globRegexp(glob)
+		rest, folderOnly := cutFolderSlash(glob, gitSemantics)
+		expr, negated := globRegexp(rest)
 		required := requiredLiterals(expr)
-		if exactGlob(glob, gitSemantics) {
+		if gitSemantics {
 			expr = exactExpr(expr)
 		}
-		m.globs[i] = scopedGlob{regexp: lazyRegexp(expr), required: required, negated: negated, scopeIndex: -1}
+		m.globs[i] = scopedGlob{regexp: lazyRegexp(expr), required: required, negated: negated, folderOnly: folderOnly, scopeIndex: -1}
 
-		scope := scopeOfGlob(glob)
+		scope := scopeOfGlob(rest)
 		if scope == "" {
 			continue
 		}
@@ -81,11 +84,36 @@ func globPattern(glob string) (pattern string, negated bool) {
 	return strings.CutPrefix(strings.Trim(pattern, " "), "!")
 }
 
-// exactGlob reports whether glob matches only the path it names. With git semantics that is every glob except one
-// ending in "/": a folder-only glob keeps matching the paths below the folder, as it did before git semantics.
-func exactGlob(glob string, gitSemantics bool) bool {
-	pattern, _ := globPattern(glob)
-	return gitSemantics && !strings.HasSuffix(pattern, "/")
+// cutFolderSlash returns glob without the "/" that makes it match folders only, and whether it had one. Only with
+// git semantics: without them a trailing "/" keeps its old meaning. A comment or a bare "/" is returned unchanged.
+func cutFolderSlash(glob string, gitSemantics bool) (rest string, folderOnly bool) {
+	if !gitSemantics {
+		return glob, false
+	}
+	trimmed := strings.TrimRight(strings.TrimRight(glob, "\r"), " ")
+	rest, folderOnly = strings.CutSuffix(trimmed, "/")
+	if !folderOnly {
+		return glob, false
+	}
+	rest = keepTrailingSpace(rest)
+	if pattern, _ := globPattern(rest); pattern == "" {
+		return glob, false
+	}
+	return rest, true
+}
+
+// keepTrailingSpace turns a space that ends a folder name into "[ ]", since globPattern would trim it. Git keeps
+// the space: "foo /" names the folder "foo ".
+func keepTrailingSpace(name string) string {
+	name, hasSpace := strings.CutSuffix(name, " ")
+	if !hasSpace {
+		return name
+	}
+	backslashes := len(name) - len(strings.TrimRight(name, `\`))
+	if backslashes%2 == 1 {
+		name = name[:len(name)-1] // the space is escaped, so the backslash before it goes
+	}
+	return name + "[ ]"
 }
 
 // scopeOfGlob mirrors how go-gitignore turns a line into a regular expression. It returns the literal
@@ -120,13 +148,21 @@ func scopeOfGlob(glob string) string {
 	return scope
 }
 
-func (m *scopedMatcher) MatchesPath(filePath string) bool {
+func (m *scopedMatcher) MatchesPath(filePath string) bool { return m.matches(filePath, false) }
+
+// MatchesFolder reports whether the globs ignore filePath as a folder. Folder-only globs match only here.
+func (m *scopedMatcher) MatchesFolder(filePath string) bool { return m.matches(filePath, true) }
+
+func (m *scopedMatcher) matches(filePath string, isFolder bool) bool {
 	slashPath := filepath.ToSlash(filePath)
 	dir, _ := path.Split(slashPath)
 	globs := m.globsFor(dir)
 	// go-gitignore's result is decided by the last glob that matches the path.
 	for i := len(globs) - 1; i >= 0; i-- {
 		glob := globs[i]
+		if glob.folderOnly && !isFolder {
+			continue
+		}
 		if glob.matches(slashPath) {
 			return !glob.negated
 		}

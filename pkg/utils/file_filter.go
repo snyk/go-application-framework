@@ -260,8 +260,8 @@ func (fw *FileFilter) GetAllFiles() chan string {
 
 // GetRules builds a list of glob patterns that can be used to filter filesToFilter.
 // The globs are gitignore patterns (with FF_GITIGNORE_RESPECT_TRACKED_FILES on, each also keeps its "#gitignore:"
-// prefix). Give them to any FileFilter whose git semantics setting is the same as the one that produced them:
-// with git semantics on, each glob matches only the path it names, which the matcher reads from the setting.
+// prefix). With git semantics on, a rule ending in "/" keeps that slash, so its glob matches folders only.
+// Give the globs to any FileFilter whose git semantics setting is the same as the one that produced them.
 func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 	variant := fw.metricVariant()
 	start := time.Now()
@@ -515,8 +515,8 @@ func (p *exclusionPredicate) isExcluded(file string) bool {
 func (p *exclusionPredicate) folderState(dir string, parent excludedFolder) excludedFolder {
 	slashDir := filepath.ToSlash(dir)
 	return excludedFolder{
-		byAll:   parent.byAll || p.all.rules.MatchesPath(slashDir),
-		byOther: p.tracked != nil && (parent.byOther || p.other.rules.MatchesPath(slashDir)),
+		byAll:   parent.byAll || p.all.rules.MatchesFolder(slashDir),
+		byOther: p.tracked != nil && (parent.byOther || p.other.rules.MatchesFolder(slashDir)),
 	}
 }
 
@@ -940,6 +940,7 @@ func gitSemanticsGlobstar(rule string) string {
 
 // exactRuleGlobs returns the one glob of a rule with git semantics on. The glob names only the path the rule
 // names: under baseDir if the rule starts with "/" or "**" or has a slash inside, else under any folder below it.
+// A rule ending in "/" keeps the slash, which makes the glob match folders only (see cutFolderSlash).
 // Metacharacter fix: the caller escapes baseDir and passes escapeIgnoreRuleMetaChars as escape.
 // Legacy: baseDir and rule are raw, escape is identity, and join escapes the joined path, so no
 // escaping sees a backslash-separated path (filepath.Join on Windows).
@@ -952,6 +953,10 @@ func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule str
 		return nil
 	}
 	anchored := strings.HasPrefix(rule, slash) || strings.HasPrefix(rule, all) || hasInnerSlash(rule)
+	folderSuffix := ""
+	if strings.HasSuffix(rule, slash) {
+		folderSuffix = slash
+	}
 	rule = gitSemanticsGlobstar(strings.TrimSuffix(rule, slash))
 	if rule == slash {
 		return nil
@@ -962,9 +967,9 @@ func exactRuleGlobs(join func(parts ...string) string, prefix, baseDir, rule str
 		rule = trimmed + "[ ]"
 	}
 	if anchored {
-		return []string{prefix + rootedGlob(join(baseDir, rule))}
+		return []string{prefix + rootedGlob(join(baseDir, rule)) + folderSuffix}
 	}
-	return []string{prefix + rootedGlob(join(baseDir, all, rule))}
+	return []string{prefix + rootedGlob(join(baseDir, all, rule)) + folderSuffix}
 }
 
 // rootedGlob adds a leading "/" to a relative glob. Without it, a relative baseDir such as "." matches at any depth.
