@@ -924,7 +924,7 @@ func (ev *extendedViper) persistThenApply(ctx context.Context, keys []string, va
 		if write == nil {
 			continue
 		}
-		if err := write(ev, keys[i], value); err != nil {
+		if err := write(ctx, ev, keys[i], value); err != nil {
 			return err
 		}
 	}

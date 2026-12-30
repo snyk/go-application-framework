@@ -1,6 +1,7 @@
 package configuration_test
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -15,7 +16,10 @@ import (
 
 const routedKey = "routed_key"
 
+type callerKey struct{}
+
 type recordedWrite struct {
+	caller any
 	config configuration.Configuration
 	key    string
 	value  any
@@ -28,11 +32,11 @@ type writeRecorder struct {
 	err    error
 }
 
-func (r *writeRecorder) write(config configuration.Configuration, key string, value any) error {
+func (r *writeRecorder) write(ctx context.Context, config configuration.Configuration, key string, value any) error {
 	scope := config.GetString("scope")
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.writes = append(r.writes, recordedWrite{config: config, key: key, value: value, scope: scope})
+	r.writes = append(r.writes, recordedWrite{caller: ctx.Value(callerKey{}), config: config, key: key, value: value, scope: scope})
 	return r.err
 }
 
@@ -60,10 +64,12 @@ func Test_WriteFunction_GivenARegisteredKey_WhenSetWithError_ThenTheFunctionWrit
 			recorder := &writeRecorder{}
 			require.NoError(t, configuration.AddWriteFunction(config, routedKey, recorder.write))
 
-			require.NoError(t, config.SetWithError(t.Context(), routedKey, "some-value"))
+			ctx := context.WithValue(t.Context(), callerKey{}, "caller")
+			require.NoError(t, config.SetWithError(ctx, routedKey, "some-value"))
 
 			writes := recorder.recorded()
 			require.Len(t, writes, 1)
+			assert.Equal(t, "caller", writes[0].caller)
 			assert.Same(t, config, writes[0].config)
 			assert.Equal(t, routedKey, writes[0].key)
 			assert.Equal(t, "some-value", writes[0].value)

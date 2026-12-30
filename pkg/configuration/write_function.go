@@ -1,14 +1,15 @@
 package configuration
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
 
-// WriteFunction stores value for key in place of the configuration's storage. config is the configuration doing the
-// write, such as a clone, so the function can read its other keys. An unset passes a value for which IsKeyDeleted
-// reports true.
-type WriteFunction func(config Configuration, key string, value any) error
+// WriteFunction stores value for key in place of the configuration's storage. ctx is the one given to SetWithError or
+// UnsetWithError. config is the configuration doing the write, such as a clone, so the function can read its other
+// keys. An unset passes a value for which IsKeyDeleted reports true.
+type WriteFunction func(ctx context.Context, config Configuration, key string, value any) error
 
 // AddWriteFunction registers fn to store key, the write-side twin of a default value function. SetWithError and
 // UnsetWithError call fn in place of the storage, whether or not key is persisted, and apply the value in memory only
