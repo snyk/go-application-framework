@@ -145,11 +145,6 @@ type extendedViper struct {
 	ignoredEnvVars []string
 
 	interkeyDependencies map[string][]string
-
-	// layers is replaced, never changed in place, so a clone can share it.
-	layers []layer
-	// layerMapping is the mapping of WithLayerMapping. Only Derive uses it.
-	layerMapping func(LayerStorage) (LayerStorage, error)
 }
 
 // StandardDefaultValueFunction is a default value function that returns the default value if the existing value is nil.
@@ -582,7 +577,7 @@ func readConfigFilesIntoViper(files []string, config *extendedViper) error {
 // The result copies the default value functions (shared by reference), alternative keys, key dependencies, persisted
 // keys, flag sets and supported environment variables and prefixes of base, and its automatic environment. Options in opts
 // apply first, so a registration in opts wins over the one of base for the same key. Values set on base, such as an
-// explicit MACHINE_ID, are not visible; Set what is needed. Layers are copied, or mapped with WithLayerMapping.
+// explicit MACHINE_ID, are not visible; Set what is needed.
 //
 // Persisted keys are copied, so a Set of one of them writes to the storage of the result. Without a storage, for example
 // without WithPinnedFile, Set changes memory only; CheckStorage tells why.
@@ -605,9 +600,6 @@ func Derive(base Configuration, opts ...Opts) (Configuration, error) {
 		opt(derived)
 	}
 	hasCache, cacheTTL := src.copyRegistrationsTo(derived)
-	if err := derived.inheritLayers(src.layerSnapshot()); err != nil {
-		return nil, fmt.Errorf("cannot derive configuration: %w", err)
-	}
 
 	if derived.GetAutomaticEnv() && len(ignoredEnvVarsOf(derived)) > 0 {
 		return nil, errors.New("cannot derive configuration: AutomaticEnv is incompatible with ignored environment variables")
@@ -764,7 +756,6 @@ func (ev *extendedViper) Clone() Configuration {
 	}
 	evClone.ignoredEnvVars = slices.Clone(ev.ignoredEnvVars)
 	evClone.writeFunctions = maps.Clone(ev.writeFunctions)
-	evClone.layers = ev.layers
 	evClone.loadErr = ev.loadErr
 
 	for k, v := range ev.alternativeKeys {
@@ -851,9 +842,10 @@ func (ev *extendedViper) bindEnv(key string) error {
 	return ev.viper.BindEnv(key)
 }
 
-// IsSet returns true if a value for the given key was explicitly set, or a layer for the key holds a value.
+// IsSet returns true if a value for the given key was explicitly set
 func (ev *extendedViper) IsSet(key string) bool {
 	ev.mutex.RLock()
+	defer ev.mutex.RUnlock()
 
 	//nolint:errcheck // bindenv is actually best effort and we don't care about the error
 	_ = ev.bindEnv(key)
@@ -864,14 +856,7 @@ func (ev *extendedViper) IsSet(key string) bool {
 			isSet = ev.viper.IsSet(altKey)
 		}
 	}
-	layers := ev.layersFor(key)
-	ev.mutex.RUnlock()
-
-	if isSet {
-		return true
-	}
-	_, layerName, err := ev.readLayers(key, layers, nil)
-	return err == nil && layerName != ""
+	return isSet
 }
 
 // Unset removes a key and its alternatives from configuration when stored.
@@ -959,12 +944,6 @@ func (ev *extendedViper) Get(key string) interface{} {
 
 // GetWithError returns a configuration value and the potential error returned by the DefaultValueFunction for the configuration value.
 func (ev *extendedViper) GetWithError(key string) (interface{}, error) {
-	value, _, err := ev.getWithLayer(key)
-	return value, err
-}
-
-// getWithLayer returns the value of key and the name of the layer that supplied it, "" for any other source.
-func (ev *extendedViper) getWithLayer(key string) (interface{}, string, error) {
 	var err error
 	var defaultFunc DefaultValueFunction
 	var value interface{}
@@ -974,46 +953,37 @@ func (ev *extendedViper) getWithLayer(key string) (interface{}, string, error) {
 
 	ev.mutex.Lock()
 	defaultFunc = ev.defaultValues[key]
-	layers := ev.layersFor(key)
 
 	// if enabled use cache
 	cacheEnabled, cacheDuration = ev.getCacheSettings()
 
 	if cacheEnabled {
 		localDefaultCache = ev.defaultCache
-		cached, valueIsCached := localDefaultCache.Get(key)
+		cachedValue, valueIsCached := localDefaultCache.Get(key)
 
 		// return cached value if found
-		if entry, ok := cached.(cacheEntry); valueIsCached && ok {
+		if valueIsCached {
 			ev.mutex.Unlock()
-			return entry.value, entry.layer, nil
+			return cachedValue, nil
 		}
 	}
 
 	value, err = ev.get(key)
 	ev.mutex.Unlock()
 
-	layerName := ""
-	if !hasValue(value) {
-		var layerErr error
-		value, layerName, layerErr = ev.readLayers(key, layers, value)
-		err = errors.Join(err, layerErr)
-	}
-
 	// if nothing was found in the cache, try to execute the default function
 	if defaultFunc != nil {
 		var defErr error
 		value, defErr = defaultFunc(ev, value)
 		err = errors.Join(err, defErr)
+
+		// if enabled and no error occurred, store value in cache
+		if cacheEnabled && err == nil {
+			localDefaultCache.Set(key, value, cacheDuration)
+		}
 	}
 
-	// if enabled and no error occurred, store value in cache
-	// Layer reads alone are not cached: one that finishes after a concurrent Set or cache clear would restore the older value.
-	if cacheEnabled && err == nil && defaultFunc != nil {
-		localDefaultCache.Set(key, cacheEntry{value: value, layer: layerName}, cacheDuration)
-	}
-
-	return value, layerName, err
+	return value, err
 }
 
 // GetStringWithError returns a configuration value as string.
