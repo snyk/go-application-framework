@@ -1411,14 +1411,11 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			expectedGlobs: []string{"/tmp/test/**/foo"},
 		},
 		{
-			// A rule with enough "../" climbs above baseDir once filepath.Join cleans it, so the
-			// base is no longer a prefix and buildGlob takes the fallback path. The base content
-			// is gone at that point, so the remaining glob wildcards must be preserved.
-			name:          "rule climbing above base uses fallback",
+			name:          "rule climbing above base matches nothing, as in git",
 			rule:          "../../../../../../foo",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"/foo"},
+			expectedGlobs: []string{},
 		},
 		{
 			name:          "base path with metacharacters uses native separator",
@@ -1486,7 +1483,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "foo/**",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"/tmp/test/foo/*/**"},
 		},
 		{
 			name:          "/foo/** anchored contents, not foo itself",
@@ -1507,7 +1504,7 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "src/*",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"/tmp/test/**/src/*"},
+			expectedGlobs: []string{"/tmp/test/src/*"},
 		},
 		{
 			name:          "**/foo/** floating contents, not foo itself",
@@ -1528,21 +1525,154 @@ func TestParseIgnoreRuleToGlobs(t *testing.T) {
 			rule:          "!foo/**",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"!/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"!/tmp/test/foo/*/**"},
 		},
 		{
 			name:          "foo/**/ with trailing slash matches like foo/**",
 			rule:          "foo/**/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"/tmp/test/foo/*/**"},
 		},
 		{
 			name:          "!foo/**/ with trailing slash re-includes like !foo/**",
 			rule:          "!foo/**/",
 			baseDir:       "/tmp/test",
 			invalidRules:  []string{},
-			expectedGlobs: []string{"!/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"!/tmp/test/foo/*/**"},
+		},
+		{
+			name:          "doc/frotz with an inner slash anchors to its rule file folder",
+			rule:          "doc/frotz",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/doc/frotz"},
+		},
+		{
+			name:          "a/**/b.txt with an inner slash anchors to its rule file folder",
+			rule:          "a/**/b.txt",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/a/**/b.txt"},
+		},
+		{
+			name:          "!doc/frotz with an inner slash anchors to its rule file folder",
+			rule:          "!doc/frotz",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"!/tmp/test/doc/frotz"},
+		},
+		{
+			name:          "trailing slash is dropped before the inner slash check",
+			rule:          "doc/frotz/",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/doc/frotz"},
+		},
+		{
+			name:          "rule without an inner slash floats to any depth",
+			rule:          "frotz",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/**/frotz"},
+		},
+		{
+			name:          "glob without an inner slash floats to any depth",
+			rule:          "*.log",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/**/*.log"},
+		},
+		{
+			name:          "folder-only rule without an inner slash floats to any depth",
+			rule:          "foo/",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/**/foo"},
+		},
+		{
+			name:          "rule with a dot-dot segment matches nothing, as in git",
+			rule:          "../other/x",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "rule with a dot-dot segment in the middle matches nothing, as in git",
+			rule:          "a/../b",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "negated rule with a dot-dot segment matches nothing, as in git",
+			rule:          "!../x",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{},
+		},
+		{
+			name:          "dots inside a segment are not a dot-dot segment",
+			rule:          "a..b/c",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/a..b/c"},
+		},
+		{
+			name:          "leading dot segment is dropped, so ./foo names foo in the rule folder",
+			rule:          "./foo",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/foo"},
+		},
+		{
+			name:          "dot segment in the middle is dropped",
+			rule:          "foo/./bar",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/foo/bar"},
+		},
+		{
+			name:          "anchored dot segment is dropped",
+			rule:          "/./baz",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/baz"},
+		},
+		{
+			name:          "trailing dot segment is dropped",
+			rule:          "foo/.",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/foo"},
+		},
+		{
+			name:          "rule that is only a dot keeps the glob it had before dot segments were dropped",
+			rule:          ".",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/**"},
+		},
+		{
+			name:          "dot-prefixed name is an ordinary name",
+			rule:          ".foo",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/**/.foo"},
+		},
+		{
+			name:          "dot-suffixed name is an ordinary name",
+			rule:          "foo.",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/**/foo."},
+		},
+		{
+			name:          "dot-prefixed name in a folder is an ordinary name",
+			rule:          "a/.b",
+			baseDir:       "/tmp/test",
+			invalidRules:  []string{},
+			expectedGlobs: []string{"/tmp/test/a/.b"},
 		},
 		{
 			name:          "anchored rule under relative root is rooted",
@@ -1636,7 +1766,7 @@ func TestParseIgnoreRuleToGlobs_legacyBehavior(t *testing.T) {
 			name:          "foo/** excludes contents, not foo itself",
 			rule:          "foo/**",
 			baseDir:       "/tmp/test",
-			expectedGlobs: []string{"/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"/tmp/test/foo/*/**"},
 		},
 		{
 			name:          "/foo/** anchored contents, not foo itself",
@@ -1660,7 +1790,7 @@ func TestParseIgnoreRuleToGlobs_legacyBehavior(t *testing.T) {
 			name:          "!foo/** re-includes contents via negation",
 			rule:          "!foo/**",
 			baseDir:       "/tmp/test",
-			expectedGlobs: []string{"!/tmp/test/**/foo/*/**"},
+			expectedGlobs: []string{"!/tmp/test/foo/*/**"},
 		},
 	}
 
@@ -1669,6 +1799,37 @@ func TestParseIgnoreRuleToGlobs_legacyBehavior(t *testing.T) {
 			globs := parseIgnoreRuleToGlobs(tc.rule, tc.baseDir, []string{}, false, true)
 			assert.ElementsMatch(t, tc.expectedGlobs, globs,
 				"Test Name: %s, Rule: %q, Expected: %v, Got: %v", tc.name, tc.rule, tc.expectedGlobs, globs)
+		})
+	}
+}
+
+// TestHasDotDotSegment pins which rules name a ".." segment. Git matches that name literally, and joining
+// would clean it. A backslash separates segments only when it is the path separator (Windows), so the same
+// rule is an ordinary name elsewhere.
+func TestHasDotDotSegment(t *testing.T) {
+	testCases := []struct {
+		name               string
+		rule               string
+		backslashSeparates bool
+		expected           bool
+	}{
+		{name: "empty rule has no dot-dot segment", rule: "", expected: false},
+		{name: "dot-dot after a slash", rule: "../x", expected: true},
+		{name: "dot-dot in the middle", rule: "a/../b", expected: true},
+		{name: "dots inside a segment are not a dot-dot segment", rule: "a..b/c", expected: false},
+		{name: "dot-prefixed segment is not a dot-dot segment", rule: "a/.b", expected: false},
+		{name: "dot-suffixed segment is not a dot-dot segment", rule: "foo./bar", expected: false},
+		{name: "backslash dot-dot is a plain name when backslash is an escape", rule: `/..\x`, expected: false},
+		{name: "leading dot-dot after a backslash separator", rule: `/..\x`, backslashSeparates: true, expected: true},
+		{name: "dot-dot segments after backslash separators", rule: `foo/..\..\x`, backslashSeparates: true, expected: true},
+		{name: "dots inside a segment after a backslash separator", rule: `a..b\c`, backslashSeparates: true, expected: false},
+		{name: "drive prefix before a backslash dot-dot", rule: `C:\..\x`, backslashSeparates: true, expected: true},
+		{name: "UNC prefix before a slash dot-dot", rule: `//server/C$/../x`, backslashSeparates: true, expected: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, hasDotDotSegment(tc.rule, tc.backslashSeparates), "Rule: %q, backslashSeparates: %v", tc.rule, tc.backslashSeparates)
 		})
 	}
 }
@@ -1720,8 +1881,65 @@ func TestExactRuleGlobs_legacyEscapesAfterJoin(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			globs := exactRuleGlobs(windowsStyleJoin, "", tc.baseDir, tc.rule, identityEscape)
+			globs := exactRuleGlobs(windowsStyleJoin, "", tc.baseDir, tc.rule, identityEscape, true)
 			assert.Equal(t, []string{tc.expected}, globs, "Rule: %q, BaseDir: %q", tc.rule, tc.baseDir)
+		})
+	}
+}
+
+// exactRuleGlobsForSeparator runs exactRuleGlobs with the pairing its call site uses: the legacy join for a
+// backslash that separates, and the metacharacter fix (path join, escape) where a backslash is an escape.
+func exactRuleGlobsForSeparator(backslashSeparates bool, baseDir, rule string) []string {
+	if backslashSeparates {
+		return exactRuleGlobs(windowsStyleJoin, "", baseDir, rule, identityEscape, true)
+	}
+	return exactRuleGlobs(joinGlob, "", baseDir, rule, escapeIgnoreRuleMetaChars, false)
+}
+
+// TestExactRuleGlobs_backslashSeparatesDotDot pins that only a separating backslash splits a ".." segment.
+// Both settings run on every OS because the flag is passed explicitly.
+func TestExactRuleGlobs_backslashSeparatesDotDot(t *testing.T) {
+	testCases := []struct {
+		name               string
+		rule               string
+		backslashSeparates bool
+		expected           []string
+	}{
+		{name: "anchored dot-dot after a separating backslash matches nothing", rule: `/..\x`, backslashSeparates: true, expected: nil},
+		{name: "dot-dot segments after separating backslashes match nothing", rule: `foo/..\..\x`, backslashSeparates: true, expected: nil},
+		{name: "anchored dot-dot after an escape backslash is kept", rule: `/..\x`, backslashSeparates: false, expected: []string{`/tmp/test/..\x`}},
+		{name: "dot-dot segments after escape backslashes are kept", rule: `foo/..\..\x`, backslashSeparates: false, expected: []string{`/tmp/test/foo/..\..\x`}},
+		{name: "dot-dot segment with slashes still matches nothing", rule: `../x`, backslashSeparates: false, expected: nil},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			globs := exactRuleGlobsForSeparator(tc.backslashSeparates, "/tmp/test", tc.rule)
+			assert.Equal(t, tc.expected, globs, "Rule: %q, backslashSeparates: %v", tc.rule, tc.backslashSeparates)
+		})
+	}
+}
+
+// TestParseIgnoreRuleToGlobs_backslashRuleByPath checks the separator flag at each call site. Only the legacy
+// join splits on a backslash, and only where filepath.Separator is a backslash (Windows).
+func TestParseIgnoreRuleToGlobs_backslashRuleByPath(t *testing.T) {
+	legacy := []string{`/tmp/test/..\x`}
+	if runtime.GOOS == "windows" {
+		legacy = nil
+	}
+	testCases := []struct {
+		name                   string
+		enableMetacharacterFix bool
+		expectedGlobs          []string
+	}{
+		{name: "legacy join keeps the backslash as an ordinary name off Windows", enableMetacharacterFix: false, expectedGlobs: legacy},
+		{name: "metacharacter fix keeps the backslash as an escape", enableMetacharacterFix: true, expectedGlobs: []string{`/tmp/test/..\x`}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			globs := parseIgnoreRuleToGlobs(`/..\x`, "/tmp/test", []string{}, tc.enableMetacharacterFix, true)
+			assert.ElementsMatch(t, tc.expectedGlobs, globs, "enableMetacharacterFix: %v", tc.enableMetacharacterFix)
 		})
 	}
 }
