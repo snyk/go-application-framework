@@ -509,3 +509,24 @@ func Test_Sandbox_SetConfigurationThroughEngineOfInvocationPanicsOutOfRoot(t *te
 		})
 	}
 }
+
+func Test_Sandbox_ExtensionModeRootNetworkStackSeesConfigurationWrittenThroughEngine(t *testing.T) {
+	for _, kind := range rootKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			env := newReplicaEnv(t, kind)
+			var seen string
+			env.register("root", func(ictx InvocationContext, _ []Data) ([]Data, error) {
+				engineConfig := ictx.GetEngine().GetConfiguration()
+				engineConfig.Set(executionModeKey, executionModeExtension)
+				engineConfig.Set(probeConfigKey, "written-by-root")
+				seen = ictx.GetEngine().GetNetworkAccess().GetConfiguration().GetString(probeConfigKey)
+				return nil, nil
+			})
+
+			_, err := kind.invoke(env, "root")
+
+			require.NoError(t, err)
+			assert.Equal(t, "written-by-root", seen)
+		})
+	}
+}

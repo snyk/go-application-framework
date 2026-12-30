@@ -44,6 +44,11 @@ type engineWrapper struct {
 	treeProfile *engineWrapper
 }
 
+const (
+	executionModeKey       = "execution-mode"
+	executionModeExtension = "extension"
+)
+
 var _ Engine = (*engineWrapper)(nil)
 
 func (e *engineWrapper) Init() error {
@@ -129,10 +134,15 @@ func (e *engineWrapper) GetNetworkAccess() networking.NetworkAccess {
 	if e.networkAccess != nil {
 		return e.networkAccess
 	}
-	if e.invocationBase != nil {
-		return e.invocationBase
+	if e.invocationBase == nil {
+		return e.WrappedEngine.GetNetworkAccess()
 	}
-	return e.WrappedEngine.GetNetworkAccess()
+	config := e.GetConfiguration()
+	isExtensionMode := config.GetString(executionModeKey) == executionModeExtension
+	if isExtensionMode {
+		e.invocationBase.SetConfiguration(config)
+	}
+	return e.invocationBase
 }
 
 func (e *engineWrapper) GetConfiguration() configuration.Configuration {
