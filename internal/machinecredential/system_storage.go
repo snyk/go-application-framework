@@ -14,7 +14,7 @@ import (
 	"github.com/snyk/go-application-framework/internal/fileperms"
 )
 
-// Enrollment writes the system scope file under SystemEnrollBaseDir and checks it with SystemEnrollTrust. Tests
+// The system scope file is read and written under SystemEnrollBaseDir and checked with SystemEnrollTrust. Tests
 // replace both so they run unprivileged against a temporary directory.
 var (
 	SystemEnrollBaseDir = SystemBaseDir

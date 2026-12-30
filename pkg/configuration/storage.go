@@ -40,7 +40,7 @@ type BoundStorage interface {
 	// Bind returns a copy of the storage for config. inner replaces the file storage of the copy. A nil inner keeps it.
 	// It must not call config: the configuration holds its lock while it binds.
 	Bind(config Configuration, inner Storage) Storage
-	// Inner returns the file storage of the configuration.
+	// Inner returns the file storage of the configuration, nil for a configuration without one.
 	Inner() Storage
 }
 

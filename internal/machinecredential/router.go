@@ -39,6 +39,8 @@ var (
 // set to ScopeSystem, while SystemScopeEnabled is true, to the system scope file of its profile under
 // SystemEnrollBaseDir, and only while Lock holds that file's lock. Every other write goes to the configuration's own
 // file storage. Without a file storage, Lock and Refresh do nothing for it and Set returns configuration.ErrNoStorage.
+// Storage.Set cannot tell callers apart, so a plain Set of the machine credential that runs while another call on the
+// same configuration holds the lock reaches the system scope file.
 type Router struct {
 	config configuration.Configuration
 	inner  configuration.Storage
@@ -141,23 +143,11 @@ func (r *Router) Refresh(config configuration.Configuration, key string) error {
 // naming the file. A credential that cannot be used, or has no origin, is returned with its error, so that its key can
 // still be redacted.
 func (r *Router) SystemValue(config configuration.Configuration) (any, error) {
-	baseDir, err := SystemEnrollBaseDir()
-	if err == nil {
-		_, err = SystemFilePath(baseDir, "")
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errUnusableBaseDir, err)
-	}
-	profileName, err := ProfileName(config)
+	path, baseDir, trust, err := systemTarget(config)
 	if err != nil {
 		return nil, err
 	}
-	path, err := SystemFilePath(baseDir, profileName)
-	if err != nil {
-		return nil, err
-	}
-	trust := newSystemTrust(SystemEnrollTrust...)
-	if err = checkTrustedFile(path, filepath.Clean(baseDir), trust.ownerUID, trust.trustRoot); err != nil {
+	if err = checkTrustedFile(path, baseDir, trust.ownerUID, trust.trustRoot); err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errSystemScopeUnsupported) {
 			return nil, nil //nolint:nilnil // no file is no value
 		}
@@ -194,19 +184,10 @@ func (r *Router) isSystemWrite() bool {
 // lockSystemFile checks that the system scope file of the bound configuration can be written under the rules it is read
 // under, creates its missing directories and locks it.
 func (r *Router) lockSystemFile(ctx context.Context, retryDelay time.Duration) (*systemFile, error) {
-	trust := newSystemTrust(SystemEnrollTrust...)
-	if err := checkSystemWritePlatform(trust.ownerUID); err != nil {
-		return nil, err
+	path, baseDir, trust, err := systemTarget(r.config)
+	if platformErr := checkSystemWritePlatform(trust.ownerUID); platformErr != nil {
+		return nil, platformErr
 	}
-	baseDir, err := SystemEnrollBaseDir()
-	if err != nil {
-		return nil, fmt.Errorf("the system credential directory cannot be determined: %w", err)
-	}
-	profileName, err := ProfileName(r.config)
-	if err != nil {
-		return nil, err
-	}
-	path, err := SystemFilePath(baseDir, profileName)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +196,6 @@ func (r *Router) lockSystemFile(ctx context.Context, retryDelay time.Duration) (
 		return nil, err
 	}
 
-	baseDir = filepath.Clean(baseDir)
 	dirs := []string{baseDir}
 	if targetDir := filepath.Dir(path); targetDir != baseDir {
 		dirs = append(dirs, targetDir)
@@ -239,6 +219,28 @@ func (r *Router) lockSystemFile(ctx context.Context, retryDelay time.Duration) (
 		return nil, fmt.Errorf("system configuration file cannot be used: %w", err)
 	}
 	return file, nil
+}
+
+// systemTarget returns the system scope file of the profile of config, the cleaned base directory it sits under and the
+// trust its checks expect. The trust is returned with an error too.
+func systemTarget(config configuration.Configuration) (path, baseDir string, trust systemTrust, err error) {
+	trust = newSystemTrust(SystemEnrollTrust...)
+	baseDir, err = SystemEnrollBaseDir()
+	if err == nil {
+		_, err = SystemFilePath(baseDir, "")
+	}
+	if err != nil {
+		return "", "", trust, fmt.Errorf("%w: %w", errUnusableBaseDir, err)
+	}
+	profileName, err := ProfileName(config)
+	if err != nil {
+		return "", "", trust, err
+	}
+	path, err = SystemFilePath(baseDir, profileName)
+	if err != nil {
+		return "", "", trust, err
+	}
+	return path, filepath.Clean(baseDir), trust, nil
 }
 
 func lockError(err error) error {
