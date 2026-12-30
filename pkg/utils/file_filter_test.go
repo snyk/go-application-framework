@@ -2715,3 +2715,43 @@ func TestFileFilter_Metrics(t *testing.T) {
 		assert.NotContains(t, metacharFix.ints, metricRulesBuildDurationMs)
 	})
 }
+
+// A glob ending in "/" names a folder, and keeps matching the files below it with git semantics on too.
+// The expected kept files are the ones the flag-off matcher keeps for each glob.
+func TestGetFilteredFiles_FolderOnlyGlobsKeepTheSameFilesWithGitSemantics(t *testing.T) {
+	root := t.TempDir()
+	for _, p := range []string{"foo", "a/foo/c.js", "dist/b.js", "sub/dist/x.js", "keep.js", "node_modules/a.js", "sub/node_modules/b.js"} {
+		createFileInPath(t, filepath.Join(root, p), []byte("x"))
+	}
+	rootGlob := filepath.ToSlash(root)
+	for _, test := range []struct {
+		glob string
+		kept []string
+	}{
+		{glob: rootGlob + "/**/dist/", kept: []string{"a/foo/c.js", "foo", "keep.js", "node_modules/a.js", "sub/node_modules/b.js"}},
+		{glob: "dist/", kept: []string{"a/foo/c.js", "foo", "keep.js", "node_modules/a.js", "sub/node_modules/b.js"}},
+		{glob: "node_modules/", kept: []string{"a/foo/c.js", "dist/b.js", "foo", "keep.js", "sub/dist/x.js"}},
+		{glob: rootGlob + "/**/foo/", kept: []string{"dist/b.js", "foo", "keep.js", "node_modules/a.js", "sub/dist/x.js", "sub/node_modules/b.js"}},
+	} {
+		for _, metacharFix := range []bool{false, true} {
+			for _, gitSemantics := range []bool{false, true} {
+				name := fmt.Sprintf("glob=%s metachar=%v git=%v", strings.ReplaceAll(test.glob, rootGlob, "<root>"), metacharFix, gitSemantics)
+				t.Run(name, func(t *testing.T) {
+					logger := log.Logger
+					ff := NewFileFilter(root, &logger, WithConfig(newTestConfig(map[string]bool{
+						FF_FILE_FILTER_METACHARACTER_FIX: metacharFix,
+						FF_FILE_FILTER_GIT_SEMANTICS:     gitSemantics,
+					})))
+					var kept []string
+					for f := range ff.GetFilteredFiles(ff.GetAllFiles(), []string{test.glob}) {
+						rel, err := filepath.Rel(root, f)
+						require.NoError(t, err)
+						kept = append(kept, filepath.ToSlash(rel))
+					}
+					slices.Sort(kept)
+					assert.Equal(t, test.kept, kept)
+				})
+			}
+		}
+	}
+}

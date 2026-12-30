@@ -80,3 +80,14 @@ func globRegexp(glob string) (expr string, negated bool) {
 	}
 	return "^(|.*/)" + expr, negated
 }
+
+// exactExpr returns the expression of an exact glob: the tail that lets the glob match below the path is
+// replaced by the end of the path. An expression without such a tail is returned unchanged.
+func exactExpr(expr string) string {
+	for _, tail := range []string{"(|/.*)$", "(|.*)$"} {
+		if head, ok := strings.CutSuffix(expr, tail); ok {
+			return head + "$"
+		}
+	}
+	return expr
+}
