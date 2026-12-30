@@ -22,7 +22,7 @@ type contextValue struct{ key, value any }
 var _ InvokeSetup = (*invokeSetup)(nil)
 
 func newInvokeSetup(id Identifier, config configuration.Configuration, base networking.NetworkAccess) *invokeSetup {
-	return &invokeSetup{workflowID: id, config: config, networkAccess: guardNetworkAccess(base)}
+	return &invokeSetup{workflowID: id, config: config, networkAccess: guardNetworkAccess(newConfigBoundNetworkAccess(base, config))}
 }
 
 func (s *invokeSetup) GetWorkflowIdentifier() Identifier {

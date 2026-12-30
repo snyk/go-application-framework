@@ -1,6 +1,9 @@
 package workflow
 
 import (
+	"net/http"
+
+	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/networking"
 )
@@ -25,4 +28,45 @@ func CreateNetworkAccess(base networking.NetworkAccess, config configuration.Con
 	networkAccess := base.Clone()
 	networkAccess.SetConfiguration(config)
 	return networkAccess
+}
+
+type configBoundNetworkAccess struct {
+	networking.NetworkAccess
+	config configuration.Configuration
+}
+
+func newConfigBoundNetworkAccess(base networking.NetworkAccess, config configuration.Configuration) networking.NetworkAccess {
+	return &configBoundNetworkAccess{NetworkAccess: base, config: config}
+}
+
+func (v *configBoundNetworkAccess) bound() networking.NetworkAccess {
+	return CreateNetworkAccess(v.NetworkAccess, v.config)
+}
+
+func (v *configBoundNetworkAccess) GetConfiguration() configuration.Configuration {
+	return v.config
+}
+
+func (v *configBoundNetworkAccess) GetHttpClient() *http.Client {
+	return v.bound().GetHttpClient()
+}
+
+func (v *configBoundNetworkAccess) GetUnauthorizedHttpClient() *http.Client {
+	return v.bound().GetUnauthorizedHttpClient()
+}
+
+func (v *configBoundNetworkAccess) GetRoundTripper() http.RoundTripper {
+	return v.bound().GetRoundTripper()
+}
+
+func (v *configBoundNetworkAccess) AddHeaders(request *http.Request) error {
+	return v.bound().AddHeaders(request)
+}
+
+func (v *configBoundNetworkAccess) GetAuthenticator() auth.Authenticator {
+	return v.bound().GetAuthenticator()
+}
+
+func (v *configBoundNetworkAccess) Clone() networking.NetworkAccess {
+	return v.bound()
 }

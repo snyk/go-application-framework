@@ -145,7 +145,7 @@ func Test_NetworkAccessGuard_ForwardsOtherMethodsToBase(t *testing.T) {
 	assert.Equal(t, int32(1), middlewareRuns.Load(), "the middleware reaches the base")
 	assert.Same(t, &logger, base.GetLogger(), "the logger reaches the base")
 
-	assert.Same(t, base.GetConfiguration(), guard.GetConfiguration(), "the configuration is the base configuration")
+	assert.Same(t, setup.GetConfiguration(), guard.GetConfiguration(), "the configuration is the setup configuration")
 	assert.NotNil(t, guard.GetAuthenticator(), "the authenticator comes from the base")
 	assert.NotNil(t, guard.GetRoundTripper())
 	assert.NotNil(t, guard.GetHttpClient())

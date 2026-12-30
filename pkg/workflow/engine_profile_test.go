@@ -134,7 +134,7 @@ func newProfileEnvWithBase(t *testing.T, dir string, base configuration.Configur
 	})
 	env.register("bound", func(ictx InvocationContext, _ []Data) ([]Data, error) {
 		state := "detached"
-		if ictx.GetEngine().GetNetworkAccess().GetConfiguration() == ictx.GetConfiguration() {
+		if ictx.GetEngine().GetNetworkAccess().GetConfiguration() == ictx.GetEngine().GetConfiguration() {
 			state = "bound"
 		}
 		return []Data{NewData(NewTypeIdentifier(NewWorkflowIdentifier("bound"), "observed"), "text/plain", state)}, nil
@@ -270,9 +270,9 @@ func assertFailedInvocation(t *testing.T, env *profileEnv, output []Data, err er
 	assert.NotSame(t, env.engine.GetNetworkAccess(), env.hookState.access, "the hook must not get the network access of the engine")
 }
 
-// Test_Engine_Profile_NetworkAccessIsBoundToTheInvocationConfiguration checks that the network access an invocation reaches
-// through its engine is bound to the configuration of the invocation, for the default profile and for a selected one.
-func Test_Engine_Profile_NetworkAccessIsBoundToTheInvocationConfiguration(t *testing.T) {
+// Test_Engine_Profile_NetworkAccessIsBoundToTheEngineConfiguration checks that the network access an invocation reaches
+// through its engine is bound to the configuration that engine reports, for the default profile and for a selected one.
+func Test_Engine_Profile_NetworkAccessIsBoundToTheEngineConfiguration(t *testing.T) {
 	env := newProfileEnv(t)
 	env.writeProfile("machine", "machine-value")
 
@@ -879,7 +879,7 @@ func Test_Engine_ProfileIgnoredEnvVarsAreDroppedWhenTheRegistryIsRebuilt(t *test
 
 // Test_Engine_Profile_NetworkStackAndAccessorsAgreeForDefaultAndNamedRoots checks that the default profile and a named
 // profile give the same network stack to a root and to a workflow it invokes, and that the engine accessor of each reports
-// the configuration of its own profile, with a network access bound to the configuration of the invocation.
+// the configuration of its own profile, with a network access bound to that configuration.
 func Test_Engine_Profile_NetworkStackAndAccessorsAgreeForDefaultAndNamedRoots(t *testing.T) {
 	env := newProfileEnv(t)
 	env.writeProfile("machine", "machine-value")
@@ -892,7 +892,7 @@ func Test_Engine_Profile_NetworkStackAndAccessorsAgreeForDefaultAndNamedRoots(t 
 	var tree string
 	record := func(ictx InvocationContext, name string, isRoot bool) {
 		if isRoot {
-			assert.Same(t, ictx.GetConfiguration(), ictx.GetEngine().GetNetworkAccess().GetConfiguration())
+			assert.Same(t, ictx.GetEngine().GetConfiguration(), ictx.GetEngine().GetNetworkAccess().GetConfiguration())
 		}
 		assert.Equal(t, tree, ictx.GetEngine().GetNetworkAccess().GetConfiguration().GetString(profileTestKey), name)
 		seen[name] = ictx.GetEngine().GetConfiguration().GetString(profileTestKey)

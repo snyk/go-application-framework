@@ -432,8 +432,8 @@ func (e *EngineImpl) Invoke(
 	// runWorkflow's applyInvocationDefaults is then a no-op for roots.
 	if !options.nested {
 		e.mu.Lock()
+		options.invocationBase = e.rootNetworkBase(&options)
 		e.applyInvocationDefaults(&options)
-		options.invocationBase = CreateNetworkAccess(e.networkAccess, options.config)
 		e.mu.Unlock()
 	}
 
@@ -534,6 +534,16 @@ func (e *EngineImpl) applyInvocationDefaults(options *engineRuntimeConfig) {
 		return
 	}
 	options.config = e.config.Clone()
+}
+
+func (e *EngineImpl) rootNetworkBase(options *engineRuntimeConfig) networking.NetworkAccess {
+	if options.config != nil {
+		return CreateNetworkAccess(e.networkAccess, options.config)
+	}
+	if options.invocationProfile != nil {
+		return CreateNetworkAccess(e.networkAccess, options.invocationProfile.config)
+	}
+	return CreateNetworkAccess(e.networkAccess, e.config)
 }
 
 // invocationAnalytics returns the analytics of an invocation, with the instrumentation collector of the caller if it
@@ -643,7 +653,7 @@ func (e *EngineImpl) firePostInvokeHooks(
 	defer cancel()
 
 	// Nested invocations made through hookEngine must be bound by the same timeout.
-	hookEngine := e.hookEngine(options, func() context.Context { return boundedHookCtx }, guardNetworkAccess(options.invocationBase))
+	hookEngine := e.hookEngine(options, func() context.Context { return boundedHookCtx }, guardNetworkAccess(newConfigBoundNetworkAccess(options.invocationBase, options.config)))
 
 	var wg sync.WaitGroup
 	var completedCount atomic.Int32
