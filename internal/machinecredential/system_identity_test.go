@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -33,10 +32,9 @@ func validKeyPEM(t *testing.T) string {
 
 func systemConfigWith(t *testing.T, value string) configuration.Configuration {
 	t.Helper()
-	baseDir := t.TempDir()
+	baseDir := newSystemBaseDir(t)
 	writeSystemFile(t, baseDir, "", value)
-	var reads atomic.Int32
-	return newSystemScopeConfig(t, baseDir, &reads)
+	return newSystemScopeConfig(t)
 }
 
 func TestLoadIdentity_ACredentialFromTheSystemFileIsBound(t *testing.T) {
@@ -87,13 +85,12 @@ func TestLoadIdentity_ABrokenSystemCredentialNamesTheFileWithoutItsContent(t *te
 
 func systemConfigWithFile(t *testing.T, content string) configuration.Configuration {
 	t.Helper()
-	baseDir := t.TempDir()
+	baseDir := newSystemBaseDir(t)
 	path, err := SystemFilePath(baseDir, "")
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
-	var reads atomic.Int32
-	return newSystemScopeConfig(t, baseDir, &reads)
+	return newSystemScopeConfig(t)
 }
 
 func TestLoad_GivenAnUnusableSystemScopeFile_WhenLoaded_ThenItReturnsAnErrorNamingTheFileWithoutItsContent(t *testing.T) {

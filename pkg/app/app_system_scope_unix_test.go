@@ -84,8 +84,8 @@ func (s systemScope) start(t *testing.T, before func(configuration.Configuration
 	if before != nil {
 		before(config)
 	}
+	s.writable(t)
 	engine := CreateAppEngineWithOptions(WithConfiguration(config))
-	machinecredential.RegisterSystemCredential(engine.GetConfiguration(), s.baseDir, nil, s.trust()...)
 	require.NoError(t, engine.Init())
 	return engine
 }

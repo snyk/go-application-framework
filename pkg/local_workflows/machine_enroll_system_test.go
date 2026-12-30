@@ -183,7 +183,7 @@ func Test_machineEnroll_systemScopeClearsEngineCache(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows system-scope enrollment fails closed until Windows ACL support lands")
 	}
-	systemDir := useTempSystemBaseDir(t)
+	useTempSystemBaseDir(t)
 	env := newEnrollEnv(t)
 	env.config = openFileBackedConfig(configuration.WithCachingEnabled(time.Hour))
 	env.config.Set(configuration.API_URL, env.server.URL)
@@ -191,13 +191,7 @@ func Test_machineEnroll_systemScopeClearsEngineCache(t *testing.T) {
 	enableSystemScope(env)
 	env.config.SetStorage(machinecredential.NewRouter(env.config.GetStorage()))
 	nop := zerolog.Nop()
-	machinecredential.RegisterSystemCredential(
-		env.config,
-		systemDir,
-		&nop,
-		machinecredential.WithTrustedOwner(uint32(os.Geteuid())), //nolint:gosec // uid fits in uint32
-		machinecredential.WithTrustRoot(filepath.Dir(systemDir)),
-	)
+	machinecredential.RegisterSystemCredential(env.config, &nop)
 	env.engine = workflow.NewWorkFlowEngine(env.config)
 	require.NoError(t, InitMachineEnrollWorkflow(env.engine))
 	require.NoError(t, env.engine.Init())
@@ -405,7 +399,7 @@ func Test_machineEnroll_logsOnlyTheReplacementOfACredentialOfTheSameScope(t *tes
 	env := newEnrollEnv(t)
 	enableSystemScope(env)
 	nop := zerolog.Nop()
-	machinecredential.RegisterSystemCredential(env.config, systemDir, &nop, machinecredential.SystemEnrollTrust...)
+	machinecredential.RegisterSystemCredential(env.config, &nop)
 	var logs bytes.Buffer
 	logger := zerolog.New(&logs).Level(zerolog.DebugLevel)
 	env.engine.SetLogger(&logger)
@@ -509,7 +503,7 @@ func Test_machineEnroll_GivenACachedSystemScopeCredential_WhenEnrollingInUserSco
 	enableSystemScope(env)
 	configuration.WithCachingEnabled(time.Hour)(env.config)
 	nop := zerolog.Nop()
-	machinecredential.RegisterSystemCredential(env.config, systemDir, &nop, machinecredential.SystemEnrollTrust...)
+	machinecredential.RegisterSystemCredential(env.config, &nop)
 	require.NoError(t, env.enroll(map[string]string{
 		flagDeviceToken: env.server.IssueDeviceToken(env.server.RegisterMachine("SERIAL-SYS")),
 		flagScope:       scopeSystem,

@@ -1,10 +1,13 @@
 package machinecredential
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -26,7 +29,11 @@ const (
 	ScopeSystem = "system"
 )
 
-var errSystemWriteUnlocked = errors.New("the system scope credential is written only by SetWithError or UnsetWithError")
+var (
+	errSystemWriteUnlocked  = errors.New("the system scope credential is written only by SetWithError or UnsetWithError")
+	errSystemScopeNotRouted = errors.New("the system scope needs the storage of the application")
+	errUnusableBaseDir      = errors.New("the system configuration directory cannot be used")
+)
 
 // Router is the storage of a configuration. It writes the machine credential of a configuration with CONFIG_KEY_SCOPE
 // set to ScopeSystem, while SystemScopeEnabled is true, to the system scope file of its profile under
@@ -129,6 +136,57 @@ func (r *Router) Refresh(config configuration.Configuration, key string) error {
 	return r.inner.Refresh(config, key)
 }
 
+// SystemValue returns the machine credential in the system scope file of the profile of config, nil without one or
+// where the system scope is unsupported. An untrusted or unreadable file, or one that is not a JSON object, is an error
+// naming the file. A credential that cannot be used, or has no origin, is returned with its error, so that its key can
+// still be redacted.
+func (r *Router) SystemValue(config configuration.Configuration) (any, error) {
+	baseDir, err := SystemEnrollBaseDir()
+	if err == nil {
+		_, err = SystemFilePath(baseDir, "")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errUnusableBaseDir, err)
+	}
+	profileName, err := ProfileName(config)
+	if err != nil {
+		return nil, err
+	}
+	path, err := SystemFilePath(baseDir, profileName)
+	if err != nil {
+		return nil, err
+	}
+	trust := newSystemTrust(SystemEnrollTrust...)
+	if err = checkTrustedFile(path, filepath.Clean(baseDir), trust.ownerUID, trust.trustRoot); err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errSystemScopeUnsupported) {
+			return nil, nil //nolint:nilnil // no file is no value
+		}
+		// the directory checks run first, so an untrusted directory without the file must not fail every request
+		if _, statErr := os.Lstat(path); errors.Is(statErr, fs.ErrNotExist) {
+			return nil, nil //nolint:nilnil // no file is no value
+		}
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	raw, err := r.system.get(defaultSystemFileKey(path)).Get(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	var value string
+	switch raw := raw.(type) {
+	case nil:
+		return nil, nil //nolint:nilnil // no key is no value
+	case string:
+		value = raw
+	default:
+		encoded, _ := json.Marshal(raw) //nolint:errcheck // a decoded JSON value always encodes
+		value = string(encoded)
+	}
+	if _, err = decode(value, true); err != nil {
+		return value, fmt.Errorf("reading %s: %w", path, err)
+	}
+	return value, nil
+}
+
 func (r *Router) isSystemWrite() bool {
 	return r.config != nil && isSystemWrite(r.config)
 }
@@ -136,7 +194,7 @@ func (r *Router) isSystemWrite() bool {
 // lockSystemFile checks that the system scope file of the bound configuration can be written under the rules it is read
 // under, creates its missing directories and locks it.
 func (r *Router) lockSystemFile(ctx context.Context, retryDelay time.Duration) (*systemFile, error) {
-	trust := newSystemReader(nil, SystemEnrollTrust...)
+	trust := newSystemTrust(SystemEnrollTrust...)
 	if err := checkSystemWritePlatform(trust.ownerUID); err != nil {
 		return nil, err
 	}
@@ -216,6 +274,26 @@ type systemFile struct {
 	path string
 }
 
+// Get returns the value of key in the file: nil for a missing or blank file or a missing key, an error for a file
+// that is not a JSON object. It neither changes the file mode nor creates the lock file.
+func (f *systemFile) Get(key string) (any, error) {
+	content, err := os.ReadFile(f.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil //nolint:nilnil // no file is no value
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(content)) == 0 {
+		return nil, nil //nolint:nilnil // a blank file is no value
+	}
+	var doc map[string]any
+	if json.Unmarshal(content, &doc) != nil || doc == nil {
+		return nil, errSystemFileNotJSON
+	}
+	return doc[key], nil
+}
+
 // systemFileKey names a system scope file and the access a write gives it. A JsonStorage keeps its options for its
 // lifetime, so each access has its own; the file lock still excludes them from each other.
 type systemFileKey struct {
@@ -228,13 +306,17 @@ type systemFileKey struct {
 // and the effective group.
 func systemFileKeyOf(path, group string) (systemFileKey, error) {
 	if group == "" {
-		return systemFileKey{path: path, mode: fileperms.FILEPERM_644, group: defaultSystemFileGroup()}, nil
+		return defaultSystemFileKey(path), nil
 	}
 	gid, err := lookupGroupID(group)
 	if err != nil {
 		return systemFileKey{}, err
 	}
 	return systemFileKey{path: path, mode: fileperms.FILEPERM_640, group: gid}, nil
+}
+
+func defaultSystemFileKey(path string) systemFileKey {
+	return systemFileKey{path: path, mode: fileperms.FILEPERM_644, group: defaultSystemFileGroup()}
 }
 
 // systemFiles is shared by every copy of a router, so that the copies serialize on one in-process lock per file.
@@ -305,23 +387,16 @@ func ReplacedIdentity(config configuration.Configuration) (Identity, error) {
 	if !isSystemWrite(config) {
 		return LoadIdentity(withoutSystemCredential(config))
 	}
-	baseDir, err := SystemEnrollBaseDir()
+	router, routed := config.GetStorage().(*Router)
+	if !routed {
+		return Identity{}, errSystemScopeNotRouted
+	}
+	value, err := router.SystemValue(config)
 	if err != nil {
 		return Identity{}, err
 	}
-	profileName, err := ProfileName(config)
-	if err != nil {
-		return Identity{}, err
-	}
-	path, err := SystemFilePath(baseDir, profileName)
-	if err != nil {
-		return Identity{}, err
-	}
-	value, err := readSystemCredential(newSystemReader(nil, SystemEnrollTrust...), path, baseDir)
-	if err != nil {
-		return Identity{}, err
-	}
-	credential, err := decode(value, true)
+	encoded, _ := value.(string) //nolint:errcheck // no value is not enrolled
+	credential, err := decode(encoded, true)
 	if err != nil {
 		return Identity{}, err
 	}

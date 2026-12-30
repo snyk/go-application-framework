@@ -169,7 +169,7 @@ func systemDocument(t *testing.T, value string) string {
 	return string(doc)
 }
 
-// attachSystemFile turns the system scope on and registers its reader on config as the engine does, over a file the test user owns.
+// attachSystemFile turns the system scope on and installs the system credential and the router on config as the engine does, over a file the test user owns.
 func attachSystemFile(t *testing.T, config configuration.Configuration, file *systemFile) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -184,10 +184,24 @@ func attachSystemFile(t *testing.T, config configuration.Configuration, file *sy
 		require.NoError(t, os.WriteFile(path, []byte(file.content), 0o644))
 		require.NoError(t, os.Chmod(path, 0o644))
 	}
-	machinecredential.RegisterSystemCredential(config, baseDir, nil,
-		machinecredential.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
-		machinecredential.WithTrustRoot(root))
+	useSystemBaseDir(t, baseDir, root)
+	machinecredential.RegisterSystemCredential(config, nil)
+	config.SetStorage(machinecredential.NewRouter(config.GetStorage()))
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
+}
+
+// useSystemBaseDir makes the application storage read the system scope file under baseDir, trusting the test user up to root.
+func useSystemBaseDir(t *testing.T, baseDir, root string) {
+	t.Helper()
+	prevDir, prevTrust := machinecredential.SystemEnrollBaseDir, machinecredential.SystemEnrollTrust
+	machinecredential.SystemEnrollBaseDir = func() (string, error) { return baseDir, nil }
+	machinecredential.SystemEnrollTrust = []machinecredential.SystemReaderOption{
+		machinecredential.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
+		machinecredential.WithTrustRoot(root),
+	}
+	t.Cleanup(func() {
+		machinecredential.SystemEnrollBaseDir, machinecredential.SystemEnrollTrust = prevDir, prevTrust
+	})
 }
 
 // unsignedToken returns an access token whose claims the client reads, as the fake API mints them.

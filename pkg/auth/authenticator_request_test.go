@@ -184,10 +184,18 @@ func newSystemScopeConfigWithFile(t *testing.T, content string) configuration.Co
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	require.NoError(t, os.Chmod(path, 0o644))
-	config := configuration.NewWithOpts()
-	machinecredential.RegisterSystemCredential(config, baseDir, nil,
+	prevDir, prevTrust := machinecredential.SystemEnrollBaseDir, machinecredential.SystemEnrollTrust
+	machinecredential.SystemEnrollBaseDir = func() (string, error) { return baseDir, nil }
+	machinecredential.SystemEnrollTrust = []machinecredential.SystemReaderOption{
 		machinecredential.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
-		machinecredential.WithTrustRoot(root))
+		machinecredential.WithTrustRoot(root),
+	}
+	t.Cleanup(func() {
+		machinecredential.SystemEnrollBaseDir, machinecredential.SystemEnrollTrust = prevDir, prevTrust
+	})
+	config := configuration.NewWithOpts()
+	machinecredential.RegisterSystemCredential(config, nil)
+	config.SetStorage(machinecredential.NewRouter(config.GetStorage()))
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 	return config
 }

@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -20,14 +20,34 @@ import (
 
 const systemValue = `{"client_id":"system","private_key_pem":"pem","origin":"https://api.snyk.io"}`
 
-// withPlainReads skips the trust check, so that these tests run on every platform, and counts the reads.
-func withPlainReads(reads *atomic.Int32) SystemReaderOption {
-	return func(r *systemReader) {
-		r.readFile = func(path, _ string, _ uint32, _ string) ([]byte, error) {
-			reads.Add(1)
-			return os.ReadFile(path)
-		}
+// useSystemBaseDir makes the router read the system scope file under baseDir, checked with trust.
+func useSystemBaseDir(t *testing.T, baseDir string, trust ...SystemReaderOption) {
+	t.Helper()
+	prevDir, prevTrust := SystemEnrollBaseDir, SystemEnrollTrust
+	SystemEnrollBaseDir = func() (string, error) { return baseDir, nil }
+	SystemEnrollTrust = trust
+	t.Cleanup(func() { SystemEnrollBaseDir, SystemEnrollTrust = prevDir, prevTrust })
+}
+
+// newSystemBaseDir returns a base directory below a fresh trust root owned by the test user, which the router reads.
+func newSystemBaseDir(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the system scope is off on Windows")
 	}
+	root := t.TempDir()
+	baseDir := filepath.Join(root, "snyk")
+	require.NoError(t, os.Mkdir(baseDir, 0o755))
+	useSystemBaseDir(t, baseDir, WithTrustedOwner(uint32(os.Getuid())), WithTrustRoot(root)) //nolint:gosec // a uid fits in uint32
+	return baseDir
+}
+
+// newRoutedConfig returns a configuration with the system credential and the router, as the application builds it.
+func newRoutedConfig(logger *zerolog.Logger) configuration.Configuration {
+	config := configuration.NewWithOpts()
+	RegisterSystemCredential(config, logger)
+	config.SetStorage(NewRouter(config.GetStorage()))
+	return config
 }
 
 func quoteJSON(s string) string {
@@ -43,24 +63,30 @@ func writeSystemFile(t *testing.T, baseDir, profileName, value string) {
 	require.NoError(t, os.WriteFile(path, []byte(`{"`+CONFIG_KEY_MACHINE_IDENTITY_STORAGE+`":`+quoteJSON(value)+`}`), 0o644))
 }
 
-func newSystemScopeConfig(t *testing.T, baseDir string, reads *atomic.Int32) configuration.Configuration {
+func newSystemScopeConfig(t *testing.T) configuration.Configuration {
 	t.Helper()
-	config := configuration.NewWithOpts()
-	RegisterSystemCredential(config, baseDir, nil, withPlainReads(reads))
+	config := newRoutedConfig(nil)
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 	return config
 }
 
 func TestSystemCredential_FlagOffNeverReadsTheFile(t *testing.T) {
 	baseDir := t.TempDir()
-	writeSystemFile(t, baseDir, "", systemValue)
+	useSystemBaseDir(t, baseDir)
+	require.NoError(t, os.WriteFile(filepath.Join(baseDir, systemConfigFileName), []byte("not JSON"), 0o644))
+
+	value, err := newRoutedConfig(nil).GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	require.NoError(t, err)
+	assert.Empty(t, value)
+}
+
+func TestSystemCredential_WithoutARouterNeverReadsTheFile(t *testing.T) {
+	baseDir := t.TempDir()
+	useSystemBaseDir(t, baseDir)
+	require.NoError(t, os.WriteFile(filepath.Join(baseDir, systemConfigFileName), []byte("not JSON"), 0o644))
 	config := configuration.NewWithOpts()
-	RegisterSystemCredential(config, baseDir, nil, func(r *systemReader) {
-		r.readFile = func(string, string, uint32, string) ([]byte, error) {
-			t.Fatal("the system scope file was read with the system scope off")
-			return nil, nil
-		}
-	})
+	RegisterSystemCredential(config, nil)
+	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 
 	value, err := config.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 	require.NoError(t, err)
@@ -68,14 +94,13 @@ func TestSystemCredential_FlagOffNeverReadsTheFile(t *testing.T) {
 }
 
 func TestSystemCredential_EachProfileReadsOnlyItsOwnFile(t *testing.T) {
-	baseDir := t.TempDir()
+	baseDir := newSystemBaseDir(t)
 	writeSystemFile(t, baseDir, "", systemValue)
 	writeSystemFile(t, baseDir, "work", "work-value")
-	var reads atomic.Int32
-	base := newSystemScopeConfig(t, baseDir, &reads)
+	base := newSystemScopeConfig(t)
 
 	for name, want := range map[string]string{"work": "work-value", "home": "", profile.DefaultName: systemValue} {
-		derived, err := configuration.Derive(base)
+		derived, err := configuration.Derive(base, configuration.WithPinnedFile(filepath.Join(t.TempDir(), name+".json")))
 		require.NoError(t, err)
 		profile.SetMarker(derived, name)
 		derived.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
@@ -89,14 +114,13 @@ func TestSystemCredential_EachProfileReadsOnlyItsOwnFile(t *testing.T) {
 }
 
 func TestSystemCredential_AUserValueWinsAndAnUnsetShowsTheFileAgain(t *testing.T) {
-	baseDir := t.TempDir()
+	baseDir := newSystemBaseDir(t)
 	writeSystemFile(t, baseDir, "", systemValue)
 	path, err := SystemFilePath(baseDir, "")
 	require.NoError(t, err)
 	before, err := os.ReadFile(path)
 	require.NoError(t, err)
-	var reads atomic.Int32
-	config := newSystemScopeConfig(t, baseDir, &reads)
+	config := newSystemScopeConfig(t)
 
 	config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "user-value")
 	assert.Equal(t, "user-value", config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
@@ -110,10 +134,9 @@ func TestSystemCredential_AUserValueWinsAndAnUnsetShowsTheFileAgain(t *testing.T
 }
 
 func TestSystemCredential_ConcurrentResolvesAgree(t *testing.T) {
-	baseDir := t.TempDir()
+	baseDir := newSystemBaseDir(t)
 	writeSystemFile(t, baseDir, "", systemValue)
-	var reads atomic.Int32
-	config := newSystemScopeConfig(t, baseDir, &reads)
+	config := newSystemScopeConfig(t)
 
 	var wg sync.WaitGroup
 	for range 16 {
@@ -128,13 +151,8 @@ func TestSystemCredential_ConcurrentResolvesAgree(t *testing.T) {
 func TestSystemCredential_AnUnusableBaseDirectoryIsReportedOnce(t *testing.T) {
 	logs := &bytes.Buffer{}
 	logger := zerolog.New(logs)
-	config := configuration.NewWithOpts()
-	RegisterSystemCredential(config, "", &logger, func(r *systemReader) {
-		r.readFile = func(string, string, uint32, string) ([]byte, error) {
-			t.Fatal("a file was read without a base directory")
-			return nil, nil
-		}
-	})
+	useSystemBaseDir(t, "")
+	config := newRoutedConfig(&logger)
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 
 	assert.Empty(t, config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE))

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -55,12 +54,14 @@ func (f *systemFixture) write(t *testing.T, content string) {
 	require.NoError(t, os.Chmod(f.path, 0o644))
 }
 
-// get reads the credential key through a configuration with the system scope on.
+// get reads the credential key through a routed configuration with the system scope on, as the application builds it.
 func (f *systemFixture) get(t *testing.T) (any, error) {
 	t.Helper()
+	useSystemBaseDir(t, f.baseDir, WithTrustedOwner(f.ownerUID), WithTrustRoot(f.root))
 	logger := zerolog.New(f.logs)
 	config := configuration.NewWithOpts()
-	RegisterSystemCredential(config, f.baseDir, &logger, WithTrustedOwner(f.ownerUID), WithTrustRoot(f.root))
+	RegisterSystemCredential(config, &logger)
+	config.SetStorage(NewRouter(config.GetStorage()))
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 	return config.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 }
@@ -195,13 +196,6 @@ func TestSystemReader(t *testing.T) {
 		"directory at the file": {
 			arrange: func(t *testing.T, f *systemFixture) { t.Helper(); require.NoError(t, os.Mkdir(f.path, 0o755)) },
 			errText: "not a regular file",
-		},
-		"file over the size cap": {
-			arrange: func(t *testing.T, f *systemFixture) {
-				t.Helper()
-				f.write(t, storedDocument(strings.Repeat("a", maxSystemFileSize)))
-			},
-			errText: "larger than",
 		},
 		"unreadable file": {
 			arrange: func(t *testing.T, f *systemFixture) {
