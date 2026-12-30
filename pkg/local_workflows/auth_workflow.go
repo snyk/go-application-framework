@@ -228,7 +228,7 @@ func deleteMachineCredentials(configs map[string]configuration.Configuration, na
 	}
 	for _, name := range names {
 		ctx, cancel := context.WithTimeout(context.Background(), clearCredentialTimeout)
-		err := machinecredential.Clear(ctx, configs[name])
+		err := configs[name].UnsetWithError(ctx, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 		cancel()
 		if err != nil {
 			// the machine stays active, so it keeps its token and the region the token was minted in
@@ -249,10 +249,7 @@ func deleteMachineCredentials(configs map[string]configuration.Configuration, na
 		ctx, cancel := context.WithTimeout(context.Background(), clearCredentialTimeout)
 		err := c.UnsetWithError(ctx, auth.CONFIG_KEY_MACHINE_TOKEN)
 		cancel()
-		switch {
-		case errors.Is(err, configuration.ErrNoStorage):
-			c.Unset(auth.CONFIG_KEY_MACHINE_TOKEN)
-		case err != nil:
+		if err != nil {
 			failed.add(c)
 			errs = append(errs, fmt.Errorf("the login succeeded, but the machine token is still stored in the %s configuration: %w", name, err))
 		}

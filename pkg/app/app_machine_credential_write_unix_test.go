@@ -19,6 +19,7 @@ import (
 	"github.com/snyk/go-application-framework/internal/fakeapi"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
+	"github.com/snyk/go-application-framework/internal/systemscope"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
@@ -63,7 +64,7 @@ func Test_MachineCredentialWrite_GivenSystemScope_WhenSetAndUnsetWithError_ThenO
 	writer.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 	writer.Set(machinecredential.CONFIG_KEY_SCOPE, machinecredential.ScopeSystem)
 	groupName, gid := currentGroup(t)
-	writer.Set(machinecredential.CONFIG_KEY_GROUP, groupName)
+	writer.Set(systemscope.CONFIG_KEY_GROUP, groupName)
 	value := machineCredentialValue(t, "system-client")
 
 	require.NoError(t, writer.SetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value))

@@ -26,6 +26,7 @@ import (
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineid"
 	"github.com/snyk/go-application-framework/internal/presenters"
+	"github.com/snyk/go-application-framework/internal/systemscope"
 	"github.com/snyk/go-application-framework/internal/utils"
 	"github.com/snyk/go-application-framework/pkg/analytics"
 	"github.com/snyk/go-application-framework/pkg/auth"
@@ -501,7 +502,7 @@ func initConfiguration(engine workflow.Engine, config configuration.Configuratio
 
 	config.AddDefaultValue(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, configuration.StandardDefaultValueFunction(false))
 	machinecredential.RegisterSystemCredential(config, logger)
-	config.SetStorage(machinecredential.NewRouter(config.GetStorage()))
+	config.SetStorage(systemscope.NewRouter(config.GetStorage(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machinecredential.IsSystemWrite))
 	if err = auth.RegisterActiveCredential(config); err != nil {
 		logger.Print("Failed to add dependency for the active credential:", err)
 	}

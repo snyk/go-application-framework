@@ -1,6 +1,6 @@
 //go:build !windows
 
-package machinecredential_test
+package systemscope_test
 
 import (
 	"context"
@@ -18,15 +18,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/systemscope"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
 )
 
-func testWriteOpts(trustRoot string) []machinecredential.SystemReaderOption {
-	return []machinecredential.SystemReaderOption{
-		machinecredential.WithTrustedOwner(uint32(os.Geteuid())), //nolint:gosec // uid fits in uint32
-		machinecredential.WithTrustRoot(trustRoot),
+func testWriteOpts(trustRoot string) []systemscope.TrustOption {
+	return []systemscope.TrustOption{
+		systemscope.WithTrustedOwner(uint32(os.Geteuid())), //nolint:gosec // uid fits in uint32
+		systemscope.WithTrustRoot(trustRoot),
 	}
 }
 
@@ -41,13 +41,13 @@ func currentUserGroup(t *testing.T) (name string, gid int) {
 	return g.Name, parsed
 }
 
-func readSystemIdentity(t *testing.T, path string) machinecredential.Identity {
+func readSystemValue(t *testing.T, path string) any {
 	t.Helper()
-	config, err := configuration.NewWithError(configuration.WithPinnedFile(path))
+	content, err := os.ReadFile(path)
 	require.NoError(t, err)
-	identity, err := machinecredential.LoadIdentity(config)
-	require.NoError(t, err)
-	return identity
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(content, &doc))
+	return doc[routedKey]
 }
 
 // useTrustedSystemDir makes system scope writes go to a directory below a fresh trust root and returns it.
@@ -59,9 +59,13 @@ func useTrustedSystemDir(t *testing.T) string {
 	return baseDir
 }
 
-func writeSystemCredential(t *testing.T, config configuration.Configuration, clientID string) error {
+func writeSystemValue(t *testing.T, config configuration.Configuration, value string) error {
 	t.Helper()
-	return config.SetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, encodedCredential(t, clientID))
+	return config.SetWithError(t.Context(), routedKey, value)
+}
+
+func checkStorage(ctx context.Context, config configuration.Configuration) error {
+	return configuration.CheckStorage(ctx, config, routedKey)
 }
 
 func fileMode(t *testing.T, path string) fs.FileMode {
@@ -77,21 +81,21 @@ func TestRouter_GivenSystemScope_WhenTheGroupChangesBetweenWrites_ThenEachWriteG
 	groupName, gid := currentUserGroup(t)
 	config := systemWriter(t)
 
-	require.NoError(t, writeSystemCredential(t, config, "system-client"))
+	require.NoError(t, writeSystemValue(t, config, "system-value"))
 	assert.Equal(t, fs.FileMode(0o644), fileMode(t, path))
 
 	for _, group := range []string{groupName, strconv.Itoa(gid)} {
 		grouped := config.Clone()
-		grouped.PersistInStorage(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-		grouped.Set(machinecredential.CONFIG_KEY_GROUP, group)
-		require.NoError(t, writeSystemCredential(t, grouped, "system-client"), group)
+		grouped.PersistInStorage(routedKey)
+		grouped.Set(systemscope.CONFIG_KEY_GROUP, group)
+		require.NoError(t, writeSystemValue(t, grouped, "system-value"), group)
 		assert.Equal(t, fs.FileMode(0o640), fileMode(t, path), group)
 	}
 
-	require.NoError(t, machinecredential.CheckStorage(t.Context(), config))
+	require.NoError(t, checkStorage(t.Context(), config))
 	assert.Equal(t, fs.FileMode(0o640), fileMode(t, path), "checking the storage does not widen the file")
 
-	require.NoError(t, writeSystemCredential(t, config, "system-client"))
+	require.NoError(t, writeSystemValue(t, config, "system-value"))
 	assert.Equal(t, fs.FileMode(0o644), fileMode(t, path))
 }
 
@@ -99,90 +103,63 @@ func TestRouter_GivenASystemScopeWriteOnAClone_WhenTheParentWrites_ThenTheUserFi
 	open := fileBackedConfig(t)
 	baseDir := useTrustedSystemDir(t)
 	parent := routed(open())
-	parent.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 	clone := parent.Clone()
-	clone.PersistInStorage(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-	clone.Set(machinecredential.CONFIG_KEY_SCOPE, machinecredential.ScopeSystem)
-	require.NoError(t, writeSystemCredential(t, clone, "system-client"))
+	clone.PersistInStorage(routedKey)
+	clone.Set(systemWriteKey, true)
+	require.NoError(t, writeSystemValue(t, clone, "system-value"))
 
-	require.NoError(t, writeSystemCredential(t, parent, "user-client"))
+	require.NoError(t, writeSystemValue(t, parent, "user-value"))
 
-	assert.Equal(t, "system-client", readSystemIdentity(t, filepath.Join(baseDir, "snyk.json")).ClientID)
-	assert.Equal(t, "user-client", machinecredential.StoredClientID(open().GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)))
+	assert.Equal(t, "system-value", readSystemValue(t, filepath.Join(baseDir, "snyk.json")))
+	assert.Equal(t, "user-value", open().GetString(routedKey))
 }
 
-func TestRouter_GivenAUserCredential_WhenASystemScopeCheckIsFollowedByWrites_ThenOnlyTheSystemFileChanges(t *testing.T) {
+func TestRouter_GivenAUserValue_WhenASystemScopeCheckIsFollowedByWrites_ThenOnlyTheSystemFileChanges(t *testing.T) {
 	open := fileBackedConfig(t)
 	baseDir := useTrustedSystemDir(t)
 	systemFile := filepath.Join(baseDir, "snyk.json")
-	require.NoError(t, writeSystemCredential(t, routed(open()), "user-client"))
+	require.NoError(t, writeSystemValue(t, routed(open()), "user-value"))
 	config := routed(open())
-	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
-	config.Set(machinecredential.CONFIG_KEY_SCOPE, machinecredential.ScopeSystem)
+	config.Set(systemWriteKey, true)
 	userFile := configuration.StorageLocation(config)
 	userContent, err := os.ReadFile(userFile)
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(userFile+".lock"))
 
-	require.NoError(t, machinecredential.CheckStorage(t.Context(), config))
+	require.NoError(t, checkStorage(t.Context(), config))
 	assert.NoFileExists(t, systemFile)
 
-	require.NoError(t, writeSystemCredential(t, config, "system-client"))
+	require.NoError(t, writeSystemValue(t, config, "system-value"))
 	config.PersistInStorage("other")
-	require.NoError(t, config.SetWithError(t.Context(), "other", "value"))
+	require.NoError(t, config.SetWithError(t.Context(), "other", "other-value"))
 
-	assert.Equal(t, "system-client", readSystemIdentity(t, systemFile).ClientID)
+	assert.Equal(t, "system-value", readSystemValue(t, systemFile))
 	rawBytes, err := os.ReadFile(systemFile)
 	require.NoError(t, err)
 	var rawMap map[string]any
 	require.NoError(t, json.Unmarshal(rawBytes, &rawMap))
 	assert.Len(t, rawMap, 1)
-	assert.Contains(t, rawMap, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	assert.Contains(t, rawMap, routedKey)
 	after, err := os.ReadFile(userFile)
 	require.NoError(t, err)
 	assert.Equal(t, string(userContent), string(after), "the user file is not written")
 	assert.NoFileExists(t, userFile+".lock", "the user file is not locked")
-	assert.Equal(t, "user-client", machinecredential.StoredClientID(open().GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)))
-}
-
-func TestRouter_GivenSystemScope_WhenTheValueCannotBeASystemCredential_ThenNothingIsWritten(t *testing.T) {
-	withoutOrigin := newCredential(t)
-	scratch := configuration.NewWithOpts()
-	require.NoError(t, machinecredential.Publish(scratch, withoutOrigin))
-	for name, tc := range map[string]struct {
-		value any
-		want  string
-	}{
-		"not a string":   {value: 42, want: "not a string"},
-		"without origin": {value: scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), want: "no origin"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			baseDir := useTrustedSystemDir(t)
-			config := systemWriter(t)
-
-			err := config.SetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, tc.value)
-
-			require.ErrorContains(t, err, tc.want)
-			assert.NoFileExists(t, filepath.Join(baseDir, "snyk.json"))
-			assert.Empty(t, config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
-		})
-	}
+	assert.Equal(t, "user-value", open().GetString(routedKey))
 }
 
 func TestRouter_GivenSystemScope_WhenWrittenConcurrently_ThenEveryWriteSucceeds(t *testing.T) {
 	open := fileBackedConfig(t)
 	baseDir := useTrustedSystemDir(t)
 	config := routed(open())
-	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
-	config.Set(machinecredential.CONFIG_KEY_SCOPE, machinecredential.ScopeSystem)
-	value := encodedCredential(t, "system-client")
+	config.Set(systemWriteKey, true)
+	value := "system-value"
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 8)
 	for range 8 {
 		wg.Go(func() {
-			errs <- config.SetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
-			config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
+			errs <- config.SetWithError(t.Context(), routedKey, value)
+			config.Set(routedKey, value)
 		})
 	}
 	wg.Wait()
@@ -191,8 +168,8 @@ func TestRouter_GivenSystemScope_WhenWrittenConcurrently_ThenEveryWriteSucceeds(
 	for err := range errs {
 		require.NoError(t, err)
 	}
-	assert.Equal(t, "system-client", readSystemIdentity(t, filepath.Join(baseDir, "snyk.json")).ClientID)
-	assert.Empty(t, open().GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
+	assert.Equal(t, "system-value", readSystemValue(t, filepath.Join(baseDir, "snyk.json")))
+	assert.Empty(t, open().GetString(routedKey))
 }
 
 func TestRouter_GivenSystemScopeWithoutTrustOptions_WhenNotRoot_ThenItRequiresRoot(t *testing.T) {
@@ -202,7 +179,7 @@ func TestRouter_GivenSystemScopeWithoutTrustOptions_WhenNotRoot_ThenItRequiresRo
 	baseDir := filepath.Join(t.TempDir(), "snyk-system")
 	useSystemEnrollDir(t, func() (string, error) { return baseDir, nil })
 
-	err := machinecredential.CheckStorage(t.Context(), systemWriter(t))
+	err := checkStorage(t.Context(), systemWriter(t))
 
 	require.ErrorContains(t, err, "root privileges")
 	assert.NoDirExists(t, baseDir)
@@ -215,7 +192,7 @@ func TestRouter_GivenSystemScope_WhenDirectoriesAreCreated_ThenTheyAreTraversabl
 	config := systemWriter(t)
 	profile.SetMarker(config, "work")
 
-	require.NoError(t, machinecredential.CheckStorage(t.Context(), config))
+	require.NoError(t, checkStorage(t.Context(), config))
 
 	for _, dir := range []string{baseDir, filepath.Join(baseDir, "snyk_profiles")} {
 		assert.Equal(t, fs.FileMode(0o755), fileMode(t, dir), dir)
@@ -265,7 +242,7 @@ func TestRouter_GivenAnUntrustedSystemTarget_WhenTheStorageIsChecked_ThenItIsRef
 			baseDir := useTrustedSystemDir(t)
 			tc.setup(t, baseDir)
 
-			err := machinecredential.CheckStorage(t.Context(), systemWriter(t))
+			err := checkStorage(t.Context(), systemWriter(t))
 
 			require.ErrorContains(t, err, tc.wantErr)
 		})
@@ -290,7 +267,7 @@ func TestRouter_GivenAnUntrustedSystemPath_WhenTheStorageIsChecked_ThenNothingIs
 		if profileName != "" {
 			profile.SetMarker(config, profileName)
 		}
-		return func() error { return machinecredential.CheckStorage(t.Context(), config) }
+		return func() error { return checkStorage(t.Context(), config) }
 	}
 
 	t.Run("given a symlinked base dir, when checking a named profile, then it is refused and nothing is created at the target", func(t *testing.T) {
@@ -335,9 +312,9 @@ func TestRouter_GivenAnUnusableGroupOrDirectory_WhenTheStorageIsChecked_ThenItFa
 		t.Run("unknown group "+badGroup, func(t *testing.T) {
 			baseDir := useTrustedSystemDir(t)
 			config := systemWriter(t)
-			config.Set(machinecredential.CONFIG_KEY_GROUP, badGroup)
+			config.Set(systemscope.CONFIG_KEY_GROUP, badGroup)
 
-			require.Error(t, machinecredential.CheckStorage(t.Context(), config))
+			require.Error(t, checkStorage(t.Context(), config))
 			assert.NoDirExists(t, baseDir, "a group that cannot be resolved creates nothing")
 		})
 	}
@@ -353,16 +330,16 @@ func TestRouter_GivenAnUnusableGroupOrDirectory_WhenTheStorageIsChecked_ThenItFa
 		config := systemWriter(t)
 		profile.SetMarker(config, "work")
 
-		require.Error(t, machinecredential.CheckStorage(t.Context(), config))
+		require.Error(t, checkStorage(t.Context(), config))
 		assert.NoDirExists(t, filepath.Join(baseDir, "snyk_profiles"))
 	})
 }
 
 func TestRouter_GivenTheSystemFileLockIsHeld_WhenTheDeadlinePasses_ThenTheDeadlineIsNotWrapped(t *testing.T) {
 	for name, write := range map[string]func(ctx context.Context, config configuration.Configuration) error{
-		"CheckStorage": machinecredential.CheckStorage,
+		"CheckStorage": checkStorage,
 		"SetWithError": func(ctx context.Context, config configuration.Configuration) error {
-			return config.SetWithError(ctx, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, encodedCredential(t, "system-client"))
+			return config.SetWithError(ctx, routedKey, "system-value")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -388,7 +365,7 @@ func TestRouter_GivenASystemFileThatIsNotJSON_WhenTheStorageIsChecked_ThenItIsRe
 	systemFile := filepath.Join(baseDir, "snyk.json")
 	require.NoError(t, os.WriteFile(systemFile, []byte(`{"half":`), 0o644))
 
-	err := machinecredential.CheckStorage(t.Context(), systemWriter(t))
+	err := checkStorage(t.Context(), systemWriter(t))
 
 	require.ErrorContains(t, err, "system configuration file cannot be used")
 	content, readErr := os.ReadFile(systemFile)
@@ -396,24 +373,50 @@ func TestRouter_GivenASystemFileThatIsNotJSON_WhenTheStorageIsChecked_ThenItIsRe
 	assert.Equal(t, `{"half":`, string(content))
 }
 
-func TestRouter_GivenAWhitespaceOnlySystemFile_WhenSetWithError_ThenTheCredentialIsSavedOverIt(t *testing.T) {
+func TestRouter_GivenAWhitespaceOnlySystemFile_WhenSetWithError_ThenTheValueIsSavedOverIt(t *testing.T) {
 	baseDir := useTrustedSystemDir(t)
 	require.NoError(t, os.MkdirAll(baseDir, 0o755))
 	systemFile := filepath.Join(baseDir, "snyk.json")
 	require.NoError(t, os.WriteFile(systemFile, []byte(" \n"), 0o644))
 
-	require.NoError(t, writeSystemCredential(t, systemWriter(t), "system-client"))
+	require.NoError(t, writeSystemValue(t, systemWriter(t), "system-value"))
 
-	assert.Equal(t, "system-client", readSystemIdentity(t, systemFile).ClientID)
+	assert.Equal(t, "system-value", readSystemValue(t, systemFile))
 }
 
-func TestReplacedIdentity_GivenSystemScope_WhenTheSystemFileCannotBeRead_ThenItReportsAnError(t *testing.T) {
-	baseDir := useTrustedSystemDir(t)
-	require.NoError(t, os.MkdirAll(baseDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(baseDir, "snyk.json"), []byte("{not json"), 0o644))
+func TestRouter_SystemValue(t *testing.T) {
+	for name, tc := range map[string]struct {
+		content string
+		want    any
+	}{
+		"missing file is nil":        {},
+		"missing key is nil":         {content: `{"other":"other-value"}`},
+		"string value is returned":   {content: `{"value":"system-value","other":"other-value"}`, want: "system-value"},
+		"JSON value is its encoding": {content: `{"value":{"a":["b",1]}}`, want: `{"a":["b",1]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSystemFixture(t)
+			if tc.content != "" {
+				f.write(t, tc.content)
+			}
 
-	_, err := machinecredential.ReplacedIdentity(systemWriter(t))
+			value, path, err := f.systemValue(t)
 
-	require.Error(t, err)
-	assert.NotErrorIs(t, err, machinecredential.ErrNotEnrolled)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, value)
+			assert.Equal(t, f.path, path)
+		})
+	}
+
+	t.Run("untrusted file is an error naming the file", func(t *testing.T) {
+		f := newSystemFixture(t)
+		f.write(t, `{"value":"system-value"}`)
+		require.NoError(t, os.Chmod(f.path, 0o664))
+
+		value, path, err := f.systemValue(t)
+
+		require.ErrorContains(t, err, f.path)
+		assert.Nil(t, value)
+		assert.Equal(t, f.path, path)
+	})
 }

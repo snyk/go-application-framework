@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/snyk/go-application-framework/internal/machinecredential"
+	"github.com/snyk/go-application-framework/internal/systemscope"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
@@ -25,15 +26,15 @@ import (
 	"github.com/snyk/go-application-framework/pkg/workflow"
 )
 
-func setTestSystemBaseDir(t *testing.T, fn func() (string, error), opts ...machinecredential.SystemReaderOption) {
+func setTestSystemBaseDir(t *testing.T, fn func() (string, error), opts ...systemscope.TrustOption) {
 	t.Helper()
-	prevDir := machinecredential.SystemEnrollBaseDir
-	prevOpts := machinecredential.SystemEnrollTrust
-	machinecredential.SystemEnrollBaseDir = fn
-	machinecredential.SystemEnrollTrust = opts
+	prevDir := systemscope.EnrollBaseDir
+	prevOpts := systemscope.EnrollTrust
+	systemscope.EnrollBaseDir = fn
+	systemscope.EnrollTrust = opts
 	t.Cleanup(func() {
-		machinecredential.SystemEnrollBaseDir = prevDir
-		machinecredential.SystemEnrollTrust = prevOpts
+		systemscope.EnrollBaseDir = prevDir
+		systemscope.EnrollTrust = prevOpts
 	})
 }
 
@@ -41,11 +42,11 @@ func useTempSystemBaseDir(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	baseDir := filepath.Join(root, "snyk-system")
-	var opts []machinecredential.SystemReaderOption
+	var opts []systemscope.TrustOption
 	if runtime.GOOS != "windows" {
-		opts = []machinecredential.SystemReaderOption{
-			machinecredential.WithTrustedOwner(uint32(os.Geteuid())), //nolint:gosec // uid fits in uint32
-			machinecredential.WithTrustRoot(root),
+		opts = []systemscope.TrustOption{
+			systemscope.WithTrustedOwner(uint32(os.Geteuid())), //nolint:gosec // uid fits in uint32
+			systemscope.WithTrustRoot(root),
 		}
 	}
 	setTestSystemBaseDir(t, func() (string, error) { return baseDir, nil }, opts...)
@@ -189,7 +190,7 @@ func Test_machineEnroll_systemScopeClearsEngineCache(t *testing.T) {
 	env.config.Set(configuration.API_URL, env.server.URL)
 	env.config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
 	enableSystemScope(env)
-	env.config.SetStorage(machinecredential.NewRouter(env.config.GetStorage()))
+	env.config.SetStorage(systemscope.NewRouter(env.config.GetStorage(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machinecredential.IsSystemWrite))
 	nop := zerolog.Nop()
 	machinecredential.RegisterSystemCredential(env.config, &nop)
 	env.engine = workflow.NewWorkFlowEngine(env.config)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
+	"github.com/snyk/go-application-framework/internal/systemscope"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
@@ -136,23 +137,23 @@ func newSystemScopeConfigWithFile(t *testing.T, content string) configuration.Co
 	root := t.TempDir()
 	require.NoError(t, os.Chmod(root, 0o755))
 	baseDir := filepath.Join(root, "snyk")
-	path, err := machinecredential.SystemFilePath(baseDir, "")
+	path, err := systemscope.FilePath(baseDir, "")
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	require.NoError(t, os.Chmod(path, 0o644))
-	prevDir, prevTrust := machinecredential.SystemEnrollBaseDir, machinecredential.SystemEnrollTrust
-	machinecredential.SystemEnrollBaseDir = func() (string, error) { return baseDir, nil }
-	machinecredential.SystemEnrollTrust = []machinecredential.SystemReaderOption{
-		machinecredential.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
-		machinecredential.WithTrustRoot(root),
+	prevDir, prevTrust := systemscope.EnrollBaseDir, systemscope.EnrollTrust
+	systemscope.EnrollBaseDir = func() (string, error) { return baseDir, nil }
+	systemscope.EnrollTrust = []systemscope.TrustOption{
+		systemscope.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
+		systemscope.WithTrustRoot(root),
 	}
 	t.Cleanup(func() {
-		machinecredential.SystemEnrollBaseDir, machinecredential.SystemEnrollTrust = prevDir, prevTrust
+		systemscope.EnrollBaseDir, systemscope.EnrollTrust = prevDir, prevTrust
 	})
 	config := configuration.NewWithOpts()
 	machinecredential.RegisterSystemCredential(config, nil)
-	config.SetStorage(machinecredential.NewRouter(config.GetStorage()))
+	config.SetStorage(systemscope.NewRouter(config.GetStorage(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machinecredential.IsSystemWrite))
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 	return config
 }

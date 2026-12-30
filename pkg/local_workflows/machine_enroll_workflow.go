@@ -18,6 +18,7 @@ import (
 	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
+	"github.com/snyk/go-application-framework/internal/systemscope"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
@@ -33,7 +34,7 @@ const (
 	flagFleetKey              = machinecredential.CONFIG_KEY_FLEET_KEY
 	flagFleetKeyFile          = "fleet-key-file"
 	flagScope                 = machinecredential.CONFIG_KEY_SCOPE
-	flagGroup                 = machinecredential.CONFIG_KEY_GROUP
+	flagGroup                 = systemscope.CONFIG_KEY_GROUP
 	scopeUser                 = machinecredential.ScopeUser
 	scopeSystem               = machinecredential.ScopeSystem
 )
@@ -129,7 +130,7 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 // for, which the next invocations on that profile start from. Without a registry that knows the profile, it is config
 // itself.
 func profileConfiguration(engine workflow.Engine, logger *zerolog.Logger, config configuration.Configuration) configuration.Configuration {
-	name, err := machinecredential.ProfileName(config)
+	name, err := systemscope.ProfileName(config, machinecredential.IsSystemWrite(config))
 	if err != nil {
 		logger.Warn().Err(err).Msg("the enrolled credential is not shown to the configuration of the profile")
 		return config
@@ -176,7 +177,7 @@ func prepareEnrollTarget(ctx context.Context, config configuration.Configuration
 	}
 
 	// a storage that a host replaced would write the system scope credential to the user's configuration file
-	if _, routed := config.GetStorage().(*machinecredential.Router); !routed {
+	if _, routed := config.GetStorage().(*systemscope.Router); !routed {
 		return enrollTarget{}, errors.New("enrolling in system scope is refused because this application cannot store a system scope credential")
 	}
 	origin, err := api.GetCanonicalApiOrigin(withoutStoredCredentials(config).GetString(configuration.API_URL))
@@ -298,10 +299,7 @@ func forgetStoredTokens(ctx context.Context, timeout time.Duration, logger *zero
 			callCtx, cancel := context.WithTimeout(ctx, timeout)
 			err := c.UnsetWithError(callCtx, key)
 			cancel()
-			switch {
-			case errors.Is(err, configuration.ErrNoStorage):
-				c.Unset(key)
-			case err != nil:
+			if err != nil {
 				failed.add(c)
 				errs = append(errs, fmt.Errorf("removing %s: %w", key, err))
 			}

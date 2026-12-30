@@ -15,6 +15,7 @@ import (
 	"github.com/snyk/go-application-framework/internal/fakeapi"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
+	"github.com/snyk/go-application-framework/internal/systemscope"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 	"github.com/snyk/go-application-framework/pkg/configuration/profile"
@@ -37,21 +38,21 @@ func newSystemScope(t *testing.T) systemScope {
 	return systemScope{root: root, baseDir: baseDir}
 }
 
-func (s systemScope) trust() []machinecredential.SystemReaderOption {
-	return []machinecredential.SystemReaderOption{
-		machinecredential.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
-		machinecredential.WithTrustRoot(s.root),
+func (s systemScope) trust() []systemscope.TrustOption {
+	return []systemscope.TrustOption{
+		systemscope.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
+		systemscope.WithTrustRoot(s.root),
 	}
 }
 
 // writable makes a system scope write go to this directory.
 func (s systemScope) writable(t *testing.T) {
 	t.Helper()
-	prevBaseDir, prevTrust := machinecredential.SystemEnrollBaseDir, machinecredential.SystemEnrollTrust
-	machinecredential.SystemEnrollBaseDir = func() (string, error) { return s.baseDir, nil }
-	machinecredential.SystemEnrollTrust = s.trust()
+	prevBaseDir, prevTrust := systemscope.EnrollBaseDir, systemscope.EnrollTrust
+	systemscope.EnrollBaseDir = func() (string, error) { return s.baseDir, nil }
+	systemscope.EnrollTrust = s.trust()
 	t.Cleanup(func() {
-		machinecredential.SystemEnrollBaseDir, machinecredential.SystemEnrollTrust = prevBaseDir, prevTrust
+		systemscope.EnrollBaseDir, systemscope.EnrollTrust = prevBaseDir, prevTrust
 	})
 }
 

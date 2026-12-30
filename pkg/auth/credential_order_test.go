@@ -19,6 +19,7 @@ import (
 	"github.com/snyk/go-application-framework/internal/fakeapi"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
+	"github.com/snyk/go-application-framework/internal/systemscope"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
@@ -186,21 +187,21 @@ func attachSystemFile(t *testing.T, config configuration.Configuration, file *sy
 	}
 	useSystemBaseDir(t, baseDir, root)
 	machinecredential.RegisterSystemCredential(config, nil)
-	config.SetStorage(machinecredential.NewRouter(config.GetStorage()))
+	config.SetStorage(systemscope.NewRouter(config.GetStorage(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machinecredential.IsSystemWrite))
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
 }
 
 // useSystemBaseDir makes the application storage read the system scope file under baseDir, trusting the test user up to root.
 func useSystemBaseDir(t *testing.T, baseDir, root string) {
 	t.Helper()
-	prevDir, prevTrust := machinecredential.SystemEnrollBaseDir, machinecredential.SystemEnrollTrust
-	machinecredential.SystemEnrollBaseDir = func() (string, error) { return baseDir, nil }
-	machinecredential.SystemEnrollTrust = []machinecredential.SystemReaderOption{
-		machinecredential.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
-		machinecredential.WithTrustRoot(root),
+	prevDir, prevTrust := systemscope.EnrollBaseDir, systemscope.EnrollTrust
+	systemscope.EnrollBaseDir = func() (string, error) { return baseDir, nil }
+	systemscope.EnrollTrust = []systemscope.TrustOption{
+		systemscope.WithTrustedOwner(uint32(os.Getuid())), //nolint:gosec // a uid fits in uint32
+		systemscope.WithTrustRoot(root),
 	}
 	t.Cleanup(func() {
-		machinecredential.SystemEnrollBaseDir, machinecredential.SystemEnrollTrust = prevDir, prevTrust
+		systemscope.EnrollBaseDir, systemscope.EnrollTrust = prevDir, prevTrust
 	})
 }
 

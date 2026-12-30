@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/snyk/go-application-framework/internal/api"
@@ -35,7 +36,10 @@ const minSecretTermLength = 16
 // ErrNotEnrolled is returned by Load when no credential is stored.
 var ErrNotEnrolled = errors.New("this machine is not enrolled")
 
-var errNoStorage = errors.New("the configuration has no storage to persist the machine credential in")
+var (
+	errNoStorage = errors.New("the configuration has no storage to persist the machine credential in")
+	errNoOrigin  = errors.New("machine credential has no origin")
+)
 
 // AuthenticationError means an enrolled machine cannot authenticate as itself, so no authenticated request may be sent.
 type AuthenticationError struct {
@@ -60,11 +64,15 @@ type storedCredential struct {
 	Origin        string `json:"origin,omitempty"`
 }
 
-// Save persists credential as a single configuration value, then updates the in-memory view.
+// Save persists credential as a single configuration value, then updates the in-memory view. A system scope
+// credential is bound to its origin, so a system write of a credential without one is refused.
 func Save(ctx context.Context, config configuration.Configuration, credential Credential) error {
 	value, err := encode(credential)
 	if err != nil {
 		return err
+	}
+	if _, err = decode(value, IsSystemWrite(config)); err != nil {
+		return fmt.Errorf("failed storing machine credential: %w", err)
 	}
 	// marked on config itself: Clone does not copy the mark, and every workflow runs on a clone
 	config.PersistInStorage(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
@@ -143,7 +151,7 @@ func decode(value string, requireOrigin bool) (Credential, error) {
 		return Credential{}, errors.New("machine credential has no client id")
 	}
 	if requireOrigin && stored.Origin == "" {
-		return Credential{}, errors.New("machine credential has no origin")
+		return Credential{}, errNoOrigin
 	}
 	key, err := machineenrollment.ParseKeyPEM([]byte(stored.PrivateKeyPEM))
 	if err != nil {
@@ -225,15 +233,38 @@ func CheckStorage(ctx context.Context, config configuration.Configuration) error
 	return configuration.CheckStorage(ctx, config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 }
 
-// Clear removes the stored credential. A failure is returned, and the in-memory view is only cleared once
-// the stored value is gone. Without storage only the in-memory view is cleared.
-func Clear(ctx context.Context, config configuration.Configuration) error {
-	err := config.UnsetWithError(ctx, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-	switch {
-	case errors.Is(err, configuration.ErrNoStorage):
-		config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "")
-	case err != nil:
-		return fmt.Errorf("failed removing the machine credential: %w", err)
+// BoundOrigin returns the canonical origin of the stored credential, whatever its scope, without parsing its key. It
+// returns "" for none, for one without an origin, and for one whose origin cannot be read. A credential that cannot be
+// used still binds to its origin.
+func BoundOrigin(config configuration.Configuration) string {
+	//nolint:errcheck // a value that cannot be used is still returned with its error
+	raw, _ := config.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	value, isString := raw.(string)
+	if !isString || value == "" {
+		return ""
 	}
-	return nil
+	var stored storedCredential
+	if json.Unmarshal([]byte(value), &stored) != nil {
+		return ""
+	}
+	origin, err := api.GetCanonicalApiOrigin(stored.Origin)
+	if err != nil {
+		return ""
+	}
+	return origin
+}
+
+var base64Run = regexp.MustCompile(`[A-Za-z0-9+/=]{16,}`)
+
+// keyLineTerms returns the key lines of a stored value without decoding it as JSON, so that a half-written value is
+// redacted too.
+func keyLineTerms(value string) []string {
+	if !strings.Contains(value, "PRIVATE KEY") {
+		return nil
+	}
+	var terms []string
+	for _, line := range strings.Split(strings.ReplaceAll(value, `\n`, "\n"), "\n") {
+		terms = append(terms, base64Run.FindAllString(line, -1)...)
+	}
+	return terms
 }

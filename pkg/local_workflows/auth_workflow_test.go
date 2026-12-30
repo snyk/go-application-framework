@@ -16,6 +16,7 @@ import (
 	"github.com/snyk/go-application-framework/internal/activecredential"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
+	"github.com/snyk/go-application-framework/internal/systemscope"
 	"github.com/snyk/go-application-framework/pkg/analytics"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
@@ -846,7 +847,7 @@ func Test_deleteMachineCredentials_aSharedFailingStorageIsReportedOnce(t *testin
 func Test_deleteMachineCredentials_aFailingFileSharedByACloneIsReportedOnce(t *testing.T) {
 	failing := configuration.NewJsonStorage(filepath.Join(t.TempDir(), "snyk.json"), configuration.WithFileMode(0o777))
 	global := configuration.NewWithOpts()
-	global.SetStorage(machinecredential.NewRouter(failing))
+	global.SetStorage(systemscope.NewRouter(failing, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machinecredential.IsSystemWrite))
 	global.Set(auth.CONFIG_KEY_MACHINE_TOKEN, "machine-token")
 	local := global.Clone()
 
