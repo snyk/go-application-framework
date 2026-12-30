@@ -104,7 +104,7 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 	}
 
 	logReplacement := replacedCredentialLogger(invocationCtx.GetEnhancedLogger(), config)
-	credential := machinecredential.Credential{ClientID: enrollment.ClientID, Key: enrollment.Key, Origin: target.origin}
+	credential := machinecredential.Credential{ClientID: enrollment.ClientID, Key: enrollment.Key, Origin: target.origin, FleetKeyID: enrollment.FleetKeyID}
 	if err = storeEnrollment(invocationCtx.Context(), storeTimeout, config, credential, deviceToken != ""); err != nil {
 		return nil, err
 	}

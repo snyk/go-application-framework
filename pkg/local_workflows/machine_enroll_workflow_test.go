@@ -1260,3 +1260,28 @@ func Test_forgetStoredTokens_aTimedOutStorageLeavesTheOtherStorageItsOwnTimeout(
 		assert.Empty(t, engineConfig.GetString(key), key)
 	}
 }
+
+func Test_machineEnroll_GivenAFleetKeyEnrolment_WhenADeviceTokenEnrolsAgain_ThenTheFleetKeyIDIsCleared(t *testing.T) {
+	env := newEnrollEnv(t)
+	machineID := env.server.RegisterMachine("SERIAL-42")
+	fleetKeyFile, fleetKey := writeFleetKey(t)
+	env.server.AllowFleetKey(&fleetKey.PublicKey, machineID)
+	env.setMachine(runtimeinfo.Machine{ID: "stable-id", SerialNumber: "SERIAL-42"})
+	fleetKeyID := func() string {
+		config := openFileBackedConfig()
+		require.NoError(t, auth.RegisterMachineFleetKeyID(config))
+		return config.GetString(auth.CONFIG_KEY_MACHINE_FLEET_KEY_ID)
+	}
+
+	require.NoError(t, env.enroll(map[string]string{flagFleetKeyFile: fleetKeyFile}))
+	ecdhKey, err := fleetKey.PublicKey.ECDH()
+	require.NoError(t, err)
+	point := ecdhKey.Bytes()
+	jwk := fmt.Sprintf(`{"crv":"P-256","kty":"EC","x":%q,"y":%q}`,
+		base64.RawURLEncoding.EncodeToString(point[1:33]), base64.RawURLEncoding.EncodeToString(point[33:]))
+	sum := sha256.Sum256([]byte(jwk))
+	assert.Equal(t, base64.RawURLEncoding.EncodeToString(sum[:]), fleetKeyID(), "the RFC 7638 thumbprint of the fleet key")
+
+	require.NoError(t, env.enroll(map[string]string{flagDeviceToken: env.server.IssueDeviceToken(machineID)}))
+	assert.Empty(t, fleetKeyID())
+}
