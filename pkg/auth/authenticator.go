@@ -39,12 +39,15 @@ var (
 	ErrAuthCanceled = errors.New("authentication failed (canceled)")
 	// ErrAuthTimedOut is returned when an auth request times out.
 	ErrAuthTimedOut = errors.New("authentication failed (timeout)")
-	// ErrNoStoredClientCredential is returned by StoredClientCredential when no client credential is stored.
+	// ErrNoStoredClientCredential is returned by StoredClientCredential when no scope holds a client credential. An
+	// unreadable or invalid system scope file returns a different error.
 	ErrNoStoredClientCredential = machinecredential.ErrNotEnrolled
 )
 
 // StoredClientCredential returns the stored client credential: its client id and its private key as
-// PKCS#8 PEM. The key is long-lived, so keep it off command lines, which other local users can read.
+// PKCS#8 PEM. The key is long-lived, so keep it off command lines, which other local users can read. It returns
+// ErrNoStoredClientCredential only when no scope holds a credential. A system scope file that cannot be read or
+// decoded, or a system scope credential without an origin, returns an error that names the file without its content.
 func StoredClientCredential(config configuration.Configuration) (clientID, privateKeyPEM string, err error) {
 	credential, err := machinecredential.Load(config)
 	if err != nil {
@@ -57,38 +60,42 @@ func StoredClientCredential(config configuration.Configuration) (clientID, priva
 	return credential.ClientID, string(pemBytes), nil
 }
 
+// CreateAuthenticator returns the authenticator of the credential that CONFIG_KEY_ACTIVE_CREDENTIAL picks.
 func CreateAuthenticator(config configuration.Configuration, httpClient *http.Client) Authenticator {
-	var authenticator Authenticator
-
-	// try oauth authenticator
-	tmpAuthenticator, err := newOAuth2AuthenticatorForStoredCredential(config, httpClient)
-	if err != nil {
-		return &failingAuthenticator{err: err}
+	switch CurrentCredential(config) {
+	case CredentialKindMachine:
+		// a stored credential that cannot be read is an error rather than a reason to fall back
+		identity, err := machinecredential.LoadIdentity(config)
+		if err != nil {
+			return &failingAuthenticator{err: &machinecredential.AuthenticationError{Err: fmt.Errorf(
+				"machine authentication failed, the stored machine credential cannot be used: %w. Enroll this machine again, or log in to authenticate as yourself", err)}}
+		}
+		return NewOAuth2AuthenticatorWithOpts(config, WithHttpClient(httpClient), WithClientIdentity(identity))
+	case CredentialKindUser:
+		if oauth := NewOAuth2AuthenticatorWithOpts(config, WithHttpClient(httpClient)); oauth.IsSupported() {
+			return oauth
+		}
+	case CredentialKindNone:
 	}
-	if tmpAuthenticator.IsSupported() {
-		authenticator = tmpAuthenticator
-	}
-
-	// create token authenticator
-	if authenticator == nil {
-		authenticator = NewTokenAuthenticator(func() string { return GetAuthHeader(config) })
-	}
-
-	return authenticator
+	// read again for every request, so a PAT or API token stored later is sent. A later OAuth login or
+	// enrolment needs a new authenticator.
+	return NewTokenAuthenticator(func() string {
+		if CurrentCredential(config) != CredentialKindUser {
+			return ""
+		}
+		return GetAuthHeader(config)
+	})
 }
 
-// newOAuth2AuthenticatorForStoredCredential lets an enrolled machine re-mint its access token from the
-// stored key. A stored credential that cannot be read is an error rather than a reason to fall back.
-func newOAuth2AuthenticatorForStoredCredential(config configuration.Configuration, httpClient *http.Client) (Authenticator, error) {
-	opts := []OAuth2AuthenticatorOption{WithHttpClient(httpClient)}
-	identity, err := machinecredential.LoadIdentity(config)
-	switch {
-	case err == nil:
-		opts = append(opts, WithClientIdentity(identity))
-	case !errors.Is(err, machinecredential.ErrNotEnrolled):
-		return nil, &machinecredential.AuthenticationError{Err: fmt.Errorf("machine authentication failed, the stored machine credential cannot be used: %w", err)}
+// CurrentCredential returns the kind of credential requests are authenticated with. It reads
+// CONFIG_KEY_ACTIVE_CREDENTIAL, which CreateAppEngine registers; a configuration built without it has no default
+// function for the key, so the kind is computed here.
+func CurrentCredential(config configuration.Configuration) CredentialKind {
+	switch kind := CredentialKind(config.GetString(CONFIG_KEY_ACTIVE_CREDENTIAL)); kind {
+	case CredentialKindUser, CredentialKindMachine, CredentialKindNone:
+		return kind
 	}
-	return NewOAuth2AuthenticatorWithOpts(config, opts...), nil
+	return activeCredential(config)
 }
 
 type failingAuthenticator struct {

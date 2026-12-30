@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -16,12 +15,9 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/snyk/error-catalog-golang-public/cli"
 
+	"github.com/snyk/go-application-framework/internal/configprofile"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
-
-const profileExt = ".json"
-
-var namePattern = regexp.MustCompile(`^[a-z0-9_-]+$`)
 
 type fileRegistry struct {
 	dir    string
@@ -88,10 +84,8 @@ func (r *fileRegistry) SetIgnoredEnvVars(names ...string) error {
 }
 
 func (r *fileRegistry) Profile(name string) (Profile, error) {
-	if !namePattern.MatchString(name) {
-		return nil, cli.NewInvalidConfigProfileNameError(
-			fmt.Sprintf(`Profile name %q is invalid: use lowercase letters, digits, "-" or "_".`, name),
-		)
+	if err := configprofile.ValidateName(name); err != nil {
+		return nil, err
 	}
 
 	r.mu.Lock()
@@ -113,7 +107,7 @@ func (r *fileRegistry) load(name string) (*profileImpl, error) {
 		return &profileImpl{name: name, config: r.base}, nil
 	}
 
-	path := filepath.Join(r.dir, name+profileExt)
+	path := filepath.Join(r.dir, name+configprofile.FileExt)
 	// Lstat, so a symbolic link cannot make one profile an alias of another file
 	info, err := os.Lstat(path)
 	switch {

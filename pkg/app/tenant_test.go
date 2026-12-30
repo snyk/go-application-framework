@@ -331,17 +331,17 @@ func Test_TenantID_CachedMachineTenantIsNotReusedByACloneWithTheOAuthFlowOff(t *
 	server.AddOrg(testDefaultOrgID, testOrgTenantID)
 	config := configuration.NewWithOpts(configuration.WithCachingEnabled(time.Hour))
 	storeMachineCredential(t, config, server)
-	config.Set(configuration.AUTHENTICATION_TOKEN, testUserToken)
 	newTenantTestEngine(t, config, server)
 	require.Equal(t, testTenantID, config.GetString(configuration.TENANT))
 
 	clone := config.Clone()
 	clone.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, false)
+	clone.Set(configuration.AUTHENTICATION_TOKEN, testUserToken)
 
 	assert.Equal(t, testOrgTenantID, clone.GetString(configuration.TENANT))
 }
 
-func Test_TenantID_UnusableMachineCredentialWithTheOAuthFlowOffStillReportsTheError(t *testing.T) {
+func Test_TenantID_UnusableMachineCredentialWithTheOAuthFlowOffGetsTheTenantOfTheUsersOrg(t *testing.T) {
 	server := fakeapi.NewServer(t)
 	server.SetDefaultOrg(testDefaultOrgID)
 	server.AddOrg(testDefaultOrgID, testOrgTenantID)
@@ -354,8 +354,7 @@ func Test_TenantID_UnusableMachineCredentialWithTheOAuthFlowOffStillReportsTheEr
 
 	tenantID, err := config.GetWithError(configuration.TENANT)
 
-	assert.Error(t, err)
-	assert.Empty(t, tenantID)
+	require.NoError(t, err)
+	assert.Equal(t, testOrgTenantID, tenantID)
 	assert.Zero(t, server.MachineSelfRequests())
-	assert.Zero(t, server.OrgRequests())
 }

@@ -170,6 +170,11 @@ func (f *Formatter) formatOrganizations(result *ConnectivityCheckResult) error {
 
 	f.output(f.renderHTML(`<span class="success">✓ Authentication token is configured</span>`))
 
+	if result.OrgCheckSkipped {
+		f.output(f.renderHTML(`<span class="info">Organization listing is not available for machine credentials</span>`))
+		return nil
+	}
+
 	if result.OrgCheckError != nil {
 		errMsg := fmt.Sprintf(`<span class="error">✗</span> Failed to fetch organizations: %v`, result.OrgCheckError)
 		f.output(f.renderHTML(errMsg))

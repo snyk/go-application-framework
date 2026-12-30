@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -97,9 +99,11 @@ func authEntryPoint(invocationCtx workflow.InvocationContext, _ []workflow.Data,
 		return nil, err
 	}
 
-	authenticator := auth.NewOAuth2AuthenticatorWithOpts(config, authenticatorOpts...)
+	newAuthenticator := func(loginConfig configuration.Configuration) auth.Authenticator {
+		return auth.NewOAuth2AuthenticatorWithOpts(loginConfig, authenticatorOpts...)
+	}
 
-	err = AuthEntryPointDI(invocationCtx, logger, engine, authenticator)
+	err = AuthEntryPointDI(invocationCtx, logger, engine, newAuthenticator)
 	return nil, err
 }
 
@@ -198,10 +202,12 @@ func autoDetectAuthType(config configuration.Configuration) string {
 // clearCredentialTimeout bounds the wait for the storage lock held by another process.
 const clearCredentialTimeout = 10 * time.Second
 
-func hideMachineCredentials(configs map[string]configuration.Configuration) (map[string]string, error) {
+// storedMachineCredentials returns the names of the configurations that hold a machine credential, after
+// checking that the storage the login deletes it from can be used.
+func storedMachineCredentials(configs map[string]configuration.Configuration) ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), clearCredentialTimeout)
 	defer cancel()
-	hidden := map[string]string{}
+	var names []string
 	for name, c := range configs {
 		if c.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE) == "" {
 			continue
@@ -209,33 +215,51 @@ func hideMachineCredentials(configs map[string]configuration.Configuration) (map
 		if err := machinecredential.CheckStorage(ctx, c); err != nil && !errors.Is(err, configuration.ErrNoStorage) {
 			return nil, fmt.Errorf("the storage of the %s configuration, which holds the machine credential, cannot be used: %w", name, err)
 		}
-		hidden[name] = c.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+		names = append(names, name)
 	}
-	for name := range hidden {
-		// Not Unset: it writes a deletion to storage.
-		configs[name].Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "")
-	}
-	return hidden, nil
+	return names, nil
 }
 
-func deleteOrRestoreMachineCredentials(configs map[string]configuration.Configuration, hidden map[string]string, loggedIn bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), clearCredentialTimeout)
-	defer cancel()
-	var err error
-	for name, value := range hidden {
-		if loggedIn && err == nil {
-			clearErr := machinecredential.Clear(ctx, configs[name])
-			if clearErr == nil {
-				continue
-			}
-			err = fmt.Errorf("the login succeeded, but the machine credential is still stored in the %s configuration and will be used: %w", name, clearErr)
+// deleteMachineCredentials removes, after a successful login, the machine credential from the configurations in
+// names, then the machine token from every configuration.
+func deleteMachineCredentials(configs map[string]configuration.Configuration, names []string, loggedIn bool) error {
+	if !loggedIn {
+		return nil
+	}
+	for _, name := range names {
+		ctx, cancel := context.WithTimeout(context.Background(), clearCredentialTimeout)
+		err := configs[name].UnsetWithError(ctx, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+		cancel()
+		if err != nil {
+			// the machine stays active, so it keeps its token and the region the token was minted in
+			return fmt.Errorf("the login succeeded, but the machine credential is still stored in the %s configuration and will be used: %w", name, err)
 		}
-		configs[name].Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
 	}
-	return err
+	var errs []error
+	var failed failedStorages
+	for _, name := range slices.Sorted(maps.Keys(configs)) {
+		c := configs[name]
+		// another process holding the machine credential may have minted a token this process never read
+		if !slices.Contains(names, name) && c.GetString(auth.CONFIG_KEY_MACHINE_TOKEN) == "" {
+			continue
+		}
+		if failed.has(c) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), clearCredentialTimeout)
+		err := c.UnsetWithError(ctx, auth.CONFIG_KEY_MACHINE_TOKEN)
+		cancel()
+		if err != nil {
+			failed.add(c)
+			errs = append(errs, fmt.Errorf("the login succeeded, but the machine token is still stored in the %s configuration: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
-func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.Logger, engine workflow.Engine, authenticator auth.Authenticator) (err error) {
+// AuthEntryPointDI runs the login. newAuthenticator builds the OAuth authenticator on the configuration the
+// login runs on, which receives the new token.
+func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.Logger, engine workflow.Engine, newAuthenticator func(configuration.Configuration) auth.Authenticator) (err error) {
 	analytics := invocationCtx.GetAnalytics()
 	globalConfig := engine.GetConfiguration()
 	config := invocationCtx.GetConfiguration()
@@ -245,8 +269,7 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 	logger.Printf("Authentication Type: %s", authType)
 	analytics.AddExtensionStringValue(AuthTypeParameter, authType)
 
-	// Before any stored machine credential is hidden: the deferred cleanup would delete the one this
-	// login saves.
+	// Before the deferred cleanup is set up: it would delete the credential this login saves.
 	if secret := config.GetString(auth.PARAMETER_CLIENT_SECRET); isPEM(secret) {
 		source := secretSource(config)
 		// The other flows would ignore the key or forward it to the legacy CLI in its arguments.
@@ -261,16 +284,15 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 		return cli.NewConfigNotPersistedError(fmt.Sprintf("The login is refused because the credentials cannot be stored: %s", storageErr), snyk_errors.WithCause(storageErr))
 	}
 
-	// A person logging in must not authenticate as the enrolled machine, yet the machine keeps its
-	// stored credential until the login succeeds.
+	// The machine keeps its stored credential until the login succeeds.
 	credentialConfigs := map[string]configuration.Configuration{"local": config, "global": globalConfig}
-	hiddenCredentials, err := hideMachineCredentials(credentialConfigs)
+	machineCredentials, err := storedMachineCredentials(credentialConfigs)
 	if err != nil {
 		return err
 	}
 	loggedIn := false
 	defer func() {
-		if deleteErr := deleteOrRestoreMachineCredentials(credentialConfigs, hiddenCredentials, loggedIn); deleteErr != nil {
+		if deleteErr := deleteMachineCredentials(credentialConfigs, machineCredentials, loggedIn); deleteErr != nil {
 			err = deleteErr
 		}
 	}()
@@ -283,12 +305,15 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 		headless := config.GetBool(headlessFlag)
 		logger.Printf("Headless: %v", headless)
 
-		err = authenticator.Authenticate()
+		// the login page and token endpoint follow the configured region, not the machine token's
+		loginConfig := withoutStoredCredentials(config)
+		err = newAuthenticator(loginConfig).Authenticate()
 		if err != nil {
 			return err
 		}
 
-		newToken := config.Get(auth.CONFIG_KEY_OAUTH_TOKEN)
+		newToken := loginConfig.Get(auth.CONFIG_KEY_OAUTH_TOKEN)
+		config.Set(auth.CONFIG_KEY_OAUTH_TOKEN, newToken)
 		globalConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, newToken)
 		loggedIn = true
 
@@ -301,8 +326,7 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 		pat := config.GetString(ConfigurationNewAuthenticationToken)
 
 		logger.Print("Validating pat")
-		whoamiConfig := config.Clone()
-		whoamiConfig.ClearCache()
+		whoamiConfig := withoutStoredCredentials(config)
 		// we don't want to use the cache here, so this is a workaround
 		whoamiConfig.Set(configuration.FLAG_EXPERIMENTAL, true)
 		whoamiConfig.Set(configuration.AUTHENTICATION_TOKEN, pat)
@@ -326,11 +350,11 @@ func AuthEntryPointDI(invocationCtx workflow.InvocationContext, logger *zerolog.
 			logger.Debug().Err(err).Msg("Failed to output authenticated message")
 		}
 	} else { // LEGACY flow
-		config.Set(configuration.RAW_CMD_ARGS, os.Args[1:])
-		config.Set(configuration.WORKFLOW_USE_STDIO, true)
-		config.Set(configuration.AUTHENTICATION_TOKEN, "") // clear token to avoid using it during authentication
+		legacyConfig := withoutStoredCredentials(config)
+		legacyConfig.Set(configuration.RAW_CMD_ARGS, os.Args[1:])
+		legacyConfig.Set(configuration.WORKFLOW_USE_STDIO, true)
 
-		_, legacyCLIError := engine.InvokeWithConfig(workflow.NewWorkflowIdentifier("legacycli"), config)
+		_, legacyCLIError := engine.InvokeWithConfig(workflow.NewWorkflowIdentifier("legacycli"), legacyConfig)
 		if legacyCLIError != nil {
 			return legacyCLIError
 		}
@@ -381,7 +405,7 @@ func authenticateWithPrivateKey(invocationCtx workflow.InvocationContext, logger
 	if err = checkPrivateKeyStorage(invocationCtx.Context(), config); err != nil {
 		return err
 	}
-	token, err := mintToken(invocationCtx.GetNetworkAccess().GetUnauthorizedHttpClient(), apiURLWithoutUserLogin(config), credential)
+	token, err := mintToken(invocationCtx.GetNetworkAccess().GetUnauthorizedHttpClient(), withoutStoredCredentials(config).GetString(configuration.API_URL), credential)
 	if err != nil {
 		return err
 	}
@@ -397,22 +421,29 @@ func authenticateWithPrivateKey(invocationCtx workflow.InvocationContext, logger
 	}
 	clearUserTokens(logger, config, globalConfig)
 	// Later processes derive the API URL from this token's audience.
-	config.PersistInStorage(auth.CONFIG_KEY_OAUTH_TOKEN)
-	config.Set(auth.CONFIG_KEY_OAUTH_TOKEN, token)
-	globalConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, token)
+	config.PersistInStorage(auth.CONFIG_KEY_MACHINE_TOKEN)
+	config.Set(auth.CONFIG_KEY_MACHINE_TOKEN, token)
+	globalConfig.Set(auth.CONFIG_KEY_MACHINE_TOKEN, token)
 	if err = invocationCtx.GetUserInterface().Output(auth.AUTHENTICATED_MESSAGE); err != nil {
 		logger.Debug().Err(err).Msg("Failed to output authenticated message")
 	}
 	return nil
 }
 
-// apiURLWithoutUserLogin hides the stored user tokens, whose region would win over the configured API
-// URL, on a clone: a clone does not inherit the persisted keys, so its Sets never reach the storage.
-func apiURLWithoutUserLogin(config configuration.Configuration) string {
-	urlConfig := config.Clone()
-	urlConfig.Set(configuration.AUTHENTICATION_TOKEN, "")
-	urlConfig.Set(auth.CONFIG_KEY_OAUTH_TOKEN, "")
-	return urlConfig.GetString(configuration.API_URL)
+// withoutStoredCredentials returns a clone of config that ignores the stored machine credential, in whichever file it
+// is, and the stored user and machine tokens, so its API URL is the configured one or the default. A clone does not
+// inherit the persisted keys, so its Sets never reach the storage.
+func withoutStoredCredentials(config configuration.Configuration) configuration.Configuration {
+	clone := config.Clone()
+	clone.AddDefaultValue(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, func(configuration.Configuration, any) (any, error) {
+		return "", nil
+	})
+	for _, key := range []string{configuration.AUTHENTICATION_TOKEN, configuration.AUTHENTICATION_BEARER_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, auth.CONFIG_KEY_MACHINE_TOKEN} {
+		clone.Set(key, "")
+	}
+	// the cache is copied from config and still holds values derived from the hidden credentials
+	clone.ClearCache()
+	return clone
 }
 
 func checkPrivateKeyStorage(ctx context.Context, config configuration.Configuration) error {
@@ -436,5 +467,5 @@ func mintToken(httpClient *http.Client, apiURL string, credential machinecredent
 	if err := authenticator.Authenticate(); err != nil {
 		return "", fmt.Errorf("failed authenticating as client %s, so nothing was stored: %w", identity.ClientID, err)
 	}
-	return mintConfig.GetString(auth.CONFIG_KEY_OAUTH_TOKEN), nil
+	return mintConfig.GetString(auth.CONFIG_KEY_MACHINE_TOKEN), nil
 }

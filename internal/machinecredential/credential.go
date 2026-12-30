@@ -9,10 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
+	"regexp"
 	"strings"
-	"time"
 
+	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
@@ -33,12 +33,13 @@ const CONFIG_KEY_FLEET_KEY = "fleet-key"
 // unrelated text.
 const minSecretTermLength = 16
 
-const storageLockRetryDelay = 100 * time.Millisecond
-
 // ErrNotEnrolled is returned by Load when no credential is stored.
 var ErrNotEnrolled = errors.New("this machine is not enrolled")
 
-var errNoStorage = errors.New("the configuration has no storage to persist the machine credential in")
+var (
+	errNoStorage = errors.New("the configuration has no storage to persist the machine credential in")
+	errNoOrigin  = errors.New("machine credential has no origin")
+)
 
 // AuthenticationError means an enrolled machine cannot authenticate as itself, so no authenticated request may be sent.
 type AuthenticationError struct {
@@ -53,37 +54,38 @@ func (e *AuthenticationError) Unwrap() error { return e.Err }
 type Credential struct {
 	ClientID string
 	Key      crypto.Signer
+	// Origin is the API origin the credential is bound to, or "" when it is not bound.
+	Origin string
+	// FleetKeyID is the RFC 7638 thumbprint of the fleet key that enrolled the machine, or "" when it enrolled otherwise.
+	FleetKeyID string
 }
 
 type storedCredential struct {
 	ClientID      string `json:"client_id"`
 	PrivateKeyPEM string `json:"private_key_pem"`
+	Origin        string `json:"origin,omitempty"`
+	FleetKeyID    string `json:"fleet_key_id,omitempty"`
 }
 
-// Save persists credential as a single configuration value. It writes through the storage
-// directly, because Configuration.Set drops storage errors, and only then updates the in-memory view.
+// Save persists credential as a single configuration value, then updates the in-memory view. A system scope
+// credential is bound to its origin, so a system write of a credential without one is refused.
 func Save(ctx context.Context, config configuration.Configuration, credential Credential) error {
 	value, err := encode(credential)
 	if err != nil {
 		return err
 	}
-
-	storage := config.GetStorage()
-	if storage == nil {
-		return errNoStorage
-	}
-	// The lock only excludes other lock holders (token refresh, Save); other persisted writes take
-	// an in-process mutex only.
-	if err = storage.Lock(ctx, storageLockRetryDelay); err != nil {
-		return fmt.Errorf("failed locking the configuration storage: %w", err)
-	}
-	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
-
-	if err = storage.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value); err != nil {
+	if _, err = decode(value, IsSystemWrite(config)); err != nil {
 		return fmt.Errorf("failed storing machine credential: %w", err)
 	}
-	// The key is deliberately not marked persisted: Set would then write the storage again, unlocked.
-	config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
+	// marked on config itself: Clone does not copy the mark, and every workflow runs on a clone
+	config.PersistInStorage(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	err = config.SetWithError(ctx, CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
+	switch {
+	case errors.Is(err, configuration.ErrNoStorage):
+		return errNoStorage
+	case err != nil:
+		return fmt.Errorf("failed storing machine credential: %w", err)
+	}
 	return nil
 }
 
@@ -104,16 +106,43 @@ func encode(credential Credential) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	value, err := json.Marshal(storedCredential{ClientID: credential.ClientID, PrivateKeyPEM: string(keyPEM)})
+	origin := credential.Origin
+	if origin != "" {
+		origin, err = api.GetCanonicalApiOrigin(origin)
+		if err != nil {
+			return "", fmt.Errorf("failed encoding machine credential origin: %w", err)
+		}
+	}
+	value, err := json.Marshal(storedCredential{
+		ClientID:      credential.ClientID,
+		PrivateKeyPEM: string(keyPEM),
+		Origin:        origin,
+		FleetKeyID:    credential.FleetKeyID,
+	})
 	if err != nil {
 		return "", fmt.Errorf("failed encoding machine credential: %w", err)
 	}
 	return string(value), nil
 }
 
-// Load reads the stored credential, or returns ErrNotEnrolled when there is none.
+// Load reads the stored credential, or returns ErrNotEnrolled when none is stored. An unreadable or invalid system
+// scope file returns an error that names the file without repeating its content.
 func Load(config configuration.Configuration) (Credential, error) {
-	value := config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	raw, err := config.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	if err != nil {
+		return Credential{}, err
+	}
+	if raw == nil || configuration.IsKeyDeleted(raw) {
+		return Credential{}, ErrNotEnrolled
+	}
+	value, isString := raw.(string)
+	if !isString {
+		return Credential{}, fmt.Errorf("value for key %s is not a string", CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	}
+	return decode(value, false)
+}
+
+func decode(value string, requireOrigin bool) (Credential, error) {
 	if value == "" {
 		return Credential{}, ErrNotEnrolled
 	}
@@ -125,11 +154,31 @@ func Load(config configuration.Configuration) (Credential, error) {
 	if stored.ClientID == "" {
 		return Credential{}, errors.New("machine credential has no client id")
 	}
+	if requireOrigin && stored.Origin == "" {
+		return Credential{}, errNoOrigin
+	}
 	key, err := machineenrollment.ParseKeyPEM([]byte(stored.PrivateKeyPEM))
 	if err != nil {
 		return Credential{}, err
 	}
-	return Credential{ClientID: stored.ClientID, Key: key}, nil
+	origin := stored.Origin
+	if origin != "" {
+		origin, err = api.GetCanonicalApiOrigin(origin)
+		if err != nil {
+			return Credential{}, fmt.Errorf("machine credential has invalid origin: %w", err)
+		}
+	}
+	return Credential{ClientID: stored.ClientID, Key: key, Origin: origin, FleetKeyID: stored.FleetKeyID}, nil
+}
+
+// StoredClientID returns the client id of a stored credential value without parsing its key, or "" when value
+// does not decode.
+func StoredClientID(value string) string {
+	var stored storedCredential
+	if json.Unmarshal([]byte(value), &stored) != nil {
+		return ""
+	}
+	return stored.ClientID
 }
 
 // Identity is a loaded credential that signs client assertions without exposing its key.
@@ -137,10 +186,11 @@ type Identity struct {
 	ClientID string
 	// Origin is the API origin the credential is bound to, or "" when it is not bound.
 	Origin string
-	Signer *Signer
+	Signer Signer
 }
 
-// LoadIdentity reads the stored credential as an Identity, or returns ErrNotEnrolled when there is none.
+// LoadIdentity reads the stored credential as an Identity, or returns ErrNotEnrolled when there is none. An unreadable
+// or invalid system scope file returns an error that names the file without repeating its content.
 func LoadIdentity(config configuration.Configuration) (Identity, error) {
 	credential, err := Load(config)
 	if err != nil {
@@ -151,18 +201,25 @@ func LoadIdentity(config configuration.Configuration) (Identity, error) {
 
 // Identity returns credential as an Identity, for a credential that is not stored yet.
 func (c Credential) Identity() Identity {
-	return Identity{ClientID: c.ClientID, Signer: NewSigner(c.Key)}
+	return Identity{ClientID: c.ClientID, Origin: c.Origin, Signer: NewKeySigner(c.Key)}
 }
 
-// SecretTerms returns the values of the stored credential that must not appear in logs: the PEM of
-// the key and each of its lines. The client id is deliberately left out. It reads the stored value
-// without validating it, so it also covers a credential Load rejects.
+// SecretTerms returns the values of the stored credentials that must not appear in logs: the PEM of
+// the key and each of its lines. The client id is deliberately left out. It reads the stored values
+// without validating them, so it also covers a credential Load rejects, and a value that is not JSON, whatever its
+// source.
 func SecretTerms(config configuration.Configuration) []string {
-	var stored storedCredential
-	if err := json.Unmarshal([]byte(config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)), &stored); err != nil {
+	//nolint:errcheck // a value that cannot be used is still returned, and must be redacted
+	raw, _ := config.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	value, isString := raw.(string)
+	if !isString {
 		return nil
 	}
-	var terms []string
+	terms := keyLineTerms(value)
+	var stored storedCredential
+	if err := json.Unmarshal([]byte(value), &stored); err != nil {
+		return terms
+	}
 	if pem := strings.TrimSpace(stored.PrivateKeyPEM); len(pem) >= minSecretTermLength {
 		terms = append(terms, pem)
 	}
@@ -174,51 +231,58 @@ func SecretTerms(config configuration.Configuration) []string {
 	return terms
 }
 
-// CheckStorage returns the error of configuration.CheckStorage, then loads the stored credential into
-// config so that its in-memory value matches the file. A missing file is usable and holds no credential.
+// CheckStorage returns the error of configuration.CheckStorage, which also loads the stored credential into
+// config so that its in-memory value matches the file.
 func CheckStorage(ctx context.Context, config configuration.Configuration) error {
-	// Before taking the lock: configuration.CheckStorage locks the storage too, and Lock is not re-entrant.
-	if err := configuration.CheckStorage(ctx, config); err != nil {
-		return err
-	}
-	storage := config.GetStorage()
-	if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
-		switch {
-		case errors.Is(err, context.Canceled):
-			return fmt.Errorf("the configuration storage cannot be locked: %w", err)
-		case errors.Is(err, context.DeadlineExceeded):
-			return fmt.Errorf("the configuration storage is busy: %v", err) //nolint:errorlint // a host maps a wrapped context.DeadlineExceeded to its own exit code
-		default:
-			return fmt.Errorf("the configuration storage cannot be locked or written: %w", err)
-		}
-	}
-	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
-
-	// Refreshing into a scratch configuration tells a stored credential apart from one only held in memory.
-	stored := configuration.NewWithOpts()
-	if err := storage.Refresh(stored, CONFIG_KEY_MACHINE_IDENTITY_STORAGE); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("failed reading the configuration storage: %w", err)
-	}
-	if stored.IsSet(CONFIG_KEY_MACHINE_IDENTITY_STORAGE) {
-		config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, stored.Get(CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
-	}
-	return nil
+	return configuration.CheckStorage(ctx, config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 }
 
-// Clear removes the stored credential. Like Save it writes through the storage under its lock, so a
-// failure is returned; the in-memory view is only cleared once the stored value is gone.
-func Clear(ctx context.Context, config configuration.Configuration) error {
-	if storage := config.GetStorage(); storage != nil {
-		if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
-			return fmt.Errorf("failed locking the configuration storage: %w", err)
-		}
-		defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
-
-		// An empty struct is the deletion marker JsonStorage.Set understands (see Configuration.Unset).
-		if err := storage.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, struct{}{}); err != nil {
-			return fmt.Errorf("failed removing the machine credential: %w", err)
-		}
+// BoundOrigin returns the canonical origin of the stored credential, whatever its scope, without parsing its key. It
+// returns "" for none, for one without an origin, and for one whose origin cannot be read. A credential that cannot be
+// used still binds to its origin.
+func BoundOrigin(config configuration.Configuration) string {
+	//nolint:errcheck // a value that cannot be used is still returned with its error
+	raw, _ := config.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	value, isString := raw.(string)
+	if !isString || value == "" {
+		return ""
 	}
-	config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "")
-	return nil
+	var stored storedCredential
+	if json.Unmarshal([]byte(value), &stored) != nil {
+		return ""
+	}
+	origin, err := api.GetCanonicalApiOrigin(stored.Origin)
+	if err != nil {
+		return ""
+	}
+	return origin
+}
+
+var base64Run = regexp.MustCompile(`[A-Za-z0-9+/=]{16,}`)
+
+// keyLineTerms returns the key lines of a stored value without decoding it as JSON, so that a half-written value is
+// redacted too.
+func keyLineTerms(value string) []string {
+	if !strings.Contains(value, "PRIVATE KEY") {
+		return nil
+	}
+	var terms []string
+	for _, line := range strings.Split(strings.ReplaceAll(value, `\n`, "\n"), "\n") {
+		terms = append(terms, base64Run.FindAllString(line, -1)...)
+	}
+	return terms
+}
+
+// FleetKeyID returns the fleet key id of the stored credential, or "" when there is none. It reads only that field, so a
+// credential whose key cannot be parsed still reports it.
+func FleetKeyID(config configuration.Configuration) (string, error) {
+	value, err := config.GetStringWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	if err != nil {
+		return "", err
+	}
+	var stored storedCredential
+	if json.Unmarshal([]byte(value), &stored) != nil {
+		return "", nil //nolint:nilerr // a malformed value holds no fleet key id
+	}
+	return stored.FleetKeyID, nil
 }

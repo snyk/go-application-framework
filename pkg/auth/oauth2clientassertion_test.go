@@ -76,7 +76,7 @@ func Test_Authenticate_ClientAssertionGrant(t *testing.T) {
 	err := authenticator.Authenticate()
 	require.NoError(t, err)
 
-	token := config.GetString(CONFIG_KEY_OAUTH_TOKEN)
+	token := config.GetString(CONFIG_KEY_MACHINE_TOKEN)
 	assert.NotEmpty(t, token)
 
 	assert.Equal(t, 1, provider.calls)
@@ -182,7 +182,7 @@ func Test_AddAuthenticationHeader_ClientAssertionGrant_ConfigFileDoesNotExistYet
 	require.NoError(t, err)
 	var doc map[string]any
 	require.NoError(t, json.Unmarshal(contents, &doc))
-	storedToken, ok := doc[CONFIG_KEY_OAUTH_TOKEN].(string)
+	storedToken, ok := doc[CONFIG_KEY_MACHINE_TOKEN].(string)
 	require.True(t, ok, "the minted token is persisted")
 	var token oauth2.Token
 	require.NoError(t, json.Unmarshal([]byte(storedToken), &token))

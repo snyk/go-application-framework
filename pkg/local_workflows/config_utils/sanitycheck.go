@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/snyk/go-application-framework/internal/activecredential"
 	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/pkg/auth"
 	"github.com/snyk/go-application-framework/pkg/configuration"
@@ -43,7 +44,7 @@ func CheckSanity(config configuration.Configuration) []SanityCheckResult {
 	}
 
 	if keysSpecified := config.GetAllKeysThatContainValues(configuration.API_URL); len(keysSpecified) > 0 {
-		audience, err := auth.GetAudienceClaimFromOauthToken(config.GetString(auth.CONFIG_KEY_OAUTH_TOKEN))
+		audience, err := auth.GetAudienceClaimFromOauthToken(config.GetString(activecredential.OAuthTokenKey(config)))
 		if err == nil && len(audience) > 0 {
 			clonedConfig := config.Clone()
 			clonedConfig.AddDefaultValue(configuration.API_URL, nil)

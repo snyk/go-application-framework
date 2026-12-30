@@ -153,15 +153,14 @@ func Test_auth_privateKeySecret_replacesTheStoredUserTokensWithTheMintedToken(t 
 
 	stored := env.storedValues(t)
 	for key := range userTokens {
-		if key != auth.CONFIG_KEY_OAUTH_TOKEN {
-			assert.NotContains(t, stored, key)
-			assert.Empty(t, env.engine.GetConfiguration().GetString(key), "the engine's own configuration no longer holds %s", key)
-		}
+		assert.NotContains(t, stored, key)
+		assert.Empty(t, env.engine.GetConfiguration().GetString(key), "the engine's own configuration no longer holds %s", key)
 	}
 	assert.Contains(t, stored, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-	assert.NotEqual(t, userTokens[auth.CONFIG_KEY_OAUTH_TOKEN], env.engine.GetConfiguration().GetString(auth.CONFIG_KEY_OAUTH_TOKEN))
-	minted, err := auth.GetOAuthToken(env.engine.GetConfiguration())
+	assert.Contains(t, stored, auth.CONFIG_KEY_MACHINE_TOKEN)
+	minted, err := auth.GetOAuthTokenFromKey(env.engine.GetConfiguration(), auth.CONFIG_KEY_MACHINE_TOKEN)
 	require.NoError(t, err)
+	require.NotNil(t, minted)
 	require.Equal(t, http.StatusOK, env.whoamiInNewProcess(t))
 	assert.Equal(t, []string{minted.AccessToken}, env.server.BearerTokens(), "the next process sends the token minted by the login")
 }

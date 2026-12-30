@@ -2,10 +2,12 @@ package configuration
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -49,6 +51,16 @@ type Configuration interface {
 	Set(key string, value interface{})
 	Get(key string) interface{}
 	Unset(key string)
+	// SetWithError is like Set, but it writes a key marked by PersistInStorage under the storage lock, returns the
+	// storage error and leaves memory unchanged on failure. A persisted key without a storage returns ErrNoStorage.
+	// It must not be called while holding the storage lock, which is not re-entrant.
+	SetWithError(ctx context.Context, key string, value interface{}) error
+	// UnsetWithError deletes key and its alternative keys from the storage and from memory. Unlike Unset, it does
+	// not mark them for PersistInStorage. It writes under the storage lock, returns the storage error and leaves
+	// memory unchanged on failure. Without a storage, or when the storage returns ErrNoStorage, it only deletes them
+	// from memory.
+	// It must not be called while holding the storage lock, which is not re-entrant.
+	UnsetWithError(ctx context.Context, key string) error
 	IsSet(key string) bool
 	GetString(key string) string
 	GetStringWithError(key string) (string, error)
@@ -76,6 +88,7 @@ type Configuration interface {
 
 	// PersistInStorage ensures that when Set is called with the given key, it will be persisted in the config file.
 	PersistInStorage(key string)
+	// SetStorage replaces the storage. A BoundStorage is bound to this configuration first.
 	SetStorage(storage Storage)
 	GetStorage() Storage
 
@@ -303,7 +316,11 @@ func StorageLocation(config Configuration) string {
 	if config == nil {
 		return ""
 	}
-	js, ok := config.GetStorage().(*JsonStorage)
+	storage := config.GetStorage()
+	if bound, ok := storage.(BoundStorage); ok {
+		storage = bound.Inner()
+	}
+	js, ok := storage.(*JsonStorage)
 	if !ok || js == nil || !filepath.IsAbs(js.path) {
 		return ""
 	}
@@ -419,7 +436,6 @@ func (ev *extendedViper) pinFile() error {
 		ev.useMemory()
 		return err
 	}
-
 	path := filepath.Clean(ev.pinnedFile)
 	ev.storage = NewJsonStorage(path, WithConfiguration(ev), withBlankFileAsEmpty(), withExactNumbers())
 	ev.configType = jsonFile
@@ -477,6 +493,18 @@ func validatePinnedFile(path string) error {
 	return nil
 }
 
+// validateFileOptions rejects modes that omit owner read/write or grant group/other write, execute, or
+// non-permission bits, and rejects group IDs outside [0, math.MaxUint32).
+func validateFileOptions(mode *fs.FileMode, group *int) error {
+	if mode != nil && (*mode&0o600 != 0o600 || *mode&^0o644 != 0) {
+		return fmt.Errorf("configuration file mode %#o must allow owner read/write and disallow group/other write or execute", *mode)
+	}
+	if group != nil && (*group < 0 || int64(*group) >= math.MaxUint32) {
+		return fmt.Errorf("configuration file group ID %d must be in [0, %d)", *group, int64(math.MaxUint32))
+	}
+	return nil
+}
+
 func readConfigFilesIntoViper(files []string, config *extendedViper) error {
 	configPath, err := basePath()
 	if err != nil {
@@ -513,7 +541,8 @@ func readConfigFilesIntoViper(files []string, config *extendedViper) error {
 // explicit MACHINE_ID, are not visible; Set what is needed.
 //
 // Persisted keys are copied, so a Set of one of them writes to the storage of the result. Without a storage, for example
-// without WithPinnedFile, Set changes memory only; CheckStorage tells why.
+// without WithPinnedFile, Set changes memory only; CheckStorage tells why. A BoundStorage of base is bound to the result
+// around the result's own file storage.
 //
 // A cache enabled on base is enabled on the result, with the TTL of base, unless opts enable a cache. Values are not
 // carried over, so a cache that base has turned off with its CONFIG_CACHE_DISABLED value is enabled on the result.
@@ -545,12 +574,26 @@ func Derive(base Configuration, opts ...Opts) (Configuration, error) {
 	if err != nil {
 		log.Printf("configuration: continuing in memory, %v", err)
 	}
+	derived.bindStorageOf(src)
 
 	// last, so that the caller's cache option wins and no cache is set up for an invalid file
 	if hasCache && derived.defaultCache == nil {
 		WithCachingEnabled(cacheTTL)(derived)
 	}
 	return derived, nil
+}
+
+// bindStorageOf wraps the file storage of ev in the BoundStorage of src. Without a file storage, ev stays in memory.
+func (ev *extendedViper) bindStorageOf(src *extendedViper) {
+	bound, ok := src.GetStorage().(BoundStorage)
+	if !ok {
+		return
+	}
+	ev.mutex.Lock()
+	defer ev.mutex.Unlock()
+	if ev.storage != nil {
+		ev.storage = bound.Bind(ev, ev.storage)
+	}
 }
 
 // copyRegistrationsTo copies the registrations of ev to dst, where registrations already in dst win. It reports whether ev
@@ -768,7 +811,7 @@ func (ev *extendedViper) bindEnv(key string) error {
 	return ev.viper.BindEnv(key)
 }
 
-// IsSet returns true if a value for the given key was explicitly set
+// IsSet returns true if a value for the given key was explicitly set.
 func (ev *extendedViper) IsSet(key string) bool {
 	ev.mutex.RLock()
 	defer ev.mutex.RUnlock()
@@ -804,6 +847,62 @@ func (ev *extendedViper) Unset(key string) {
 	for _, otherKey := range ev.GetAlternativeKeys(key) {
 		ev.PersistInStorage(otherKey)
 		ev.Set(otherKey, keyDeleted)
+	}
+}
+
+// SetWithError implements Configuration.SetWithError.
+func (ev *extendedViper) SetWithError(ctx context.Context, key string, value interface{}) error {
+	ev.mutex.Lock()
+	if !ev.persistedKeys[key] {
+		ev.viper.Set(key, value)
+		ev.clearCache(key)
+		ev.mutex.Unlock()
+		return nil
+	}
+	ev.mutex.Unlock()
+	return ev.persistThenApply(ctx, []string{key}, value)
+}
+
+// UnsetWithError implements Configuration.UnsetWithError.
+func (ev *extendedViper) UnsetWithError(ctx context.Context, key string) error {
+	keys := append([]string{key}, ev.GetAlternativeKeys(key)...)
+	err := ev.persistThenApply(ctx, keys, keyDeleted)
+	if !errors.Is(err, ErrNoStorage) {
+		return err
+	}
+	ev.mutex.Lock()
+	defer ev.mutex.Unlock()
+	ev.apply(keys, keyDeleted)
+	return nil
+}
+
+func (ev *extendedViper) persistThenApply(ctx context.Context, keys []string, value interface{}) error {
+	storage := ev.GetStorage()
+	if !hasStorage(storage) {
+		return ErrNoStorage
+	}
+	if err := storage.Lock(ctx, storageLockRetryDelay); err != nil {
+		return fmt.Errorf("failed locking the configuration storage: %w", err)
+	}
+	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
+
+	for _, key := range keys {
+		if err := storage.Set(key, value); err != nil {
+			return err
+		}
+	}
+
+	ev.mutex.Lock()
+	defer ev.mutex.Unlock()
+	ev.apply(keys, value)
+	return nil
+}
+
+// apply sets keys in memory; the caller holds ev.mutex.
+func (ev *extendedViper) apply(keys []string, value interface{}) {
+	for _, key := range keys {
+		ev.viper.Set(key, value)
+		ev.clearCache(key)
 	}
 }
 
@@ -1066,6 +1165,9 @@ func (ev *extendedViper) PersistInStorage(key string) {
 func (ev *extendedViper) SetStorage(storage Storage) {
 	ev.mutex.Lock()
 	defer ev.mutex.Unlock()
+	if bound, ok := storage.(BoundStorage); ok {
+		storage = bound.Bind(ev, nil)
+	}
 	ev.storage = storage
 }
 

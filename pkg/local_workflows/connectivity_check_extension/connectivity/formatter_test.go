@@ -485,6 +485,21 @@ func Test_Formatter_FormatResult(t *testing.T) {
 			},
 		},
 		{
+			name: "machine credential skips org listing",
+			result: &ConnectivityCheckResult{
+				TokenPresent:    true,
+				OrgCheckSkipped: true,
+			},
+			expectOrgSection: true,
+			assertions: func(t *testing.T, parsed parsedFormatterOutput) {
+				t.Helper()
+				assert.Contains(t, parsed.sectionLines[sectionOrganizations], "✓ Authentication token is configured")
+				assert.Contains(t, parsed.sectionLines[sectionOrganizations], "Organization listing is not available for machine credentials")
+
+				parsed.assertDoesNotContainSubstring(t, "No organizations found")
+			},
+		},
+		{
 			name: "token present but empty organizations",
 			result: &ConnectivityCheckResult{
 				TokenPresent:  true,

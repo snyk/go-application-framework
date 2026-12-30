@@ -24,10 +24,16 @@ func WithClientAssertionProvider(clientID string, p ClientAssertionProvider) OAu
 		authenticator.assertionProvider = p
 		authenticator.grantType = ClientCredentialsGrant
 		authenticator.tokenRefresherFunc = authenticator.refreshTokenClientAssertion
+		authenticator.tokenKey = CONFIG_KEY_MACHINE_TOKEN
 	}
 }
 
-// WithClientIdentity authenticates as identity.ClientID with client assertions signed by identity.Signer.
+// WithClientIdentity authenticates as identity.ClientID with client assertions signed by identity.Signer. A cached
+// token is reused only when it was issued for identity.Origin, if the identity has one.
 func WithClientIdentity(identity machinecredential.Identity) OAuth2AuthenticatorOption {
-	return WithClientAssertionProvider(identity.ClientID, identity.Signer)
+	withProvider := WithClientAssertionProvider(identity.ClientID, identity.Signer)
+	return func(authenticator *oAuth2Authenticator) {
+		withProvider(authenticator)
+		authenticator.origin = identity.Origin
+	}
 }

@@ -19,11 +19,14 @@ import (
 
 	"github.com/snyk/go-httpauth/pkg/httpauth"
 
+	"github.com/snyk/go-application-framework/internal/activecredential"
 	"github.com/snyk/go-application-framework/internal/api"
+	"github.com/snyk/go-application-framework/internal/configprofile"
 	"github.com/snyk/go-application-framework/internal/constants"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineid"
 	"github.com/snyk/go-application-framework/internal/presenters"
+	"github.com/snyk/go-application-framework/internal/systemscope"
 	"github.com/snyk/go-application-framework/internal/utils"
 	"github.com/snyk/go-application-framework/pkg/analytics"
 	"github.com/snyk/go-application-framework/pkg/auth"
@@ -52,7 +55,7 @@ const (
 	orgLookupDefaultFailed      OrgLookup = "default_failed"
 
 	// defaultProfileDirName is the name of the profile directory in the default storage directory.
-	defaultProfileDirName = "snyk_profiles"
+	defaultProfileDirName = configprofile.DirName
 )
 
 type instrumentationRecorder struct {
@@ -110,7 +113,7 @@ func defaultFuncOrganization(engine workflow.Engine, config configuration.Config
 		logger.Print("Failed to add dependency for ORGANIZATION:", err)
 	}
 	// the organization is looked up with these credentials, so a clone changing them must not reuse a cached value
-	for _, credentialKey := range []string{configuration.AUTHENTICATION_TOKEN, configuration.AUTHENTICATION_BEARER_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN} {
+	for _, credentialKey := range []string{configuration.AUTHENTICATION_TOKEN, configuration.AUTHENTICATION_BEARER_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, auth.CONFIG_KEY_MACHINE_TOKEN} {
 		err = config.AddKeyDependency(configuration.ORGANIZATION, credentialKey)
 		if err != nil {
 			logger.Print("Failed to add dependency for ORGANIZATION:", err)
@@ -159,7 +162,7 @@ func defaultFuncOrganization(engine workflow.Engine, config configuration.Config
 
 func defaultFuncTenantId(engine workflow.Engine, config configuration.Configuration, logger *zerolog.Logger, apiClientFactory func(url string, client *http.Client) api.ApiClient) configuration.DefaultValueFunction {
 	// the tenant is looked up with these credentials and for this org, so a clone changing them must not reuse a cached value
-	for _, key := range []string{configuration.API_URL, configuration.AUTHENTICATION_TOKEN, configuration.AUTHENTICATION_BEARER_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, configuration.FF_OAUTH_AUTH_FLOW_ENABLED, configuration.ORGANIZATION} {
+	for _, key := range []string{configuration.API_URL, configuration.AUTHENTICATION_TOKEN, configuration.AUTHENTICATION_BEARER_TOKEN, auth.CONFIG_KEY_OAUTH_TOKEN, auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_ACTIVE_CREDENTIAL, configuration.ORGANIZATION} {
 		if err := config.AddKeyDependency(configuration.TENANT, key); err != nil {
 			logger.Print("Failed to add dependency for TENANT:", err)
 		}
@@ -180,15 +183,11 @@ func defaultFuncTenantId(engine workflow.Engine, config configuration.Configurat
 }
 
 func lookupTenantId(engine workflow.Engine, c configuration.Configuration, apiClientFactory func(url string, client *http.Client) api.ApiClient) (string, error) {
-	_, err := machinecredential.LoadIdentity(c)
-	if err != nil && !errors.Is(err, machinecredential.ErrNotEnrolled) {
-		return "", err
-	}
 	client := workflow.CreateNetworkAccessFromEngine(engine, c).GetHttpClient()
 	apiClient := apiClientFactory(c.GetString(configuration.API_URL), client)
 
-	// only a machine can read its own record, and requests go out as the machine only when the OAuth flow is on
-	if err == nil && c.GetBool(configuration.FF_OAUTH_AUTH_FLOW_ENABLED) {
+	// only a machine can read its own record
+	if auth.CredentialKind(c.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL)) == auth.CredentialKindMachine {
 		return apiClient.GetMachineTenantId(context.Background())
 	}
 
@@ -202,17 +201,46 @@ func lookupTenantId(engine workflow.Engine, c configuration.Configuration, apiCl
 	return apiClient.GetTenantIdFromOrgId(context.Background(), orgId)
 }
 
+// boundOrigin returns the origin of the machine credential while it is the active credential, and "" otherwise.
+func boundOrigin(config configuration.Configuration) string {
+	if auth.CurrentCredential(config) != auth.CredentialKindMachine {
+		return ""
+	}
+	return machinecredential.BoundOrigin(config)
+}
+
+// defaultFuncAdditionalAuthUrls drops the additional URLs while the machine credential is bound, so its tokens go only
+// to its origin.
+func defaultFuncAdditionalAuthUrls(config configuration.Configuration, logger *zerolog.Logger) configuration.DefaultValueFunction {
+	for _, key := range []string{auth.CONFIG_KEY_ACTIVE_CREDENTIAL, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE} {
+		if err := config.AddKeyDependency(configuration.AUTHENTICATION_ADDITIONAL_URLS, key); err != nil {
+			logger.Print("Failed to add dependency for AUTHENTICATION_ADDITIONAL_URLS:", err)
+		}
+	}
+	return func(c configuration.Configuration, existingValue any) (any, error) {
+		if boundOrigin(c) != "" {
+			return nil, nil
+		}
+		return existingValue, nil
+	}
+}
+
 func defaultFuncApiUrl(globalConfig configuration.Configuration, logger *zerolog.Logger) configuration.DefaultValueFunction {
 	err := globalConfig.AddKeyDependency(configuration.API_URL, configuration.AUTHENTICATION_TOKEN)
 	if err != nil {
 		logger.Print("Failed to add dependency for API_URL:", err)
 	}
-	err = globalConfig.AddKeyDependency(configuration.API_URL, auth.CONFIG_KEY_OAUTH_TOKEN)
-	if err != nil {
-		logger.Print("Failed to add dependency for API_URL:", err)
+	for _, key := range []string{auth.CONFIG_KEY_OAUTH_TOKEN, auth.CONFIG_KEY_MACHINE_TOKEN, auth.CONFIG_KEY_ACTIVE_CREDENTIAL, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE} {
+		if err = globalConfig.AddKeyDependency(configuration.API_URL, key); err != nil {
+			logger.Print("Failed to add dependency for API_URL:", err)
+		}
 	}
 
 	callback := func(config configuration.Configuration, existingValue interface{}) (interface{}, error) {
+		if origin := boundOrigin(config); origin != "" {
+			return origin, nil
+		}
+
 		urlString := constants.SNYK_DEFAULT_API_URL
 		authToken := config.GetString(configuration.AUTHENTICATION_TOKEN)
 
@@ -223,8 +251,8 @@ func defaultFuncApiUrl(globalConfig configuration.Configuration, logger *zerolog
 			}
 		}
 
-		// If an oauth token is provided, with a URL in the audience claim, use that instead
-		urlFromOauthToken, err := auth.GetAudienceClaimFromOauthToken(config.GetString(auth.CONFIG_KEY_OAUTH_TOKEN))
+		// If the active credential has an oauth token with a URL in the audience claim, use that instead
+		urlFromOauthToken, err := auth.GetAudienceClaimFromOauthToken(config.GetString(activecredential.OAuthTokenKey(config)))
 		if err != nil {
 			logger.Warn().Err(err).Msg("failed to read oauth token")
 		}
@@ -455,6 +483,7 @@ func initConfiguration(engine workflow.Engine, config configuration.Configuratio
 	config.AddDefaultValue(configuration.TEMP_DIR_PATH, defaultTempDirectory(engine, logger))
 
 	config.AddDefaultValue(configuration.API_URL, defaultFuncApiUrl(config, logger))
+	config.AddDefaultValue(configuration.AUTHENTICATION_ADDITIONAL_URLS, defaultFuncAdditionalAuthUrls(config, logger))
 
 	err = config.AddKeyDependency(configuration.WEB_APP_URL, configuration.API_URL)
 	if err != nil {
@@ -470,6 +499,16 @@ func initConfiguration(engine workflow.Engine, config configuration.Configuratio
 
 		return appUrl, nil
 	})
+
+	config.AddDefaultValue(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, configuration.StandardDefaultValueFunction(false))
+	machinecredential.RegisterSystemCredential(config, logger)
+	config.SetStorage(systemscope.NewRouter(config.GetStorage(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, machinecredential.IsSystemWrite))
+	if err = auth.RegisterActiveCredential(config); err != nil {
+		logger.Print("Failed to add dependency for the active credential:", err)
+	}
+	if err = auth.RegisterMachineFleetKeyID(config); err != nil {
+		logger.Print("Failed to add dependency for the machine fleet key id:", err)
+	}
 
 	config.AddDefaultValue(configuration.ORGANIZATION, defaultFuncOrganization(engine, config, logger, apiClientFactory))
 	config.AddDefaultValue(configuration.ORGANIZATION_SLUG, defaultFuncOrganizationSlug(engine, config, logger, apiClientFactory))
@@ -554,6 +593,20 @@ func CreateAppEngineWithOptions(opts ...Opts) workflow.Engine {
 }
 
 func createAppEngine(machineIDOpts []machineid.ResolveOption, opts ...Opts) workflow.Engine {
+	engine := createConfiguredEngine(machineIDOpts, opts...)
+	engine.AddExtensionInitializer(localworkflows.Init)
+	return engine
+}
+
+// CreateConfiguredEngineWithOptions creates a workflow engine with the same configuration defaults as
+// CreateAppEngineWithOptions but registers no workflows. The caller adds an extension initializer for each
+// workflow it invokes, including any workflow those invoke; invoking an unregistered workflow fails. A binary
+// that uses only this constructor does not link the built-in workflows it does not register.
+func CreateConfiguredEngineWithOptions(opts ...Opts) workflow.Engine {
+	return createConfiguredEngine(nil, opts...)
+}
+
+func createConfiguredEngine(machineIDOpts []machineid.ResolveOption, opts ...Opts) workflow.Engine {
 	engine := workflow.NewDefaultWorkFlowEngine()
 
 	for _, opt := range opts {
@@ -564,8 +617,6 @@ func createAppEngine(machineIDOpts []machineid.ResolveOption, opts ...Opts) work
 	if config != nil {
 		initConfiguration(engine, config, engine.GetLogger(), nil, machineIDOpts...)
 	}
-
-	engine.AddExtensionInitializer(localworkflows.Init)
 	return engine
 }
 
