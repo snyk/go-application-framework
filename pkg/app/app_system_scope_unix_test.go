@@ -290,17 +290,15 @@ func Test_SystemScope_TheEngineCannotWriteTheSystemCredential(t *testing.T) {
 	config := engine.GetConfiguration()
 
 	require.NoError(t, config.SetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "planted"))
-	value, layer, err := configuration.GetWithLayer(config, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-	require.NoError(t, err)
-	assert.Equal(t, "planted", value)
-	assert.Empty(t, layer, "the write lands in the user's file")
-	require.NoError(t, config.UnsetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
+	assert.Equal(t, "planted", config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, enrolled, content)
-	_, layer, err = configuration.GetWithLayer(config, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	assert.Equal(t, enrolled, content, "the write lands in the user's file")
+	require.NoError(t, config.UnsetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
+	content, err = os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, machinecredential.SystemLayer, layer)
+	assert.Equal(t, enrolled, content)
+	assert.NotEmpty(t, machinecredential.StoredClientID(config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)), "the system credential applies again")
 	assert.Equal(t, string(auth.CredentialKindMachine), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
 }
 

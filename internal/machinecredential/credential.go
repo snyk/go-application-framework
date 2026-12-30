@@ -116,26 +116,21 @@ func encode(credential Credential) (string, error) {
 	return string(value), nil
 }
 
-// Load reads the stored credential, or returns ErrNotEnrolled when no scope holds one. A credential from SystemLayer
-// must name its origin. An unreadable or invalid system scope file returns an error that names the file without
-// repeating its content.
+// Load reads the stored credential, or returns ErrNotEnrolled when none is stored. An unreadable or invalid system
+// scope file returns an error that names the file without repeating its content.
 func Load(config configuration.Configuration) (Credential, error) {
-	credential, _, err := load(config)
-	return credential, err
-}
-
-// load reads and decodes the stored credential and reports whether it came from SystemLayer, both from one read.
-func load(config configuration.Configuration) (Credential, bool, error) {
-	value, layer, err := configuration.GetStringWithLayer(config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-	system := layer == SystemLayer
-	var credential Credential
-	if err == nil {
-		credential, err = decode(value, system)
+	raw, err := config.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	if err != nil {
+		return Credential{}, err
 	}
-	if system && err != nil && !errors.Is(err, ErrNotEnrolled) {
-		err = fmt.Errorf("the system scope machine credential in %s cannot be used: %w", systemFileOf(config), err)
+	if raw == nil || configuration.IsKeyDeleted(raw) {
+		return Credential{}, ErrNotEnrolled
 	}
-	return credential, system, err
+	value, isString := raw.(string)
+	if !isString {
+		return Credential{}, fmt.Errorf("value for key %s is not a string", CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	}
+	return decode(value, false)
 }
 
 func decode(value string, requireOrigin bool) (Credential, error) {
@@ -183,20 +178,16 @@ type Identity struct {
 	// Origin is the API origin the credential is bound to, or "" when it is not bound.
 	Origin string
 	Signer Signer
-	// System is true for a credential from SystemLayer, the system scope.
-	System bool
 }
 
-// LoadIdentity reads the stored credential as an Identity, or returns ErrNotEnrolled when there is none. A credential
-// from SystemLayer must name its origin, and its error names the file without repeating its content.
+// LoadIdentity reads the stored credential as an Identity, or returns ErrNotEnrolled when there is none. An unreadable
+// or invalid system scope file returns an error that names the file without repeating its content.
 func LoadIdentity(config configuration.Configuration) (Identity, error) {
-	credential, system, err := load(config)
+	credential, err := Load(config)
 	if err != nil {
 		return Identity{}, err
 	}
-	identity := credential.Identity()
-	identity.System = system
-	return identity, nil
+	return credential.Identity(), nil
 }
 
 // Identity returns credential as an Identity, for a credential that is not stored yet.
@@ -206,17 +197,16 @@ func (c Credential) Identity() Identity {
 
 // SecretTerms returns the values of the stored credentials that must not appear in logs: the PEM of
 // the key and each of its lines. The client id is deliberately left out. It reads the stored values
-// without validating them, so it also covers a credential Load rejects, and the system scope value
-// even when it is not JSON.
+// without validating them, so it also covers a credential Load rejects, and a value that is not JSON, whatever its
+// source.
 func SecretTerms(config configuration.Configuration) []string {
-	value, layer, err := configuration.GetStringWithLayer(config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-	if err != nil {
+	//nolint:errcheck // a value that cannot be used is still returned, and must be redacted
+	raw, _ := config.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	value, isString := raw.(string)
+	if !isString {
 		return nil
 	}
-	var terms []string
-	if layer == SystemLayer {
-		terms = systemSecretTerms(value)
-	}
+	terms := keyLineTerms(value)
 	var stored storedCredential
 	if err := json.Unmarshal([]byte(value), &stored); err != nil {
 		return terms

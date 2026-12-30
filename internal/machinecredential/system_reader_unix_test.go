@@ -4,6 +4,7 @@ package machinecredential
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,10 +14,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
-
-const storedValue = `{"client_id":"id","private_key_pem":"pem","origin":"https://api.snyk.io"}`
 
 type systemFixture struct {
 	root     string
@@ -55,14 +55,14 @@ func (f *systemFixture) write(t *testing.T, content string) {
 	require.NoError(t, os.Chmod(f.path, 0o644))
 }
 
-// get reads the credential key from the system storage with the system scope on.
+// get reads the credential key through a configuration with the system scope on.
 func (f *systemFixture) get(t *testing.T) (any, error) {
 	t.Helper()
 	logger := zerolog.New(f.logs)
-	storage := newSystemStorage(newSystemReader(&logger, WithTrustedOwner(f.ownerUID), WithTrustRoot(f.root)), f.baseDir, "")
 	config := configuration.NewWithOpts()
+	RegisterSystemCredential(config, f.baseDir, &logger, WithTrustedOwner(f.ownerUID), WithTrustRoot(f.root))
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
-	return storage.Get(config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	return config.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 }
 
 func (f *systemFixture) resolve(t *testing.T) string {
@@ -74,6 +74,23 @@ func (f *systemFixture) resolve(t *testing.T) string {
 	return text
 }
 
+// storedValue is a usable system scope credential.
+var storedValue = func() string {
+	key, err := machineenrollment.GenerateKey()
+	if err != nil {
+		panic(err)
+	}
+	keyPEM, err := machineenrollment.EncodeKeyPEM(key)
+	if err != nil {
+		panic(err)
+	}
+	value, err := json.Marshal(map[string]string{"client_id": "id", "private_key_pem": string(keyPEM), "origin": "https://api.snyk.io"})
+	if err != nil {
+		panic(err)
+	}
+	return string(value)
+}()
+
 func storedDocument(value string) string {
 	return `{"` + CONFIG_KEY_MACHINE_IDENTITY_STORAGE + `":` + quoteJSON(value) + `,"snyk_token":"a-setting"}`
 }
@@ -83,7 +100,7 @@ func TestSystemReader(t *testing.T) {
 		arrange func(t *testing.T, f *systemFixture)
 		want    string
 		wantErr error
-		warning string
+		errText string
 	}{
 		"trusted file gives the stored value": {
 			arrange: func(t *testing.T, f *systemFixture) { t.Helper(); f.write(t, storedDocument(storedValue)) },
@@ -91,6 +108,9 @@ func TestSystemReader(t *testing.T) {
 		},
 		"missing file is absent without a warning": {
 			arrange: func(*testing.T, *systemFixture) {},
+		},
+		"missing file in a writable base directory is absent": {
+			arrange: func(t *testing.T, f *systemFixture) { t.Helper(); require.NoError(t, os.Chmod(f.baseDir, 0o775)) },
 		},
 		"whitespace-only file is absent without a warning": {
 			arrange: func(t *testing.T, f *systemFixture) { t.Helper(); f.write(t, " \n\t\n") },
@@ -116,7 +136,7 @@ func TestSystemReader(t *testing.T) {
 				f.write(t, storedDocument(storedValue))
 				f.ownerUID++
 			},
-			warning: "owned by uid",
+			errText: "owned by uid",
 		},
 		"group writable file": {
 			arrange: func(t *testing.T, f *systemFixture) {
@@ -124,7 +144,7 @@ func TestSystemReader(t *testing.T) {
 				f.write(t, storedDocument(storedValue))
 				require.NoError(t, os.Chmod(f.path, 0o664))
 			},
-			warning: "writable by group or others",
+			errText: "writable by group or others",
 		},
 		"writable base directory": {
 			arrange: func(t *testing.T, f *systemFixture) {
@@ -132,7 +152,7 @@ func TestSystemReader(t *testing.T) {
 				f.write(t, storedDocument(storedValue))
 				require.NoError(t, os.Chmod(f.baseDir, 0o775))
 			},
-			warning: "writable by group or others",
+			errText: "writable by group or others",
 		},
 		"writable directory above the base directory": {
 			arrange: func(t *testing.T, f *systemFixture) {
@@ -140,7 +160,7 @@ func TestSystemReader(t *testing.T) {
 				f.write(t, storedDocument(storedValue))
 				require.NoError(t, os.Chmod(f.root, 0o777))
 			},
-			warning: "writable by group or others",
+			errText: "writable by group or others",
 		},
 		"symlink at the file": {
 			arrange: func(t *testing.T, f *systemFixture) {
@@ -149,7 +169,7 @@ func TestSystemReader(t *testing.T) {
 				require.NoError(t, os.WriteFile(target, []byte(storedDocument(storedValue)), 0o644))
 				require.NoError(t, os.Symlink(target, f.path))
 			},
-			warning: "symbolic link",
+			errText: "symbolic link",
 		},
 		"symlink at the base directory": {
 			arrange: func(t *testing.T, f *systemFixture) {
@@ -159,7 +179,7 @@ func TestSystemReader(t *testing.T) {
 				require.NoError(t, os.Rename(f.baseDir, moved))
 				require.NoError(t, os.Symlink(moved, f.baseDir))
 			},
-			warning: "symbolic link",
+			errText: "symbolic link",
 		},
 		"symlink at the base directory given with a trailing slash": {
 			arrange: func(t *testing.T, f *systemFixture) {
@@ -170,18 +190,18 @@ func TestSystemReader(t *testing.T) {
 				require.NoError(t, os.Symlink(moved, f.baseDir))
 				f.reopen(t, f.baseDir+string(filepath.Separator))
 			},
-			warning: "symbolic link",
+			errText: "symbolic link",
 		},
 		"directory at the file": {
 			arrange: func(t *testing.T, f *systemFixture) { t.Helper(); require.NoError(t, os.Mkdir(f.path, 0o755)) },
-			warning: "not a regular file",
+			errText: "not a regular file",
 		},
 		"file over the size cap": {
 			arrange: func(t *testing.T, f *systemFixture) {
 				t.Helper()
 				f.write(t, storedDocument(strings.Repeat("a", maxSystemFileSize)))
 			},
-			warning: "larger than",
+			errText: "larger than",
 		},
 		"unreadable file": {
 			arrange: func(t *testing.T, f *systemFixture) {
@@ -192,28 +212,31 @@ func TestSystemReader(t *testing.T) {
 				f.write(t, storedDocument(storedValue))
 				require.NoError(t, os.Chmod(f.path, 0o000))
 			},
-			warning: "permission denied",
+			errText: "permission denied",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newSystemFixture(t)
 			tc.arrange(t, f)
 
-			if tc.wantErr != nil {
-				value, err := f.get(t)
+			value, err := f.get(t)
+			assert.Empty(t, f.logs.String())
+			switch {
+			case tc.wantErr != nil:
 				require.ErrorIs(t, err, tc.wantErr)
-				assert.Nil(t, value)
 				assert.NotContains(t, err.Error(), "half")
-				return
+			case tc.errText != "":
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), f.path)
+				assert.Contains(t, err.Error(), tc.errText)
+			default:
+				require.NoError(t, err)
+				if tc.want == "" {
+					assert.Empty(t, value)
+				} else {
+					assert.Equal(t, tc.want, value)
+				}
 			}
-			assert.Equal(t, tc.want, f.resolve(t))
-			if tc.warning == "" {
-				assert.Empty(t, f.logs.String())
-				return
-			}
-			assert.Contains(t, f.logs.String(), `"level":"warn"`)
-			assert.Contains(t, f.logs.String(), f.path)
-			assert.Contains(t, f.logs.String(), tc.warning)
 		})
 	}
 }
@@ -244,9 +267,9 @@ func TestSystemReader_WritableParentOfASymlinkTargetIsRejected(t *testing.T) {
 	require.NoError(t, os.Symlink(target, link))
 	f.reopen(t, filepath.Join(link, "snyk"))
 
-	assert.Empty(t, f.resolve(t))
-	assert.Contains(t, f.logs.String(), `"level":"warn"`)
-	assert.Contains(t, f.logs.String(), "writable by group or others")
+	_, err := f.get(t)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "writable by group or others")
 }
 
 func TestSystemReader_LeavesTheFileAlone(t *testing.T) {

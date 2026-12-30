@@ -9,7 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -52,7 +51,7 @@ func newSystemScopeConfig(t *testing.T, baseDir string, reads *atomic.Int32) con
 	return config
 }
 
-func TestSystemStorage_FlagOffNeverReadsTheFile(t *testing.T) {
+func TestSystemCredential_FlagOffNeverReadsTheFile(t *testing.T) {
 	baseDir := t.TempDir()
 	writeSystemFile(t, baseDir, "", systemValue)
 	config := configuration.NewWithOpts()
@@ -63,32 +62,33 @@ func TestSystemStorage_FlagOffNeverReadsTheFile(t *testing.T) {
 		}
 	})
 
-	value, layer, err := configuration.GetWithLayer(config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
+	value, err := config.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 	require.NoError(t, err)
 	assert.Empty(t, value)
-	assert.Empty(t, layer)
 }
 
-func TestSystemStorage_EachProfileReadsOnlyItsOwnFile(t *testing.T) {
+func TestSystemCredential_EachProfileReadsOnlyItsOwnFile(t *testing.T) {
 	baseDir := t.TempDir()
 	writeSystemFile(t, baseDir, "", systemValue)
 	writeSystemFile(t, baseDir, "work", "work-value")
 	var reads atomic.Int32
-	base := newSystemStorage(newSystemReader(nil, withPlainReads(&reads)), baseDir, "")
+	base := newSystemScopeConfig(t, baseDir, &reads)
 
 	for name, want := range map[string]string{"work": "work-value", "home": "", profile.DefaultName: systemValue} {
-		storage, err := base.ForProfile(name)
+		derived, err := configuration.Derive(base)
 		require.NoError(t, err)
-		config := configuration.NewWithOpts()
-		require.NoError(t, configuration.AddLayer(config, SystemLayer, storage, CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
-		config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
-		assert.Equal(t, want, config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE), name)
+		profile.SetMarker(derived, name)
+		derived.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
+		value, _ := derived.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE) //nolint:errcheck // test values are not credentials
+		if want == "" {
+			assert.Empty(t, value, name)
+			continue
+		}
+		assert.Equal(t, want, value, name)
 	}
-	_, err := base.ForProfile("../escape")
-	assert.Error(t, err)
 }
 
-func TestSystemStorage_RefusesWritesAndLocks(t *testing.T) {
+func TestSystemCredential_AUserValueWinsAndAnUnsetShowsTheFileAgain(t *testing.T) {
 	baseDir := t.TempDir()
 	writeSystemFile(t, baseDir, "", systemValue)
 	path, err := SystemFilePath(baseDir, "")
@@ -96,35 +96,20 @@ func TestSystemStorage_RefusesWritesAndLocks(t *testing.T) {
 	before, err := os.ReadFile(path)
 	require.NoError(t, err)
 	var reads atomic.Int32
-	storage := newSystemStorage(newSystemReader(nil, withPlainReads(&reads)), baseDir, "")
 	config := newSystemScopeConfig(t, baseDir, &reads)
 
-	require.Error(t, storage.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "planted"))
-	require.Error(t, storage.Lock(t.Context(), time.Millisecond))
-	require.Error(t, storage.Unlock())
 	config.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "user-value")
+	assert.Equal(t, "user-value", config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
 	config.Unset(CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
 
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
-	assert.Equal(t, systemValue, config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE), "the layer shows through after an unset")
+	value, _ := config.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE) //nolint:errcheck // test values are not credentials
+	assert.Equal(t, systemValue, value, "the system file shows through after an unset")
 }
 
-func TestSystemStorage_RefusesEveryOtherKey(t *testing.T) {
-	baseDir := t.TempDir()
-	var reads atomic.Int32
-	storage := newSystemStorage(newSystemReader(nil, withPlainReads(&reads)), baseDir, "")
-	config := configuration.NewWithOpts()
-	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)
-
-	_, err := storage.Get(config, configuration.AUTHENTICATION_TOKEN)
-	require.Error(t, err)
-	require.Error(t, storage.Set(configuration.AUTHENTICATION_TOKEN, "value"))
-	assert.Zero(t, reads.Load())
-}
-
-func TestSystemStorage_ConcurrentResolvesAgree(t *testing.T) {
+func TestSystemCredential_ConcurrentResolvesAgree(t *testing.T) {
 	baseDir := t.TempDir()
 	writeSystemFile(t, baseDir, "", systemValue)
 	var reads atomic.Int32
@@ -133,13 +118,14 @@ func TestSystemStorage_ConcurrentResolvesAgree(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 16 {
 		wg.Go(func() {
-			assert.Equal(t, systemValue, config.GetString(CONFIG_KEY_MACHINE_IDENTITY_STORAGE))
+			value, _ := config.GetWithError(CONFIG_KEY_MACHINE_IDENTITY_STORAGE) //nolint:errcheck // test values are not credentials
+			assert.Equal(t, systemValue, value)
 		})
 	}
 	wg.Wait()
 }
 
-func TestSystemStorage_AnUnusableBaseDirectoryIsReportedOnce(t *testing.T) {
+func TestSystemCredential_AnUnusableBaseDirectoryIsReportedOnce(t *testing.T) {
 	logs := &bytes.Buffer{}
 	logger := zerolog.New(logs)
 	config := configuration.NewWithOpts()

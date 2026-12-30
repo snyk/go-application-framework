@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -427,6 +428,28 @@ func TestSecretTerms_IgnoresAPEMTooShortToBeAKey(t *testing.T) {
 
 	assert.NotContains(t, terms, "a", "it would redact every a in the logs")
 	assert.Empty(t, terms)
+}
+
+func TestSecretTerms_GivenAHalfWrittenCredentialInTheUsersFile_ThenItsKeyLinesAreSecret(t *testing.T) {
+	key, err := machineenrollment.GenerateKey()
+	require.NoError(t, err)
+	keyPEM, err := machineenrollment.EncodeKeyPEM(key)
+	require.NoError(t, err)
+	halfWritten, err := json.Marshal(`{"client_id":"machine-client","private_key_pem":"` + strings.ReplaceAll(string(keyPEM), "\n", `\n`))
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "snyk.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"`+machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE+`":`+string(halfWritten)+`}`), 0o600))
+	config, err := configuration.NewWithError(configuration.WithPinnedFile(path))
+	require.NoError(t, err)
+
+	terms := machinecredential.SecretTerms(config)
+
+	for _, line := range strings.Split(string(keyPEM), "\n") {
+		if len(line) >= 16 && !strings.HasPrefix(line, "-----") {
+			assert.Contains(t, terms, line)
+		}
+	}
+	assert.NotContains(t, terms, "machine-client")
 }
 
 func TestSave_OfADerivedConfigurationWritesOnlyThePinnedFile(t *testing.T) {

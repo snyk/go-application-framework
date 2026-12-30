@@ -39,7 +39,7 @@ func systemConfigWith(t *testing.T, value string) configuration.Configuration {
 	return newSystemScopeConfig(t, baseDir, &reads)
 }
 
-func TestLoadIdentity_ACredentialFromTheSystemLayerIsSystemAndBound(t *testing.T) {
+func TestLoadIdentity_ACredentialFromTheSystemFileIsBound(t *testing.T) {
 	config := systemConfigWith(t, encodeFields(t, map[string]string{
 		"client_id": "machine-client", "private_key_pem": validKeyPEM(t), "origin": "HTTPS://API.EU.SNYK.IO:443/path",
 	}))
@@ -47,7 +47,6 @@ func TestLoadIdentity_ACredentialFromTheSystemLayerIsSystemAndBound(t *testing.T
 	identity, err := LoadIdentity(config)
 
 	require.NoError(t, err)
-	assert.True(t, identity.System)
 	assert.Equal(t, "machine-client", identity.ClientID)
 	assert.Equal(t, "https://api.eu.snyk.io", identity.Origin)
 	assert.NotNil(t, identity.Signer)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 
 	"github.com/rs/zerolog"
@@ -51,17 +52,20 @@ func newSystemReader(logger *zerolog.Logger, opts ...SystemReaderOption) *system
 	return r
 }
 
-// read returns the settings of the trusted file at path under baseDir. A missing file, one that fails the trust check
-// and a blank file give no settings; a file that fails the trust check is reported as a warning. A trusted file that is
-// not a JSON object is an error, which does not repeat the content.
+// read returns the settings of the trusted file at path under baseDir. A missing file and a blank file give no
+// settings. A file that cannot be read, fails the trust check or is not a JSON object is an error, which does not
+// repeat the content.
 func (r *systemReader) read(path, baseDir string) (map[string]any, error) {
 	content, err := r.readFile(path, filepath.Clean(baseDir), r.ownerUID, r.trustRoot)
 	switch {
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errSystemScopeUnsupported):
 		return map[string]any{}, nil
 	case err != nil:
-		r.logger.Warn().Str("file", path).Err(err).Msg("ignoring the system scope file")
-		return map[string]any{}, nil
+		// the directory checks run first, so an untrusted directory without the file must not fail every request
+		if _, statErr := os.Lstat(path); errors.Is(statErr, fs.ErrNotExist) {
+			return map[string]any{}, nil
+		}
+		return nil, err
 	}
 	if len(bytes.TrimSpace(content)) == 0 {
 		return map[string]any{}, nil

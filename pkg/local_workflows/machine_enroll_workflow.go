@@ -346,12 +346,9 @@ func replacedCredentialLogger(invocationCtx workflow.InvocationContext, config c
 	var clientID string
 	var err error
 	if target.userScope {
-		previous, loadErr := machinecredential.LoadIdentity(config)
-		//nolint:errcheck // a failed read still names the layer it stopped at
-		_, layer, _ := configuration.GetWithLayer(config, machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-		if (loadErr == nil && previous.System) || (loadErr != nil && layer == machinecredential.SystemLayer) {
-			return func() {}
-		}
+		userScope := config.Clone()
+		userScope.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, false)
+		previous, loadErr := machinecredential.LoadIdentity(userScope)
 		clientID, err = previous.ClientID, loadErr
 	} else {
 		previous, previousErr := target.systemStorage.Previous()
