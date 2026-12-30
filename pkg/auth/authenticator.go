@@ -88,9 +88,8 @@ func CreateAuthenticator(config configuration.Configuration, httpClient *http.Cl
 }
 
 // CurrentCredential returns the kind of credential requests are authenticated with. It reads
-// CONFIG_KEY_ACTIVE_CREDENTIAL, whose default function a login replaces to force the user token. CreateAppEngine
-// registers the key; a configuration built without it has no default function for the key, so the kind is computed
-// here.
+// CONFIG_KEY_ACTIVE_CREDENTIAL, which CreateAppEngine registers; a configuration built without it has no default
+// function for the key, so the kind is computed here.
 func CurrentCredential(config configuration.Configuration) CredentialKind {
 	switch kind := CredentialKind(config.GetString(CONFIG_KEY_ACTIVE_CREDENTIAL)); kind {
 	case CredentialKindUser, CredentialKindMachine, CredentialKindNone:

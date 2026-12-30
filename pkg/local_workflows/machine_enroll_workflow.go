@@ -157,10 +157,7 @@ func prepareEnrollTarget(ctx context.Context, config configuration.Configuration
 		if err = checkCredentialStorage(ctx, storeTimeout, config); err != nil {
 			return enrollTarget{}, err
 		}
-		// The user scope credential wins over a system scope one, so the bound origin must not pick its API URL.
-		urlConfig := config.Clone()
-		urlConfig.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, false)
-		apiURL := urlConfig.GetString(configuration.API_URL)
+		apiURL := withoutStoredCredentials(config).GetString(configuration.API_URL)
 		origin, originErr := machinecredential.CanonicalOrigin(apiURL)
 		if originErr != nil {
 			return enrollTarget{}, fmt.Errorf("enrolling failed: %w", originErr)
@@ -168,9 +165,7 @@ func prepareEnrollTarget(ctx context.Context, config configuration.Configuration
 		return enrollTarget{userScope: true, apiURL: apiURL, origin: origin}, nil
 	}
 
-	// Ignore stored user/machine tokens and any prior system credential origin so only explicit
-	// API configuration (or the default endpoint) selects the enrollment target.
-	origin, err := machinecredential.CanonicalOrigin(apiURLWithoutStoredTokens(config))
+	origin, err := machinecredential.CanonicalOrigin(withoutStoredCredentials(config).GetString(configuration.API_URL))
 	if err != nil {
 		return enrollTarget{}, fmt.Errorf("enrolling in system scope failed: %w", err)
 	}
