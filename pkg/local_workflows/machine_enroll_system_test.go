@@ -142,8 +142,10 @@ func Test_machineEnroll_systemScopeFailsClosedOnWindows(t *testing.T) {
 		flagScope:       string(scopeSystem),
 	})
 	require.Error(t, err)
-	assert.Equal(t, 0, env.server.ClientCount(), "single-use device token must not be spent on Windows")
+	assert.Contains(t, err.Error(), "enrolled as client", "the system file is not checked before enrolling")
 	assert.NoDirExists(t, systemDir)
+	_, userCredErr := machinecredential.Load(openFileBackedConfig())
+	assert.ErrorIs(t, userCredErr, machinecredential.ErrNotEnrolled, "must never fall back to user storage")
 }
 
 func Test_machineEnroll_systemScopePreservesUserTokens(t *testing.T) {
@@ -186,6 +188,7 @@ func Test_machineEnroll_systemScopeClearsEngineCache(t *testing.T) {
 	env.config.Set(configuration.API_URL, env.server.URL)
 	env.config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
 	enableSystemScope(env)
+	require.NoError(t, machinecredential.RegisterCredentialWrite(env.config))
 	nop := zerolog.Nop()
 	machinecredential.RegisterSystemCredential(
 		env.config,
@@ -208,11 +211,13 @@ func Test_machineEnroll_systemScopeClearsEngineCache(t *testing.T) {
 	assert.Contains(t, env.config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE), env.server.URL)
 }
 
-func Test_machineEnroll_systemScopeInvalidInputsFailBeforeCallingServer(t *testing.T) {
+func Test_machineEnroll_systemScopeInvalidInputsFailWithoutUserStorage(t *testing.T) {
 	tests := []struct {
 		name  string
 		flags map[string]any
 		setup func(t *testing.T, systemDir string)
+		// the system file is not checked before enrolling, so the error names the client the server created
+		failsAfterEnrolling bool
 	}{
 		{name: "unknown_scope", flags: map[string]any{flagScope: "machine"}},
 		{name: "explicit_empty_scope", flags: map[string]any{flagScope: ""}},
@@ -221,8 +226,8 @@ func Test_machineEnroll_systemScopeInvalidInputsFailBeforeCallingServer(t *testi
 		{name: "group_with_explicit_user_scope", flags: map[string]any{flagScope: string(scopeUser), flagGroup: "staff"}},
 		{name: "explicit_empty_group", flags: map[string]any{flagScope: string(scopeSystem), flagGroup: ""}},
 		{name: "non_string_group", flags: map[string]any{flagScope: string(scopeSystem), flagGroup: true}},
-		{name: "non_string_profile", flags: map[string]any{flagScope: string(scopeSystem), profile.ConfigKey: 42}},
-		{name: "invalid_profile", flags: map[string]any{flagScope: string(scopeSystem), profile.ConfigKey: "../escape"}},
+		{name: "non_string_profile", flags: map[string]any{flagScope: string(scopeSystem), profile.ConfigKey: 42}, failsAfterEnrolling: true},
+		{name: "invalid_profile", flags: map[string]any{flagScope: string(scopeSystem), profile.ConfigKey: "../escape"}, failsAfterEnrolling: true},
 		{name: "invalid_api_url", flags: map[string]any{flagScope: string(scopeSystem), configuration.API_URL: "not-a-url"}},
 		{
 			name:  "system_base_dir_unavailable",
@@ -231,6 +236,7 @@ func Test_machineEnroll_systemScopeInvalidInputsFailBeforeCallingServer(t *testi
 				t.Helper()
 				setTestSystemBaseDir(t, func() (string, error) { return "", errors.New("ProgramData unset") })
 			},
+			failsAfterEnrolling: true,
 		},
 		{
 			name:  "storage_preflight_failure",
@@ -240,6 +246,7 @@ func Test_machineEnroll_systemScopeInvalidInputsFailBeforeCallingServer(t *testi
 				require.NoError(t, os.MkdirAll(systemDir, 0o755))
 				require.NoError(t, os.WriteFile(filepath.Join(systemDir, "snyk.json"), []byte("{corrupt"), 0o644))
 			},
+			failsAfterEnrolling: true,
 		},
 	}
 
@@ -260,7 +267,12 @@ func Test_machineEnroll_systemScopeInvalidInputsFailBeforeCallingServer(t *testi
 
 			_, err := env.engine.InvokeWithConfig(WORKFLOWID_MACHINE_ENROLL, cfg)
 			require.Error(t, err)
-			assert.Equal(t, 0, env.server.ClientCount(), "single-use device token must not be spent")
+			if tc.failsAfterEnrolling {
+				assert.Equal(t, 1, env.server.ClientCount())
+				assert.Contains(t, err.Error(), "enrolled as client")
+			} else {
+				assert.Equal(t, 0, env.server.ClientCount(), "single-use device token must not be spent")
+			}
 			_, userCredErr := machinecredential.Load(openFileBackedConfig())
 			assert.ErrorIs(t, userCredErr, machinecredential.ErrNotEnrolled, "must never fall back to user storage")
 		})

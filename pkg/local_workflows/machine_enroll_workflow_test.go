@@ -73,6 +73,7 @@ func newEnrollEnvWithRuntimeInfo(t *testing.T, withRuntimeInfo bool) *enrollEnv 
 	config := openFileBackedConfig()
 	config.Set(configuration.API_URL, server.URL)
 	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
+	require.NoError(t, machinecredential.RegisterCredentialWrite(config))
 
 	engine := workflow.NewWorkFlowEngine(config)
 	if withRuntimeInfo {
@@ -563,7 +564,7 @@ func Test_storeEnrollment_persistsEvenWhenTheInvocationIsAlreadyCancelled(t *tes
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	err := storeEnrollmentWith(canceled, time.Minute, config, newTestEnrollment(t), true, machinecredential.Save)
+	err := storeEnrollment(canceled, time.Minute, config, newTestEnrollment(t), true)
 
 	require.NoError(t, err)
 	credential, err := machinecredential.Load(openFileBackedConfig())
@@ -582,7 +583,7 @@ func Test_storeEnrollment_givesUpWhenAnotherHolderKeepsTheLock(t *testing.T) {
 	config.SetStorage(storage)
 
 	start := time.Now()
-	err := storeEnrollmentWith(t.Context(), 50*time.Millisecond, config, newTestEnrollment(t), false, machinecredential.Save)
+	err := storeEnrollment(t.Context(), 50*time.Millisecond, config, newTestEnrollment(t), false)
 
 	require.Error(t, err)
 	assert.Less(t, time.Since(start), 5*time.Second)
@@ -1039,7 +1040,7 @@ func Test_machineEnroll_machineThatCannotAuthenticateSendsNoCredentials(t *testi
 		"unreadable stored credential": {breakAuthentication: func(t *testing.T, env *enrollEnv, _ machinecredential.Credential) {
 			t.Helper()
 			env.config.PersistInStorage(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-			env.config.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "{not json")
+			require.NoError(t, env.config.SetWithError(t.Context(), machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, "{not json"))
 			_, err := machinecredential.Load(openFileBackedConfig())
 			require.Error(t, err, "the stored credential is unreadable")
 			require.NotErrorIs(t, err, machinecredential.ErrNotEnrolled)

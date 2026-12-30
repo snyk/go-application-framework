@@ -1,0 +1,128 @@
+package machinecredential
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/snyk/go-application-framework/pkg/configuration"
+	"github.com/snyk/go-application-framework/pkg/configuration/profile"
+)
+
+const (
+	// CONFIG_KEY_SCOPE selects where the machine credential is written: ScopeSystem for the system scope file of the
+	// profile, anything else for the configuration's storage.
+	CONFIG_KEY_SCOPE = "scope"
+	// CONFIG_KEY_GROUP is the Unix group name or GID allowed to read the system scope file.
+	CONFIG_KEY_GROUP = "group"
+
+	ScopeUser   = "user"
+	ScopeSystem = "system"
+)
+
+// RegisterCredentialWrite adds the write function of CONFIG_KEY_MACHINE_IDENTITY_STORAGE to config. A write on a
+// configuration with CONFIG_KEY_SCOPE set to ScopeSystem goes to the system scope file of its profile under
+// SystemEnrollBaseDir, and never to the configuration's storage. Any other write goes to the configuration's storage.
+func RegisterCredentialWrite(config configuration.Configuration) error {
+	return configuration.AddWriteFunction(config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE, writeCredential)
+}
+
+func writeCredential(ctx context.Context, config configuration.Configuration, key string, value any) error {
+	if config.GetString(CONFIG_KEY_SCOPE) == ScopeSystem {
+		return writeSystemCredential(ctx, config, value)
+	}
+	storage := config.GetStorage()
+	if _, empty := storage.(*configuration.EmptyStorage); storage == nil || empty {
+		return configuration.ErrNoStorage
+	}
+	if err := storage.Lock(ctx, systemStorageLockRetryWait); err != nil {
+		return fmt.Errorf("failed locking the configuration storage: %w", err)
+	}
+	defer func() { _ = storage.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
+	return storage.Set(key, value)
+}
+
+func writeSystemCredential(ctx context.Context, config configuration.Configuration, value any) error {
+	baseDir, err := SystemEnrollBaseDir()
+	if err != nil {
+		return fmt.Errorf("the system credential directory cannot be determined: %w", err)
+	}
+	profileName, err := systemProfileName(config)
+	if err != nil {
+		return err
+	}
+	group := config.GetString(CONFIG_KEY_GROUP)
+	if configuration.IsKeyDeleted(value) {
+		storage, openErr := OpenSystemWriteStorage(ctx, baseDir, profileName, group, SystemEnrollTrust...)
+		if openErr != nil {
+			return openErr
+		}
+		return storage.write(ctx, value)
+	}
+	encoded, isString := value.(string)
+	if !isString {
+		return errors.New("machine credential is not a string")
+	}
+	credential, err := decode(encoded, true)
+	if err != nil {
+		return err
+	}
+	storage, err := OpenSystemWriteStorage(ctx, baseDir, profileName, group, SystemEnrollTrust...)
+	if err != nil {
+		return err
+	}
+	return SaveSystem(ctx, storage, credential)
+}
+
+// systemProfileName falls back to profile.ConfigKey for a host that names the profile on a configuration it invokes
+// with, which skips the engine's profile selection.
+func systemProfileName(config configuration.Configuration) (string, error) {
+	if profileName := profile.Name(config); profileName != "" {
+		return profileName, nil
+	}
+	raw, err := config.GetWithError(profile.ConfigKey)
+	if err != nil {
+		return "", fmt.Errorf("reading %s: %w", profile.ConfigKey, err)
+	}
+	if raw == nil {
+		return "", nil
+	}
+	profileName, err := config.GetStringWithError(profile.ConfigKey)
+	if err != nil {
+		return "", fmt.Errorf("invalid %s: %w", profile.ConfigKey, err)
+	}
+	return profileName, nil
+}
+
+// Replaced returns the credential that a write of the machine credential on config replaces: the one in the system
+// scope file that the write targets, or the configuration's own value. It returns ErrNotEnrolled when there is none.
+func Replaced(config configuration.Configuration) (Identity, error) {
+	if config.GetString(CONFIG_KEY_SCOPE) != ScopeSystem {
+		own := config.Clone()
+		own.AddDefaultValue(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, func(_ configuration.Configuration, existing any) (any, error) {
+			return existing, nil
+		})
+		return LoadIdentity(own)
+	}
+	baseDir, err := SystemEnrollBaseDir()
+	if err != nil {
+		return Identity{}, err
+	}
+	profileName, err := systemProfileName(config)
+	if err != nil {
+		return Identity{}, err
+	}
+	path, err := SystemFilePath(baseDir, profileName)
+	if err != nil {
+		return Identity{}, err
+	}
+	value, err := readSystemCredential(newSystemReader(nil, SystemEnrollTrust...), path, baseDir)
+	if err != nil {
+		return Identity{}, err
+	}
+	credential, err := decode(value, true)
+	if err != nil {
+		return Identity{}, err
+	}
+	return credential.Identity(), nil
+}

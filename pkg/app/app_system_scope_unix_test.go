@@ -44,8 +44,8 @@ func (s systemScope) trust() []machinecredential.SystemReaderOption {
 	}
 }
 
-// enroll runs machine.enroll --scope=system against server for profileName, as an administrator would.
-func (s systemScope) enroll(t *testing.T, server *fakeapi.Server, profileName string) {
+// writable makes a system scope write go to this directory.
+func (s systemScope) writable(t *testing.T) {
 	t.Helper()
 	prevBaseDir, prevTrust := machinecredential.SystemEnrollBaseDir, machinecredential.SystemEnrollTrust
 	machinecredential.SystemEnrollBaseDir = func() (string, error) { return s.baseDir, nil }
@@ -53,6 +53,12 @@ func (s systemScope) enroll(t *testing.T, server *fakeapi.Server, profileName st
 	t.Cleanup(func() {
 		machinecredential.SystemEnrollBaseDir, machinecredential.SystemEnrollTrust = prevBaseDir, prevTrust
 	})
+}
+
+// enroll runs machine.enroll --scope=system against server for profileName, as an administrator would.
+func (s systemScope) enroll(t *testing.T, server *fakeapi.Server, profileName string) {
+	t.Helper()
+	s.writable(t)
 
 	config := configuration.NewWithOpts()
 	config.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, true)

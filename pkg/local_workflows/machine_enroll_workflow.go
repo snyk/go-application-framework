@@ -31,16 +31,10 @@ const (
 	flagDeviceToken           = machinecredential.CONFIG_KEY_DEVICE_TOKEN
 	flagFleetKey              = machinecredential.CONFIG_KEY_FLEET_KEY
 	flagFleetKeyFile          = "fleet-key-file"
-	flagScope                 = "scope"
-	flagGroup                 = "group"
-)
-
-// enrollScope is a value of the --scope flag.
-type enrollScope string
-
-const (
-	scopeUser   enrollScope = "user"
-	scopeSystem enrollScope = "system"
+	flagScope                 = machinecredential.CONFIG_KEY_SCOPE
+	flagGroup                 = machinecredential.CONFIG_KEY_GROUP
+	scopeUser                 = machinecredential.ScopeUser
+	scopeSystem               = machinecredential.ScopeSystem
 )
 
 const storeTimeout = 30 * time.Second
@@ -53,7 +47,7 @@ func InitMachineEnrollWorkflow(engine workflow.Engine) error {
 	flags.String(flagDeviceToken, "", "single-use device token issued for this machine")
 	flags.String(flagFleetKey, "", "fleet key registered for this machine, as its PEM file encoded in base64; other users of this system may see a command line argument")
 	flags.String(flagFleetKeyFile, "", "path to the PEM file of a fleet key registered for this machine")
-	flags.String(flagScope, string(scopeUser), "where to store the machine credential: user or system")
+	flags.String(flagScope, scopeUser, "where to store the machine credential: user or system")
 	flags.String(flagGroup, "", "Unix group name or GID allowed to read the system credential file (requires --scope=system)")
 	flags.Bool(jsonFlag, false, "output the client id, enrolled machine id and key id in json format")
 	if err := flags.MarkHidden(flagScope); err != nil {
@@ -107,49 +101,58 @@ func machineEnrollEntryPoint(invocationCtx workflow.InvocationContext, _ []workf
 		return nil, err
 	}
 
-	logReplacement := replacedCredentialLogger(invocationCtx, config, target)
+	logReplacement := replacedCredentialLogger(invocationCtx.GetEnhancedLogger(), config)
 	credential := machinecredential.Credential{ClientID: enrollment.ClientID, Key: enrollment.Key, Origin: target.origin}
-	saveFn := machinecredential.Save
-	if !target.userScope {
-		saveFn = func(ctx context.Context, _ configuration.Configuration, credential machinecredential.Credential) error {
-			return machinecredential.SaveSystem(ctx, target.systemStorage, credential)
-		}
-	}
-	if err = storeEnrollmentWith(invocationCtx.Context(), storeTimeout, config, credential, deviceToken != "", saveFn); err != nil {
+	if err = storeEnrollment(invocationCtx.Context(), storeTimeout, config, credential, deviceToken != ""); err != nil {
 		return nil, err
 	}
 	logReplacement()
-	engineConfig := invocationCtx.GetEngine().GetConfiguration()
+	keptConfig := profileConfiguration(invocationCtx.GetEngine(), config)
 	if target.userScope {
-		// Workflows run on a clone, so the engine's own configuration would not see the credential
-		// until the next start.
-		if engineConfig != config {
-			if err = machinecredential.Publish(engineConfig, credential); err != nil {
+		if keptConfig != config {
+			if err = machinecredential.Publish(keptConfig, credential); err != nil {
 				return nil, err
 			}
 		}
-		if err = forgetStoredTokens(invocationCtx.Context(), storeTimeout, invocationCtx.GetEnhancedLogger(), config, engineConfig); err != nil {
+		if err = forgetStoredTokens(invocationCtx.Context(), storeTimeout, invocationCtx.GetEnhancedLogger(), config, keptConfig); err != nil {
 			return nil, fmt.Errorf("enrolled as client %s, but a stored token could not be removed, so the stored token is still used instead of the machine credential; log out to remove it, or fix the configuration storage and enroll again: %w", credential.ClientID, err)
 		}
-	} else {
-		// Long-lived hosts must see the new system credential without a restart.
-		config.ClearCache()
-		if engineConfig != nil && engineConfig != config {
-			engineConfig.ClearCache()
-		}
 	}
+	// a cached read of the system scope file would hide the new credential from long-lived hosts
+	config.ClearCache()
+	keptConfig.ClearCache()
 	return enrollmentData(enrollment, config.GetBool(jsonFlag))
 }
 
+// profileConfiguration returns the configuration that the host keeps for the profile of config, which the next
+// invocations on that profile start from. Without a registry that knows the profile, it is config itself.
+func profileConfiguration(engine workflow.Engine, config configuration.Configuration) configuration.Configuration {
+	name := profile.Name(config)
+	if name == "" {
+		if engineConfig := engine.GetConfiguration(); engineConfig != nil {
+			return engineConfig
+		}
+		return config
+	}
+	registry, err := workflow.GetProfileRegistry(engine)
+	if err != nil {
+		return config
+	}
+	p, err := registry.Profile(name)
+	if err != nil || p == nil || p.Configuration() == nil {
+		return config
+	}
+	return p.Configuration()
+}
+
 type enrollTarget struct {
-	userScope     bool
-	apiURL        string
-	origin        string
-	systemStorage *machinecredential.SystemWriteStorage
+	userScope bool
+	apiURL    string
+	origin    string
 }
 
 func prepareEnrollTarget(ctx context.Context, config configuration.Configuration) (enrollTarget, error) {
-	scope, group, err := parseEnrollScope(config)
+	scope, err := parseEnrollScope(config)
 	if err != nil {
 		return enrollTarget{}, err
 	}
@@ -169,73 +172,41 @@ func prepareEnrollTarget(ctx context.Context, config configuration.Configuration
 	if err != nil {
 		return enrollTarget{}, fmt.Errorf("enrolling in system scope failed: %w", err)
 	}
-	baseDir, err := machinecredential.SystemEnrollBaseDir()
-	if err != nil {
-		return enrollTarget{}, fmt.Errorf("enrolling is refused because the system credential directory cannot be determined: %w", err)
-	}
-	profileName, err := resolveEnrollProfileName(config)
-	if err != nil {
-		return enrollTarget{}, err
-	}
-	prepCtx, cancel := context.WithTimeout(ctx, storeTimeout)
-	defer cancel()
-	storage, err := machinecredential.OpenSystemWriteStorage(prepCtx, baseDir, profileName, group, machinecredential.SystemEnrollTrust...)
-	if err != nil {
-		return enrollTarget{}, fmt.Errorf("enrolling is refused because the credential cannot be stored: %w", err)
-	}
-	return enrollTarget{apiURL: origin, origin: origin, systemStorage: storage}, nil
+	return enrollTarget{apiURL: origin, origin: origin}, nil
 }
 
-func parseEnrollScope(config configuration.Configuration) (scope enrollScope, group string, err error) {
+func parseEnrollScope(config configuration.Configuration) (string, error) {
 	groupSet := config.IsSet(flagGroup)
-	scope = scopeUser
+	scope := scopeUser
 	if config.IsSet(flagScope) {
 		raw, rawErr := config.GetStringWithError(flagScope)
 		if rawErr != nil {
-			return "", "", fmt.Errorf("--%s must be a string: %w", flagScope, rawErr)
+			return "", fmt.Errorf("--%s must be a string: %w", flagScope, rawErr)
 		}
-		scope = enrollScope(raw)
+		scope = raw
 	}
 	if !machinecredential.SystemScopeEnabled(config) {
 		if scope != scopeUser || groupSet {
-			return "", "", errors.New("system-scope enrollment is not enabled")
+			return "", errors.New("system-scope enrollment is not enabled")
 		}
-		return scopeUser, "", nil
+		return scopeUser, nil
 	}
 	if scope != scopeUser && scope != scopeSystem {
-		return "", "", fmt.Errorf("--%s must be %q or %q, got %q", flagScope, scopeUser, scopeSystem, scope)
+		return "", fmt.Errorf("--%s must be %q or %q, got %q", flagScope, scopeUser, scopeSystem, scope)
 	}
 	if groupSet {
-		group, err = config.GetStringWithError(flagGroup)
+		group, err := config.GetStringWithError(flagGroup)
 		if err != nil {
-			return "", "", fmt.Errorf("--%s must be a string: %w", flagGroup, err)
+			return "", fmt.Errorf("--%s must be a string: %w", flagGroup, err)
 		}
 		if scope != scopeSystem {
-			return "", "", fmt.Errorf("--%s requires --%s=%s", flagGroup, flagScope, scopeSystem)
+			return "", fmt.Errorf("--%s requires --%s=%s", flagGroup, flagScope, scopeSystem)
 		}
 		if group == "" {
-			return "", "", fmt.Errorf("--%s must not be empty", flagGroup)
+			return "", fmt.Errorf("--%s must not be empty", flagGroup)
 		}
 	}
-	return scope, group, nil
-}
-
-func resolveEnrollProfileName(config configuration.Configuration) (string, error) {
-	if profileName := profile.Name(config); profileName != "" {
-		return profileName, nil
-	}
-	raw, err := config.GetWithError(profile.ConfigKey)
-	if err != nil {
-		return "", fmt.Errorf("reading %s: %w", profile.ConfigKey, err)
-	}
-	if raw == nil {
-		return "", nil
-	}
-	profileName, err := config.GetStringWithError(profile.ConfigKey)
-	if err != nil {
-		return "", fmt.Errorf("invalid %s: %w", profile.ConfigKey, err)
-	}
-	return profileName, nil
+	return scope, nil
 }
 
 func countNonEmpty(values ...string) int {
@@ -276,12 +247,12 @@ func checkCredentialStorage(ctx context.Context, timeout time.Duration, config c
 	return nil
 }
 
-func storeEnrollmentWith(ctx context.Context, timeout time.Duration, config configuration.Configuration, credential machinecredential.Credential, usedDeviceToken bool, save func(context.Context, configuration.Configuration, machinecredential.Credential) error) error {
+func storeEnrollment(ctx context.Context, timeout time.Duration, config configuration.Configuration, credential machinecredential.Credential, usedDeviceToken bool) error {
 	// The client exists already: an interrupted invocation must not orphan it, and another process's
 	// lock must not hold this one forever. WithoutCancel only helps if the host does not exit on SIGINT.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
-	if err := save(ctx, config, credential); err != nil {
+	if err := machinecredential.Save(ctx, config, credential); err != nil {
 		return storeFailure(credential.ClientID, usedDeviceToken, err)
 	}
 	return nil
@@ -339,24 +310,12 @@ func storeFailure(clientID string, usedDeviceToken bool, cause error) error {
 
 // replacedCredentialLogger reads the credential that storing overwrites now and returns the function that logs its
 // replacement. It never blocks enrolling: a stored credential that can't be read is replaced too. A credential of the
-// other scope is not replaced, so it is never named. The system scope credential is the one that preflight read from
-// the target file, as the active credential may be a user scope one.
-func replacedCredentialLogger(invocationCtx workflow.InvocationContext, config configuration.Configuration, target enrollTarget) func() {
-	logger := invocationCtx.GetEnhancedLogger()
-	var clientID string
-	var err error
-	if target.userScope {
-		userScope := config.Clone()
-		userScope.Set(configuration.MANAGED_MODE_SYSTEM_SCOPE_ENABLED, false)
-		previous, loadErr := machinecredential.LoadIdentity(userScope)
-		clientID, err = previous.ClientID, loadErr
-	} else {
-		previous, previousErr := target.systemStorage.Previous()
-		clientID, err = previous.ClientID, previousErr
-	}
+// other scope is not replaced, so it is never named.
+func replacedCredentialLogger(logger *zerolog.Logger, config configuration.Configuration) func() {
+	previous, err := machinecredential.Replaced(config)
 	switch {
 	case err == nil:
-		return func() { logger.Warn().Msgf("replaced the credential of client %s", clientID) }
+		return func() { logger.Warn().Msgf("replaced the credential of client %s", previous.ClientID) }
 	case !errors.Is(err, machinecredential.ErrNotEnrolled):
 		return func() { logger.Warn().Err(err).Msg("replaced a stored machine credential that could not be read") }
 	}

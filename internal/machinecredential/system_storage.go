@@ -90,28 +90,27 @@ func OpenSystemWriteStorage(ctx context.Context, baseDir, profileName, group str
 	}
 
 	file := configuration.NewJsonStorage(path, fileOpts...)
-	previous, err := checkLockedSystemFile(ctx, file, path)
-	if err != nil {
+	if err = checkLockedSystemFile(ctx, file, path); err != nil {
 		return nil, err
 	}
 	rollback = false
-	return &SystemWriteStorage{file: file, previous: previous}, nil
+	return &SystemWriteStorage{file: file}, nil
 }
 
 // checkLockedSystemFile parses path while holding the storage lock so preflight validates both lock
-// acquisition and file contents without racing a writer. It returns the stored machine credential value.
-func checkLockedSystemFile(ctx context.Context, file configuration.Storage, path string) (any, error) {
+// acquisition and file contents without racing a writer.
+func checkLockedSystemFile(ctx context.Context, file configuration.Storage, path string) error {
 	lockCtx, cancel := context.WithTimeout(ctx, systemStorageLockTimeout)
 	defer cancel()
 	if err := file.Lock(lockCtx, systemStorageLockRetryWait); err != nil {
-		return nil, lockError(err)
+		return lockError(err)
 	}
-	previous, checkErr := checkSystemFileJSON(path)
+	checkErr := checkSystemFileJSON(path)
 	unlockErr := file.Unlock()
 	if checkErr != nil {
-		return nil, fmt.Errorf("system configuration file cannot be used: %w", checkErr)
+		return fmt.Errorf("system configuration file cannot be used: %w", checkErr)
 	}
-	return previous, unlockErr
+	return unlockErr
 }
 
 func lockError(err error) error {
@@ -123,46 +122,31 @@ func lockError(err error) error {
 }
 
 // checkSystemFileJSON accepts a missing or blank file and a JSON object, the files the storage can write to, and
-// empties a whitespace-only file. It returns the raw machine credential value. The caller holds the file's lock.
-func checkSystemFileJSON(path string) (any, error) {
+// empties a whitespace-only file. The caller holds the file's lock.
+func checkSystemFileJSON(path string) error {
 	content, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if len(bytes.TrimSpace(content)) == 0 {
 		if len(content) > 0 {
-			return "", os.Truncate(path, 0)
+			return os.Truncate(path, 0)
 		}
-		return "", nil
+		return nil
 	}
 	var doc map[string]any
 	if err = json.Unmarshal(content, &doc); err != nil {
-		return nil, fmt.Errorf("%s is not valid JSON: %w", path, err)
+		return fmt.Errorf("%s is not valid JSON: %w", path, err)
 	}
-	return doc[CONFIG_KEY_MACHINE_IDENTITY_STORAGE], nil
+	return nil
 }
 
 // SystemWriteStorage is the system scope file of one profile, opened for enrolment by OpenSystemWriteStorage.
 type SystemWriteStorage struct {
-	file     *configuration.JsonStorage
-	previous any
-}
-
-// Previous decodes the credential that the file held when OpenSystemWriteStorage checked it, which SaveSystem
-// overwrites. It returns ErrNotEnrolled when the file held none. A write by another process after that check is not
-// reflected.
-func (s *SystemWriteStorage) Previous() (Credential, error) {
-	switch value := s.previous.(type) {
-	case nil:
-		return Credential{}, ErrNotEnrolled
-	case string:
-		return decode(value, true)
-	default:
-		return Credential{}, errors.New("machine credential is not a string")
-	}
+	file *configuration.JsonStorage
 }
 
 // SaveSystem writes credential to the system scope file of storage under the file's lock, as the value of
@@ -176,11 +160,16 @@ func SaveSystem(ctx context.Context, storage *SystemWriteStorage, credential Cre
 	if err != nil {
 		return err
 	}
-	if err = storage.file.Lock(ctx, systemStorageLockRetryWait); err != nil {
+	return storage.write(ctx, value)
+}
+
+// write sets CONFIG_KEY_MACHINE_IDENTITY_STORAGE to value under the file's lock.
+func (s *SystemWriteStorage) write(ctx context.Context, value any) error {
+	if err := s.file.Lock(ctx, systemStorageLockRetryWait); err != nil {
 		return lockError(err)
 	}
-	defer func() { _ = storage.file.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
-	if err = storage.file.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value); err != nil {
+	defer func() { _ = s.file.Unlock() }() //nolint:errcheck // nothing to do about a failed unlock
+	if err := s.file.Set(CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value); err != nil {
 		return fmt.Errorf("failed storing machine credential: %w", err)
 	}
 	return nil
