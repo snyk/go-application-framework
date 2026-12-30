@@ -26,6 +26,7 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/clientcredentials"
 
+	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
@@ -733,7 +734,7 @@ func (o *oAuth2Authenticator) acceptsCachedToken(token *oauth2.Token) bool {
 		return false
 	}
 	return slices.ContainsFunc(audience, func(aud string) bool {
-		canonical, err := machinecredential.CanonicalOrigin(aud)
+		canonical, err := api.GetCanonicalApiOrigin(aud)
 		return err == nil && canonical == o.origin
 	})
 }

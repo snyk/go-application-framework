@@ -37,6 +37,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/fakeapi"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
@@ -156,7 +157,7 @@ func Test_machineEnroll_userScopeStoresTheOriginItEnrolledAgainst(t *testing.T) 
 
 	credential, err := machinecredential.Load(openFileBackedConfig())
 	require.NoError(t, err)
-	origin, err := machinecredential.CanonicalOrigin(env.server.URL)
+	origin, err := api.GetCanonicalApiOrigin(env.server.URL)
 	require.NoError(t, err)
 	assert.Equal(t, origin, credential.Origin)
 }

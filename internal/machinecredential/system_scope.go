@@ -9,6 +9,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/pkg/configuration"
 )
 
@@ -61,7 +62,7 @@ func BoundOrigin(config configuration.Configuration) string {
 	if json.Unmarshal([]byte(value), &stored) != nil {
 		return ""
 	}
-	origin, err := CanonicalOrigin(stored.Origin)
+	origin, err := api.GetCanonicalApiOrigin(stored.Origin)
 	if err != nil {
 		return ""
 	}

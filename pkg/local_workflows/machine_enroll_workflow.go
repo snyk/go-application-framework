@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/spf13/pflag"
 
+	"github.com/snyk/go-application-framework/internal/api"
 	"github.com/snyk/go-application-framework/internal/machinecredential"
 	"github.com/snyk/go-application-framework/internal/machineenrollment"
 	"github.com/snyk/go-application-framework/pkg/auth"
@@ -167,7 +168,7 @@ func prepareEnrollTarget(ctx context.Context, config configuration.Configuration
 			return enrollTarget{}, err
 		}
 		apiURL := withoutStoredCredentials(config).GetString(configuration.API_URL)
-		origin, originErr := machinecredential.CanonicalOrigin(apiURL)
+		origin, originErr := api.GetCanonicalApiOrigin(apiURL)
 		if originErr != nil {
 			return enrollTarget{}, fmt.Errorf("enrolling failed: %w", originErr)
 		}
@@ -178,7 +179,7 @@ func prepareEnrollTarget(ctx context.Context, config configuration.Configuration
 	if _, routed := config.GetStorage().(*machinecredential.Router); !routed {
 		return enrollTarget{}, errors.New("enrolling in system scope is refused because this application cannot store a system scope credential")
 	}
-	origin, err := machinecredential.CanonicalOrigin(withoutStoredCredentials(config).GetString(configuration.API_URL))
+	origin, err := api.GetCanonicalApiOrigin(withoutStoredCredentials(config).GetString(configuration.API_URL))
 	if err != nil {
 		return enrollTarget{}, fmt.Errorf("enrolling in system scope failed: %w", err)
 	}

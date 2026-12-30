@@ -9,9 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/snyk/go-application-framework/internal/api"
@@ -100,7 +97,7 @@ func encode(credential Credential) (string, error) {
 	}
 	origin := credential.Origin
 	if origin != "" {
-		origin, err = CanonicalOrigin(origin)
+		origin, err = api.GetCanonicalApiOrigin(origin)
 		if err != nil {
 			return "", fmt.Errorf("failed encoding machine credential origin: %w", err)
 		}
@@ -154,7 +151,7 @@ func decode(value string, requireOrigin bool) (Credential, error) {
 	}
 	origin := stored.Origin
 	if origin != "" {
-		origin, err = CanonicalOrigin(origin)
+		origin, err = api.GetCanonicalApiOrigin(origin)
 		if err != nil {
 			return Credential{}, fmt.Errorf("machine credential has invalid origin: %w", err)
 		}
@@ -226,52 +223,6 @@ func SecretTerms(config configuration.Configuration) []string {
 // config so that its in-memory value matches the file.
 func CheckStorage(ctx context.Context, config configuration.Configuration) error {
 	return configuration.CheckStorage(ctx, config, CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-}
-
-// CanonicalOrigin normalizes rawURL into the canonical http(s) API origin stored in
-// Credential.Origin and used when matching a credential against an API endpoint.
-func CanonicalOrigin(rawURL string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return "", errors.New("API URL must be a valid http(s) URL")
-	}
-	origin, err := exactOrigin(u)
-	if err != nil {
-		return "", err
-	}
-	return api.GetCanonicalApiUrl(*origin)
-}
-
-// exactOrigin returns the scheme, lowercased host and non-default port of u, without the API host rewrite.
-func exactOrigin(u *url.URL) (*url.URL, error) {
-	invalid := errors.New("API URL must be a valid http(s) URL")
-	if u.Hostname() == "" || u.User != nil {
-		return nil, invalid
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return nil, invalid
-	}
-	host := strings.ToLower(u.Hostname())
-	port := u.Port()
-	if port != "" {
-		portNum, parseErr := strconv.ParseUint(port, 10, 16)
-		if parseErr != nil || portNum == 0 {
-			return nil, invalid
-		}
-		if (scheme == "https" && portNum == 443) || (scheme == "http" && portNum == 80) {
-			port = ""
-		} else {
-			port = strconv.FormatUint(portNum, 10)
-		}
-	}
-	switch {
-	case port != "":
-		host = net.JoinHostPort(host, port)
-	case strings.Contains(host, ":"):
-		host = "[" + host + "]"
-	}
-	return &url.URL{Scheme: scheme, Host: host}, nil
 }
 
 // Clear removes the stored credential. A failure is returned, and the in-memory view is only cleared once
