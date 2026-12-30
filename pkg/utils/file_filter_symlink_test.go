@@ -41,7 +41,7 @@ func createSymlinkTree(t *testing.T) string {
 
 func gitSemanticsStates() map[string]FileFilterOption {
 	return map[string]FileFilterOption{
-		"git semantics on":  WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: true})),
+		"git semantics on":  gitSemanticsOn(),
 		"git semantics off": WithConfig(newTestConfig(map[string]bool{FF_FILE_FILTER_GIT_SEMANTICS: false})),
 	}
 }
