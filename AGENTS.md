@@ -348,6 +348,10 @@ workflows), so concurrent use is the default.
 - **Test coverage.** test internal APIs, unexported functions and dependency injection to increase test coverage for edge cases.
 - **Cover the boundaries explicitly.** Add cases for nil vs. empty inputs, relative vs. absolute paths,
   and platform-specific branches. If a test skips on a platform, note where it is covered.
+- **Use only domains we own or reserved ones in test data.** Hostnames in tests and fixtures are either
+  Snyk's own (such as `snyk.io`) or use the reserved `.example` or `.invalid` TLDs. Never use a domain
+  someone else could register or already owns, including look-alikes and `.com` names, because tests
+  that connect or build URLs could reach a real third party.
 
 
 ---
