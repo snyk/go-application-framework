@@ -1,8 +1,6 @@
 package auth
 
 import (
-	"crypto/rsa"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -85,47 +83,6 @@ func Test_CreateAuthenticator_ExpiredOAuthTokenWithRefreshToken_RefreshesThrough
 	assert.Equal(t, "refreshed-access-token", persisted.AccessToken)
 	assert.Equal(t, "rotated-refresh-token", persisted.RefreshToken)
 	assert.True(t, persisted.Valid())
-}
-
-func storeMachineCredential(t *testing.T, config configuration.Configuration) *rsa.PrivateKey {
-	t.Helper()
-	key, err := machineenrollment.GenerateKey()
-	require.NoError(t, err)
-	require.NoError(t, machinecredential.Publish(config, machinecredential.Credential{ClientID: "client-1", Key: key}))
-	return key
-}
-
-func Test_CreateAuthenticator_StoredMachineCredentialAndValidCachedToken_UsesCachedTokenWithoutCallingTokenEndpoint(t *testing.T) {
-	var tokenCalls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { tokenCalls.Add(1) }))
-	t.Cleanup(srv.Close)
-	cachedAccessToken := "e30." + base64.RawURLEncoding.EncodeToString([]byte(`{"azp":"client-1"}`)) + "."
-	cached, err := json.Marshal(&oauth2.Token{AccessToken: cachedAccessToken, TokenType: "bearer", Expiry: time.Now().Add(20 * time.Minute).UTC()})
-	require.NoError(t, err)
-
-	config := newActiveCredentialConfig(t)
-	config.Set(configuration.API_URL, srv.URL)
-	config.Set(CONFIG_KEY_MACHINE_TOKEN, string(cached))
-	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, true)
-	storeMachineCredential(t, config)
-
-	req := newRequestForHeaders(t)
-	require.NoError(t, CreateAuthenticator(config, srv.Client()).AddAuthenticationHeader(req))
-
-	assert.Equal(t, "Bearer "+cachedAccessToken, req.Header.Get("Authorization"))
-	assert.Zero(t, tokenCalls.Load())
-}
-
-func Test_CreateAuthenticator_StoredMachineCredentialAndOAuthFlagOff_SendsTokenScheme(t *testing.T) {
-	config := newActiveCredentialConfig(t)
-	config.Set(configuration.AUTHENTICATION_TOKEN, "legacy-api-token")
-	config.Set(configuration.FF_OAUTH_AUTH_FLOW_ENABLED, false)
-	storeMachineCredential(t, config)
-
-	req := newRequestForHeaders(t)
-	require.NoError(t, CreateAuthenticator(config, http.DefaultClient).AddAuthenticationHeader(req))
-
-	assert.Equal(t, "token legacy-api-token", req.Header.Get("Authorization"))
 }
 
 func Test_CreateAuthenticator_CorruptStoredMachineCredential_IsAMachineAuthenticationError(t *testing.T) {

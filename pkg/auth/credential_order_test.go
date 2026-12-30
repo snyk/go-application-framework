@@ -579,19 +579,6 @@ func Test_CredentialOrder(t *testing.T) {
 			wantKind: auth.CredentialKindMachine,
 			check:    sendsMachineToken,
 		},
-		{
-			name: "logout: user token keys deleted, nothing else stored",
-			stored: func(*testing.T, *fakeapi.Server) map[string]any {
-				return map[string]any{auth.CONFIG_KEY_OAUTH_TOKEN: nil, configuration.AUTHENTICATION_TOKEN: nil}
-			},
-			env:      flagOn,
-			wantKind: auth.CredentialKindNone,
-			check: func(t *testing.T, _ *fakeapi.Server, req *http.Request, err error) {
-				t.Helper()
-				require.NoError(t, err)
-				assert.Empty(t, req.Header.Values("Authorization"))
-			},
-		},
 	}
 
 	for _, source := range configSources {

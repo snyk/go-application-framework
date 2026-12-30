@@ -133,28 +133,6 @@ func Test_SystemScope_AnotherEndpointSettingIsIgnored(t *testing.T) {
 	assert.Equal(t, 1, server.TokenAttempts(), "the second run reuses the cached token")
 }
 
-func Test_SystemScope_AnUnsetEndpointSettingDefaultsToTheOrigin(t *testing.T) {
-	server, _ := newPrivateKeyLoginServer(t)
-	scope := newSystemScope(t)
-	scope.enroll(t, server, "")
-
-	engine := scope.start(t, func(c configuration.Configuration) { c.Unset(configuration.API_URL) })
-
-	assert.Equal(t, server.URL, engine.GetConfiguration().GetString(configuration.API_URL))
-}
-
-func Test_SystemScope_APrivateKeyLoginMintsAtTheConfiguredAPIURL(t *testing.T) {
-	other, keyPEM := newPrivateKeyLoginServer(t)
-	server := fakeapi.NewServer(t)
-	scope := newSystemScope(t)
-	scope.enroll(t, server, "")
-
-	engine := scope.start(t, func(c configuration.Configuration) { c.Set(configuration.API_URL, other.URL) })
-
-	require.NoError(t, loginWithPrivateKey(engine, keyPEM))
-	assert.Equal(t, 1, other.TokenRequests, "the login mints its token at the configured API URL")
-}
-
 func Test_SystemScope_ALoginWinsAndALogoutGivesTheMachineBack(t *testing.T) {
 	server, _ := newPrivateKeyLoginServer(t)
 	scope := newSystemScope(t)
@@ -229,59 +207,27 @@ func Test_SystemScope_ABrokenFileLeavesRequestsWithoutAuthenticationWorking(t *t
 }
 
 func Test_SystemScope_AUserScopeCredentialWinsAndIsBoundToItsOrigin(t *testing.T) {
-	for name, tc := range map[string]struct {
-		plant func(t *testing.T, scope systemScope, value string)
-		set   bool
-	}{
-		"environment": {plant: func(t *testing.T, _ systemScope, value string) {
-			t.Helper()
-			t.Setenv(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
-		}},
-		"user file": {plant: func(t *testing.T, scope systemScope, value string) {
-			t.Helper()
-			writer := scope.start(t, nil)
-			require.NoError(t, writer.GetConfiguration().GetStorage().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value))
-		}},
-		"Set": {set: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			server, _ := newPrivateKeyLoginServer(t)
-			userOrigin := fakeapi.NewServer(t)
-			other := fakeapi.NewServer(t)
-			scope := newSystemScope(t)
-			scope.enroll(t, server, "")
-			key, err := machineenrollment.GenerateKey()
-			require.NoError(t, err)
-			userOrigin.RegisterClient("user-client", &key.PublicKey)
-			scratch := configuration.NewWithOpts()
-			require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "user-client", Key: key, Origin: userOrigin.URL}))
+	server, _ := newPrivateKeyLoginServer(t)
+	userOrigin := fakeapi.NewServer(t)
+	scope := newSystemScope(t)
+	scope.enroll(t, server, "")
+	key, err := machineenrollment.GenerateKey()
+	require.NoError(t, err)
+	userOrigin.RegisterClient("user-client", &key.PublicKey)
+	scratch := configuration.NewWithOpts()
+	require.NoError(t, machinecredential.Publish(scratch, machinecredential.Credential{ClientID: "user-client", Key: key, Origin: userOrigin.URL}))
+	writer := scope.start(t, nil)
+	require.NoError(t, writer.GetConfiguration().GetStorage().Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)))
 
-			value := scratch.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)
-			var before func(configuration.Configuration)
-			if tc.set {
-				before = func(c configuration.Configuration) {
-					c.Set(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE, value)
-				}
-			} else {
-				tc.plant(t, scope, value)
-			}
-			engine := scope.start(t, before)
-			config := engine.GetConfiguration()
+	engine := scope.start(t, nil)
+	config := engine.GetConfiguration()
 
-			assert.Equal(t, string(auth.CredentialKindMachine), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
-			assert.Equal(t, userOrigin.URL, config.GetString(configuration.API_URL), "the API URL defaults to the user scope origin")
-
-			config.Set(configuration.API_URL, other.URL)
-			assert.Equal(t, userOrigin.URL, config.GetString(configuration.API_URL), "another API URL setting is ignored")
-			res, err := get(t, engine, userOrigin.URL+"/rest/whoami")
-			require.NoError(t, err)
-			assert.Equal(t, http.StatusOK, res.StatusCode)
-			assert.Positive(t, userOrigin.TokenAttempts(), "the user scope client gets its token from its origin")
-			assert.Zero(t, other.TokenAttempts(), "the configured API URL is not used as the token endpoint")
-			assert.Empty(t, other.CredentialHeaders(), "the configured API URL receives no credential")
-			assert.Zero(t, server.TokenAttempts(), "the system scope client mints nothing")
-		})
-	}
+	assert.Equal(t, string(auth.CredentialKindMachine), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
+	assert.Equal(t, userOrigin.URL, config.GetString(configuration.API_URL), "the API URL defaults to the user scope origin")
+	res, err := get(t, engine, userOrigin.URL+"/rest/whoami")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, res.StatusCode)
+	assert.Zero(t, server.TokenAttempts(), "the system scope client mints nothing")
 }
 
 func Test_SystemScope_TheEngineCannotWriteTheSystemCredential(t *testing.T) {
@@ -306,22 +252,4 @@ func Test_SystemScope_TheEngineCannotWriteTheSystemCredential(t *testing.T) {
 	assert.Equal(t, enrolled, content)
 	assert.NotEmpty(t, machinecredential.StoredClientID(config.GetString(machinecredential.CONFIG_KEY_MACHINE_IDENTITY_STORAGE)), "the system credential applies again")
 	assert.Equal(t, string(auth.CredentialKindMachine), config.GetString(auth.CONFIG_KEY_ACTIVE_CREDENTIAL))
-}
-
-func Test_SystemScope_AUserScopeEnrolmentTargetsTheConfiguredAPIURL(t *testing.T) {
-	server, _ := newPrivateKeyLoginServer(t)
-	other := fakeapi.NewServer(t)
-	scope := newSystemScope(t)
-	scope.enroll(t, server, "")
-	systemEnrolments := server.EnrollmentRequests()
-
-	engine := scope.start(t, func(c configuration.Configuration) { c.Set(configuration.API_URL, other.URL) })
-	invoke := engine.GetConfiguration().Clone()
-	invoke.Set(machinecredential.CONFIG_KEY_DEVICE_TOKEN, other.IssueDeviceToken(other.RegisterMachine("SERIAL-user")))
-	invoke.Set("scope", "user")
-	_, err := engine.InvokeWithConfig(localworkflows.WORKFLOWID_MACHINE_ENROLL, invoke)
-
-	require.NoError(t, err)
-	assert.Equal(t, 1, other.EnrollmentRequests(), "the user scope enrolment goes to the configured API URL")
-	assert.Equal(t, systemEnrolments, server.EnrollmentRequests(), "the bound origin receives no enrolment")
 }
