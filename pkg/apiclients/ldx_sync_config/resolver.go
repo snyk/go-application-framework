@@ -108,6 +108,7 @@ func GetMergedConfigForFolder(ctx context.Context, engine workflow.Engine, dir s
 	// remoteErr is intentionally tolerated: non-Git folders, Git repos with no remote,
 	// and other VCS tools are supported per IDE-1993 and fall back to the user's default org.
 	remoteUrl, remoteErr := git.GetRemoteUrl(dir)
+	remoteUrl = git.StripSchemeCredentials(remoteUrl)
 	logger := engine.GetLogger().With().Str("method", "GetMergedConfigForFolder").Logger()
 	if remoteErr != nil || remoteUrl == "" {
 		logger.Debug().Err(remoteErr).Str("dir", dir).Msg("no git remote detected; resolving LDX-Sync config for non-Git folder")

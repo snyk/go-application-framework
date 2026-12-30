@@ -77,6 +77,13 @@ func StripGitCredentials(rawUrl string) string {
 	return stripGitCredentials(rawUrl, isSCPStyle(rawUrl))
 }
 
+func StripSchemeCredentials(rawUrl string) string {
+	if !strings.Contains(rawUrl, "://") {
+		return rawUrl
+	}
+	return StripGitCredentials(rawUrl)
+}
+
 func stripGitCredentials(rawUrl string, scpStyle bool) string {
 	if rawUrl == "" {
 		return rawUrl

@@ -49,6 +49,31 @@ func TestStripGitCredentials(t *testing.T) {
 	}
 }
 
+func TestStripSchemeCredentials(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{"https with token", "https://ghp_abc123@github.com/org/repo.git", "https://github.com/org/repo.git"},
+		{"https with user and password", "https://user:pass@github.com/org/repo.git", "https://github.com/org/repo.git"},
+		{"ssh with port", "ssh://git:token@host:7999/org/repo.git", "ssh://host:7999/org/repo.git"},
+		{"scp-style is unchanged", "git@github.com:org/repo.git", "git@github.com:org/repo.git"},
+		{"scp-style with token user is unchanged", "TOKEN@github.com:org/repo.git", "TOKEN@github.com:org/repo.git"},
+		{"plain https is unchanged", "https://github.com/org/repo.git", "https://github.com/org/repo.git"},
+		{"query string is unchanged", "https://user:pass@github.com/org/repo.git?token=abc", "https://github.com/org/repo.git?token=abc"},
+		{"empty", "", ""},
+		{"malformed port", "https://user:pass@host:port8080/path", "https://host:port8080/path"},
+		{"malformed without scheme", "not a url", "not a url"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, StripSchemeCredentials(tt.input))
+		})
+	}
+}
+
 func TestNormalizeGitURL(t *testing.T) {
 	tests := []struct {
 		name     string
