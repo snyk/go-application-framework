@@ -20,7 +20,7 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 # --- Preflight ---
 try {
     $status = & wsl.exe --status 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) { throw "wsl --status exit $LASTEXITCODE: $status" }
+    if ($LASTEXITCODE -ne 0) { throw "wsl --status exit ${LASTEXITCODE}: $status" }
     Add-Result "preflight.wsl" "pass" $status.Trim()
 } catch {
     Add-Result "preflight.wsl" "fail" "$_"
