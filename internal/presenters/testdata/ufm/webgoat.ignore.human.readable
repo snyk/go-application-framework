@@ -1,4 +1,4 @@
-[1mTesting  (pom.xml) ...[0m
+[1mTesting /path/to/webgoat (pom.xml) ...[0m
 
 Tested 163 dependencies for known issues, found 42 issues, 42 vulnerable paths.
 
@@ -488,23 +488,23 @@ Tested 163 dependencies for known issues, found 42 issues, 42 vulnerable paths.
    Ignored by: Catalin
    Reason:     License issue
 
-╭────────────────────────────────────────────────────────────────╮
-│ [1mTest Summary[0m                                                   │
-│                                                                │
-│   Organization:      My Org                                    │
-│   Test type:         Software Composition Analysis             │
-│   Project name:      org.owasp.webgoat:webgoat                 │
-│   Project path:      /Users/catalin.iuga/code/goofs/WebGoat    │
-│   Target file:       pom.xml                                   │
-│                                                                │
-│   Total security issues: 42                                    │
-│   Ignored: [1m4[0m [[35m 0 CRITICAL [0m[31m 2 HIGH [0m[33m 2 MEDIUM [0m 0 LOW ]           │
-│   Open   : [1m38[0m [[35m 0 CRITICAL [0m[31m 21 HIGH [0m[33m 17 MEDIUM [0m 0 LOW ]        │
-│                                                                │
-│   Total license issues: 5                                      │
-│   Ignored: [1m1[0m [[35m 0 CRITICAL [0m[31m 0 HIGH [0m[33m 1 MEDIUM [0m 0 LOW ]           │
-│   Open   : [1m4[0m [[35m 0 CRITICAL [0m[31m 1 HIGH [0m[33m 3 MEDIUM [0m 0 LOW ]           │
-╰────────────────────────────────────────────────────────────────╯
+╭────────────────────────────────────────────────────────────╮
+│ [1mTest Summary[0m                                               │
+│                                                            │
+│   Organization:      My Org                                │
+│   Test type:         Software Composition Analysis         │
+│   Project name:      org.owasp.webgoat:webgoat             │
+│   Project path:      /path/to/webgoat                      │
+│   Target file:       pom.xml                               │
+│                                                            │
+│   Total security issues: 42                                │
+│   Ignored: [1m4[0m [[35m 0 CRITICAL [0m[31m 2 HIGH [0m[33m 2 MEDIUM [0m 0 LOW ]       │
+│   Open   : [1m38[0m [[35m 0 CRITICAL [0m[31m 21 HIGH [0m[33m 17 MEDIUM [0m 0 LOW ]    │
+│                                                            │
+│   Total license issues: 5                                  │
+│   Ignored: [1m1[0m [[35m 0 CRITICAL [0m[31m 0 HIGH [0m[33m 1 MEDIUM [0m 0 LOW ]       │
+│   Open   : [1m4[0m [[35m 0 CRITICAL [0m[31m 1 HIGH [0m[33m 3 MEDIUM [0m 0 LOW ]       │
+╰────────────────────────────────────────────────────────────╯
 
 💡 Tip
 
