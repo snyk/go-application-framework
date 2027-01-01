@@ -1,4 +1,5 @@
-// Package identity provides hostname and hardware serial lookups for machine identification.
+// Package identity provides hostname, hardware serial and Microsoft Entra device ID lookups for machine
+// identification.
 package identity
 
 import (
