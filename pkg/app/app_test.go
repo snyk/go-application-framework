@@ -2281,10 +2281,14 @@ func Test_CreateAppEngine_locallySetFeatureFlagIsNotEvaluatedRemotely(t *testing
 	requested := gateway.requestedFlags()
 	require.Contains(t, requested, "clientFileFilterGitignore_MetaCharFix",
 		"the batch must cover the registration group the overridden flag belongs to")
+	assert.Contains(t, requested, "clientFileFilter_LegacyBehaviour")
+	assert.Contains(t, requested, "clientFileFilter_GitSemantics")
 	assert.NotContains(t, requested, "clientFileFilterGitignore_TrackedFilesRollout",
 		"the flag behind a locally set key must not be evaluated remotely")
 	assert.False(t, config.GetBool(pkg_utils.FF_GITIGNORE_RESPECT_TRACKED_FILES),
 		"the local value must win over the remote one")
+	assert.True(t, config.GetBool(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS))
+	assert.True(t, config.GetBool(pkg_utils.FF_FILE_FILTER_LEGACY_BEHAVIOUR)) //nolint:misspell // matches backend feature flag name
 }
 
 func Test_defaultFuncOrganization_CachedClonesReResolveWithTheirOwnToken(t *testing.T) {

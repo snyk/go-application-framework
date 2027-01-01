@@ -28,6 +28,9 @@ const (
 	FF_FILE_FILTER_METACHARACTER_FIX   string = "internal_snyk_file_filter_metacharacter_fix_enabled"   // FF_FILE_FILTER_METACHARACTER_FIX (boolean) enables the fix for ignore rules and paths containing regex metacharacters
 	FF_GITIGNORE_RESPECT_TRACKED_FILES string = "internal_snyk_gitignore_respect_tracked_files_enabled" // FF_GITIGNORE_RESPECT_TRACKED_FILES (boolean) enables tracked-file-aware .gitignore filtering (CLI-1411)
 	FF_FILE_FILTER_GIT_SEMANTICS       string = "internal_snyk_file_filter_git_semantics_enabled"       // FF_FILE_FILTER_GIT_SEMANTICS (boolean, off unless set to true) makes the file filter skip .git folders and keeps negations from re-including files inside excluded folders, as git does
+	//nolint:misspell // matches backend feature flag name
+	// FF_FILE_FILTER_LEGACY_BEHAVIOUR (boolean, off unless set to true) restores legacy symlink handling (symlinks returned as entries without descending and not filtered).
+	FF_FILE_FILTER_LEGACY_BEHAVIOUR string = "internal_snyk_file_filter_legacy_behaviour_enabled" //nolint:misspell // matches backend feature flag name
 )
 
 // by default, all rules are valid
@@ -177,6 +180,10 @@ func (fw *FileFilter) gitSemantics() bool {
 	return fw.config.GetBool(FF_FILE_FILTER_GIT_SEMANTICS)
 }
 
+func (fw *FileFilter) legacyBehaviour() bool {
+	return fw.config.GetBool(FF_FILE_FILTER_LEGACY_BEHAVIOUR) //nolint:misspell // matches backend feature flag name
+}
+
 // Avoid computing metrics when no recorder is configured.
 func (fw *FileFilter) recordBool(variant, key string, getMetric func() bool) {
 	if fw.metrics.IsRecording() {
@@ -197,8 +204,10 @@ func buildMetricKey(variant, key string) string {
 	return fmt.Sprintf("%s.%s.%s", metricPrefix, variant, key)
 }
 
-// NewFileFilter creates a FileFilter rooted at path. Without WithConfig, FF_FILE_FILTER_METACHARACTER_FIX and
-// FF_GITIGNORE_RESPECT_TRACKED_FILES default to disabled (legacy) and FF_FILE_FILTER_GIT_SEMANTICS to disabled.
+// NewFileFilter creates a FileFilter rooted at path. Without WithConfig, FF_FILE_FILTER_METACHARACTER_FIX,
+// FF_GITIGNORE_RESPECT_TRACKED_FILES, FF_FILE_FILTER_GIT_SEMANTICS, and FF_FILE_FILTER_LEGACY_BEHAVIOUR default to disabled.
+//
+//nolint:misspell // matches backend feature flag name
 func NewFileFilter(path string, logger *zerolog.Logger, options ...FileFilterOption) *FileFilter {
 	filter := &FileFilter{
 		path:            path,
@@ -227,17 +236,26 @@ func NewFileFilterFromConfig(path string, logger *zerolog.Logger, config configu
 }
 
 // GetAllFiles traverses a given dir path and fetches all filesToFilter in the directory.
-// A symlink is returned as an entry and not followed, so files below a symlinked folder are not returned.
-// When FF_FILE_FILTER_GIT_SEMANTICS is true, folders named .git are not entered.
+// Symlinks are never followed or returned unless FF_FILE_FILTER_LEGACY_BEHAVIOUR is enabled, in which case symlinks are emitted as paths without descending into them.
+// With FF_FILE_FILTER_GIT_SEMANTICS, folders named .git are not entered.
+//
+//nolint:misspell // matches backend feature flag name
 func (fw *FileFilter) GetAllFiles() chan string {
 	var filesCh = make(chan string)
 	go func() {
 		defer close(filesCh)
 
 		gitSemantics := fw.gitSemantics()
+		legacyBehaviour := fw.legacyBehaviour()
 		err := filepath.WalkDir(fw.path, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
+			}
+
+			if !legacyBehaviour && d.Type()&fs.ModeSymlink != 0 {
+				// WalkDir does not enter symlinks and treats them differently: SkipDir on a symlink would skip
+				// the rest of its parent folder, so return nil.
+				return nil
 			}
 
 			if gitSemantics && d.IsDir() && d.Name() == gitFolderName {
@@ -259,6 +277,9 @@ func (fw *FileFilter) GetAllFiles() chan string {
 }
 
 // GetRules builds a list of glob patterns that can be used to filter filesToFilter.
+// Rule files that are symlinks are skipped unless FF_FILE_FILTER_LEGACY_BEHAVIOUR is enabled.
+//
+//nolint:misspell // matches backend feature flag name
 func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 	variant := fw.metricVariant()
 	start := time.Now()
@@ -293,7 +314,10 @@ func (fw *FileFilter) GetRules(ruleFiles []string) ([]string, error) {
 // GetFilteredFiles returns a filtered channel of filepaths from a given channel of filespaths and glob patterns to filter on.
 // With FF_FILE_FILTER_GIT_SEMANTICS, which is off unless the configuration sets it to true, a file inside an excluded
 // folder below the FileFilter's path is filtered out even if a later negation matches it, as in git, and paths with a
-// .git element are filtered out whatever the rules say.
+// .git element are filtered out whatever the rules say. Symlinks, and files inside a symlinked folder below the
+// FileFilter's path, are filtered out unless FF_FILE_FILTER_LEGACY_BEHAVIOUR is enabled.
+//
+//nolint:misspell // matches backend feature flag name
 func (fw *FileFilter) GetFilteredFiles(filesCh chan string, globs []string) chan string {
 	var filteredFilesCh = make(chan string)
 

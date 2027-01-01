@@ -3,6 +3,8 @@ package app
 import (
 	"io"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -37,7 +39,13 @@ func Test_CreateAppEngine_fileFilterGitSemanticsDefault(t *testing.T) {
 			)
 			require.NoError(t, engine.Init())
 
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			t.Cleanup(srv.Close)
+
 			config := engine.GetConfiguration().Clone()
+			config.Set(configuration.API_URL, srv.URL)
 			if tc.value != nil {
 				config.Set(pkg_utils.FF_FILE_FILTER_GIT_SEMANTICS, *tc.value)
 			}

@@ -2,7 +2,6 @@ package utils
 
 import (
 	"bytes"
-	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -10,15 +9,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
-
-// errWindowsPrivilegeNotHeld is ERROR_PRIVILEGE_NOT_HELD (1314), which os.Symlink returns on Windows
-// without the symlink privilege. No POSIX errno has this value.
-const errWindowsPrivilegeNotHeld = syscall.Errno(1314)
 
 // currentImplementationName is the only implementation allowed to have known gaps: its
 // failures on scenarios with currentIncorrect skip the scenario with the difference instead
@@ -338,7 +332,7 @@ func buildScenarios(t *testing.T) []scenario {
 			gitDiffers: true, // special .dcignore and .snyk handling
 			why:        "a ! in a .snyk exclude list re-includes a folder that .gitignore excludes, which is how generated code that is not committed is scanned",
 		},
-		symlinkEntriesListedScenario(t),
+		symlinkEntriesSkippedScenario(t),
 		{
 			name: "never-include-git-dir-despite-negation",
 			// No git templates and the files ref format, so the .git folder content does not depend on the installed git.
@@ -452,22 +446,23 @@ func symlinkNeverFollowedScenario(variant string, gitignore string, want []strin
 	}
 }
 
-func symlinkEntriesListedScenario(t *testing.T) scenario {
+func symlinkEntriesSkippedScenario(t *testing.T) scenario {
 	t.Helper()
 
 	outside := newScenarioTempDir(t, "scenario-outside")
 	writeScenarioFile(t, filepath.Join(outside, "vuln.js"), "x")
 
 	return scenario{
-		name:  "symlink-entries-listed",
-		files: repoFiles(nil, "real.js", "real-dir/file.js"),
+		name:       "symlink-entries-skipped",
+		gitDiffers: true,
+		files:      repoFiles(nil, "real.js", "real-dir/file.js"),
 		links: map[string]string{
 			"linked_vuln.js": filepath.Join(outside, "vuln.js"),
 			"inside-link.js": "real.js",
 			"linked-dir":     "real-dir",
 		},
-		want: []string{"inside-link.js", "linked-dir", "linked_vuln.js", "real-dir/file.js", "real.js"},
-		why:  "a symlink is listed as an entry but not followed: files below a linked folder are not listed",
+		want: []string{"real-dir/file.js", "real.js"},
+		why:  "symlink entries are never listed: reading one would upload a file from outside the repo",
 	}
 }
 
@@ -626,12 +621,7 @@ func buildScenarioRepo(t *testing.T, sc scenario) string {
 	for linkPath, target := range sc.links {
 		fullPath := filepath.Join(repoRoot, filepath.FromSlash(linkPath))
 		require.NoError(t, os.MkdirAll(filepath.Dir(fullPath), 0o755))
-		if err := os.Symlink(target, fullPath); err != nil {
-			if errors.Is(err, errWindowsPrivilegeNotHeld) {
-				t.Skip("creating symlinks on Windows needs Developer Mode or administrator rights")
-			}
-			require.NoError(t, err)
-		}
+		createSymlink(t, target, fullPath)
 	}
 	if len(sc.tracked) > 0 {
 		runScenarioGit(t, repoRoot, sc.gitEnv, append([]string{"add", "-f", "--"}, sc.tracked...)...)
